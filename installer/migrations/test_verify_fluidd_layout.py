@@ -25,7 +25,7 @@ def configured_namespace():
             {"name": "MATERIAL_Z_OFFSETS", "categoryId": "offsets"},
         ]
     )
-    return {"macros": {"categories": categories, "stored": stored}}
+    return verifier.camera_layout.merge_layout({"macros": {"categories": categories, "stored": stored}})
 
 
 class VerifyFluiddLayoutTests(unittest.TestCase):

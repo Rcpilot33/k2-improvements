@@ -21,7 +21,9 @@ class LayoutError(RuntimeError):
     pass
 
 
-def merge_layout(namespace):
+def merge_layout(namespace, category_name=CATEGORY_NAME, preferred_id=CATEGORY_ID,
+                 macro_name=MACRO_NAME, alias=MACRO_ALIAS, color=MACRO_COLOR,
+                 disabled_while_printing=True):
     if not isinstance(namespace, dict):
         raise LayoutError("Fluidd database namespace is not an object")
     result = dict(namespace)
@@ -38,30 +40,30 @@ def merge_layout(namespace):
     categories = [dict(item) for item in categories]
     stored = [dict(item) for item in stored]
 
-    category = next((item for item in categories if str(item.get("name", "")).casefold() == CATEGORY_NAME.casefold() and item.get("id")), None)
+    category = next((item for item in categories if str(item.get("name", "")).casefold() == category_name.casefold() and item.get("id")), None)
     if category is None:
-        category_id = CATEGORY_ID
+        category_id = preferred_id
         if category_id in {str(item.get("id")) for item in categories}:
             category_id = str(uuid.uuid4())
-        categories.append({"id": category_id, "name": CATEGORY_NAME})
+        categories.append({"id": category_id, "name": category_name})
     else:
         category_id = str(category["id"])
 
-    item = next((value for value in stored if str(value.get("name", "")).casefold() == MACRO_NAME.casefold()), None)
+    item = next((value for value in stored if str(value.get("name", "")).casefold() == macro_name.casefold()), None)
     if item is None:
         stored.append({
-            "name": MACRO_NAME,
-            "alias": MACRO_ALIAS,
+            "name": macro_name,
+            "alias": alias,
             "visible": True,
-            "disabledWhilePrinting": True,
-            "color": MACRO_COLOR,
+            "disabledWhilePrinting": disabled_while_printing,
+            "color": color,
             "categoryId": category_id,
         })
     else:
         if not item.get("alias"):
-            item["alias"] = MACRO_ALIAS
-        item["disabledWhilePrinting"] = True
-        item["color"] = MACRO_COLOR
+            item["alias"] = alias
+        item["disabledWhilePrinting"] = disabled_while_printing
+        item["color"] = color
         valid_ids = {str(value.get("id")) for value in categories if value.get("id")}
         category_names_by_id = {
             str(value.get("id")): str(value.get("name", "")).casefold()
@@ -107,14 +109,14 @@ def _request_json(url, method="GET", body=None, allow_missing=False):
         raise LayoutError(str(exc))
 
 
-def configure(api_url):
+def configure(api_url, merge=merge_layout):
     api_url = api_url.rstrip("/")
     query = urllib.parse.urlencode({"namespace": "fluidd"})
     payload = _request_json(
         "%s/server/database/item?%s" % (api_url, query), allow_missing=True
     )
     namespace = {} if payload is None else _result_value(payload)
-    updated = merge_layout(namespace)
+    updated = merge(namespace)
     if updated == namespace:
         return False
     _result_value(_request_json(

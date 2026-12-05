@@ -24,6 +24,7 @@ is_cartographer() { test "${CARTO:-0}" = 1; }
 is_stock_probe() { test "${CARTO:-0}" = 0; }
 is_macros() { return 0; }
 is_stock_nozzle_camera_available() { return 0; }
+is_3do_camera_available() { test "${CAMERA_3DO:-0}" = 1; }
 migration_require_idle() { test "${BUSY:-0}" = 0; }
 migration_mark_component_current() { echo "MARK:$1"; }
 extras_batch_install() {
@@ -43,6 +44,12 @@ exit "$result"
         result.stdout = result.stdout.decode()
         result.stderr = result.stderr.decode()
         return result
+
+    def test_3do_camera_can_be_selected_when_present(self):
+        result = self.run_batch("7\n", CAMERA_3DO="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("INSTALL:3do-camera:defer=1", result.stdout)
+        self.assertNotIn("INSTALL:", self.run_batch("7\n").stdout)
 
     def test_order_deduplication_and_single_restart(self):
         result = self.run_batch("6 3 6\n")
