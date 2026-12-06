@@ -191,6 +191,7 @@ nozzle-camera-reactor-v1|nozzle-camera|is_nozzle_camera|Refresh the factory came
 nozzle-camera-shutoff-v2|nozzle-camera|is_nozzle_camera|Run the ten-minute factory camera shutoff even while print preparation is busy
 3do-camera-print-video-v1|3do-camera|is_3do_camera_controls|Add Manual and Auto video controls for the installed 3DO nozzle camera
 3do-camera-klipper-stats-v2|3do-camera|is_3do_camera_controls|Reload the 3DO video module to restore Klipper CPU, system load and memory readings
+3do-camera-ustreamer-v3|3do-camera|is_3do_camera_controls|Move nozzle video to a dedicated OpenWrt µStreamer service and update its Fluidd stream URL
 nozzle-camera-jimmyv-removal-v1|nozzle-camera-mount-compatibility|is_nozzle_camera_mount_compatible|Remove the managed stock nozzle-camera stream from JimmyV mounts without switching off shared USB power
 nozzle-usb-cartographer-protection-v1|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Refresh opted-in nozzle-camera AI and USB power protection without changing the selected wiring mode
 nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Order nozzle USB power after factory GPIO initialization and block Klipper startup until Cartographer USB is detected

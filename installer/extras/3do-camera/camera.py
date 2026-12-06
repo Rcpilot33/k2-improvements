@@ -2,7 +2,6 @@
 
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import sys
 
@@ -77,18 +76,15 @@ def settings(action, value):
 
 
 def run(args):
-    if args == ["stream"]:
-        ffmpeg = shutil.which("ffmpeg") or shutil.which("/opt/bin/ffmpeg")
-        if not ffmpeg:
-            raise ValueError("Live video requires ffmpeg")
+    if args == ["serve"]:
+        binary = "/mnt/UDISK/bin/k2-ustreamer"
         device = "/dev/" + camera_node().name
-        # Replace this worker so Klipper owns exactly the process it must stop.
-        os.execv(ffmpeg, [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "fatal",
-                          "-f", "v4l2", "-input_format", "mjpeg", "-video_size", "1280x720",
-                          "-i", device, "-c:v", "copy", "-f", "mpjpeg", "-content_type",
-                          "multipart/x-mixed-replace;boundary=ffmpeg",
-                          "-headers", "Access-Control-Allow-Origin: *\r\n", "-listen", "1",
-                          "http://0.0.0.0:8082/"])
+        # procd owns this PID. On a device error it reruns discovery, since
+        # the same camera may enumerate under a different video node.
+        os.execv(binary, [binary, "--device=" + device, "--format=mjpeg",
+                          "--resolution=1280x720", "--desired-fps=25", "--workers=1",
+                          "--host=0.0.0.0", "--port=8082", "--allow-origin=*",
+                          "--exit-on-device-error"])
         return
     elif args == ["status"]:
         commands = [["--list-ctrls-menus"]]

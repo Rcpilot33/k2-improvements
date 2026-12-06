@@ -25,9 +25,24 @@ class VideoModeTests(unittest.TestCase):
         spawn = patch.object(video.subprocess, "Popen")
         self.spawn = spawn.start()
         self.addCleanup(spawn.stop)
-        self.worker = self.spawn.return_value
-        self.worker.poll.return_value = None
-        self.worker.kill.side_effect = lambda: setattr(self.worker.poll, "return_value", -9)
+        self.request = root / "video.request"
+        for setting, value in (("REQUEST", self.request), ("PIDFILE", root / "video.pid")):
+            patched = patch.object(video, setting, value)
+            patched.start()
+            self.addCleanup(patched.stop)
+        self.reload = self.spawn.return_value
+        self.reload.poll.return_value = 0
+        self.applied = []
+        def reconcile(args, stdin):
+            self.assertEqual(args, [video.SERVICE, "reload"])
+            self.applied.append(self.request.exists())
+            return self.reload
+        self.spawn.side_effect = reconcile
+        # Model procd acknowledging the requested state for lifecycle tests.
+        running = patch.object(self.module, "_is_running",
+                               side_effect=lambda: bool(self.applied and self.applied[-1]))
+        running.start()
+        self.addCleanup(running.stop)
 
     def command(self, action, mode=None):
         params = {"ACTION": action}
@@ -51,29 +66,29 @@ class VideoModeTests(unittest.TestCase):
     def test_manual_is_default_and_buttons_ignore_print_transitions(self):
         self.stats.get_status.return_value = {"state": "printing"}
         self.module._tick(1)
-        self.spawn.assert_not_called()
+        self.assertEqual(self.applied, [False])
         self.command("start")
         self.module._tick(2)
         self.command("start")
         self.stats.get_status.return_value = {"state": "complete"}
         self.module._tick(3)
-        self.spawn.assert_called_once()
+        self.assertEqual(self.applied, [False, True])
         self.assertIn("MANUAL mode, stream process running", self.command("status"))
         self.command("stop")
         self.module._tick(4)
         self.module._tick(5)
-        self.worker.kill.assert_called_once()
+        self.assertEqual(self.applied, [False, True, False])
         self.assertFalse(self.module.get_status(5)["running"])
 
     def test_auto_starts_on_print_and_keeps_worker_through_pause(self):
         self.command("mode")
         self.module._tick(1)
-        self.spawn.assert_not_called()
+        self.assertEqual(self.applied, [False])
         for now, state in enumerate(("printing", "paused", "printing"), start=2):
             self.stats.get_status.return_value = {"state": state}
             self.module._tick(now)
             self.assertTrue(self.module.get_status(now)["running"])
-        self.spawn.assert_called_once()
+        self.assertEqual(self.applied, [False, True])
         self.assertIn("Select Manual", self.command("stop"))
         for now, state in enumerate(("complete", "cancelled", "error", "standby"), start=5):
             with self.subTest(state=state):
@@ -81,10 +96,9 @@ class VideoModeTests(unittest.TestCase):
                 self.module._tick(now)
                 self.module._tick(now + 1)
                 self.assertFalse(self.module.get_status(now)["running"])
-                self.worker.poll.return_value = None
                 self.stats.get_status.return_value = {"state": "printing"}
                 self.module._tick(now + 2)
-        self.assertEqual(self.worker.kill.call_count, 4)
+        self.assertEqual(self.applied.count(False), 5)
 
     def test_switching_modes_and_remembering_selection(self):
         self.stats.get_status.return_value = {"state": "printing"}
@@ -94,45 +108,51 @@ class VideoModeTests(unittest.TestCase):
         self.command("mode")
         self.stats.get_status.return_value = {"state": "complete"}
         self.module._tick(2)
-        self.worker.kill.assert_not_called()
+        self.assertEqual(self.applied, [True])
         fresh = video.load_config(self.config)
         self.assertEqual(fresh.mode, "manual")
         self.assertFalse(fresh.manual_on)
         self.command("mode", "auto")
         self.module._tick(3)
-        self.worker.kill.assert_called_once()
+        self.assertEqual(self.applied, [True, False])
 
-    def test_worker_exit_retries_only_while_wanted(self):
+    def test_failed_service_request_retries_only_after_backoff(self):
         self.command("start")
         self.module._tick(10)
-        self.worker.poll.return_value = 1
+        self.reload.poll.return_value = 1
         self.module._tick(11)
+        self.module._tick(14)
+        self.assertEqual(self.applied, [True])
         self.module._tick(15)
-        self.spawn.assert_called_once()
-        self.module._tick(16)
-        self.assertEqual(self.spawn.call_count, 2)
-        self.command("stop")
-        self.module._tick(50)
-        self.assertEqual(self.spawn.call_count, 2)
+        self.assertEqual(self.applied, [True, True])
 
-    def test_shutdown_kills_only_the_managed_worker(self):
+    def test_shutdown_clears_pending_start(self):
         self.command("start")
         self.module._tick(1)
+        self.reload.poll.return_value = None
         self.module.close()
-        self.module.close()
-        self.worker.kill.assert_called_once()
+        self.assertFalse(self.request.exists())
+        self.assertEqual(self.applied, [True, False])
         self.module.reactor.update_timer.assert_called_with(self.module.timer, self.module.reactor.NEVER)
 
-    def test_worker_streams_from_the_identified_camera(self):
-        with patch.object(camera.shutil, "which", return_value="/usr/bin/ffmpeg"), \
-             patch.object(camera, "camera_node", return_value=Path("video7")), \
+    def test_procd_status_checks_pid_identity(self):
+        module = video.load_config(self.config)
+        self.assertFalse(module._is_running())
+        video.PIDFILE.write_text("42")
+        with patch.object(video.os, "readlink", return_value="/bin/unrelated"):
+            self.assertFalse(module._is_running())
+        with patch.object(video.os, "readlink", return_value="/mnt/UDISK/bin/k2-ustreamer"):
+            self.assertTrue(module._is_running())
+
+    def test_service_executes_ustreamer_for_identified_camera(self):
+        with patch.object(camera, "camera_node", return_value=Path("video7")), \
              patch.object(camera.os, "execv") as execute:
-            camera.run(["stream"])
-            binary, argv = execute.call_args.args
-            self.assertEqual(binary, "/usr/bin/ffmpeg")
-            self.assertEqual(argv[argv.index("-i") + 1], "/dev/video7")
-            self.assertEqual(argv[argv.index("-headers") + 1], "Access-Control-Allow-Origin: *\r\n")
-            self.assertEqual(argv[-1], "http://0.0.0.0:8082/")
+            camera.run(["serve"])
+        binary, argv = execute.call_args.args
+        self.assertEqual(binary, "/mnt/UDISK/bin/k2-ustreamer")
+        for option in ("--device=/dev/video7", "--workers=1", "--resolution=1280x720",
+                       "--format=mjpeg", "--port=8082", "--exit-on-device-error"):
+            self.assertIn(option, argv)
 
 
 class FluiddWebcamTests(unittest.TestCase):
@@ -150,10 +170,13 @@ class FluiddWebcamTests(unittest.TestCase):
 
         with patch.object(fluidd_camera, "request", side_effect=moonraker) as request, \
              patch.object(fluidd_camera, "get_ip_address", return_value="192.168.1.10"):
+            fluidd_camera.configure("refresh")
+            self.assertEqual(cameras, [front])
             fluidd_camera.configure("add")
             fluidd_camera.configure("add")
             self.assertEqual(len(cameras), 2)
-            self.assertEqual(cameras[1]["stream_url"], "http://192.168.1.10:8082/")
+            self.assertEqual(cameras[1]["stream_url"], "http://192.168.1.10:8082/stream")
+            self.assertEqual(cameras[1]["snapshot_url"], "http://192.168.1.10:8082/snapshot")
             self.assertEqual(cameras[1]["service"], "mjpegstreamer")
             fluidd_camera.configure("remove")
             fluidd_camera.configure("remove")
@@ -168,3 +191,16 @@ class FluiddWebcamTests(unittest.TestCase):
                 fluidd_camera.configure("add")
             fluidd_camera.configure("remove")
             self.assertEqual(request.call_args_list, [call("list"), call("list")])
+
+    def test_refresh_migrates_existing_managed_urls(self):
+        existing = {"name": fluidd_camera.NAME, "uid": "existing", "source": "database",
+                    "extra_data": {"managed_by": fluidd_camera.OWNER},
+                    "stream_url": "http://192.168.1.10:8082/",
+                    "snapshot_url": "http://192.168.1.10:8082/"}
+        with patch.object(fluidd_camera, "request", return_value={"webcams": [existing]}) as request, \
+             patch.object(fluidd_camera, "get_ip_address", return_value="192.168.1.10"):
+            fluidd_camera.configure("refresh")
+        self.assertEqual(request.call_args_list, [
+            call("list"), call("item", "POST", {"uid": "existing",
+                 "stream_url": "http://192.168.1.10:8082/stream",
+                 "snapshot_url": "http://192.168.1.10:8082/snapshot"})])

@@ -32,18 +32,21 @@ def configure(action):
         if managed:
             request("item?" + urlencode({"uid": managed[0]["uid"]}), "DELETE")
         return "3DO camera entry removed." if managed else "No installer-managed camera entry."
-    if action != "add":
-        raise ValueError("Choose add or remove")
-    url = "http://%s:8082/" % get_ip_address()
+    if action == "refresh" and not managed:
+        return "No installer-managed camera entry."
+    if action not in ("add", "refresh"):
+        raise ValueError("Choose add, refresh or remove")
+    base = "http://%s:8082" % get_ip_address()
+    url, snapshot = base + "/stream", base + "/snapshot"
     if managed:
-        if managed[0]["stream_url"] != url:
+        if managed[0]["stream_url"] != url or managed[0].get("snapshot_url") != snapshot:
             request("item", "POST", {"uid": managed[0]["uid"], "stream_url": url,
-                                     "snapshot_url": url})
+                                     "snapshot_url": snapshot})
         return "3DO camera entry is available in Fluidd."
     if any(c["name"].casefold() == NAME.casefold() for c in cameras):
         raise ValueError("A camera already uses this name. Review it in Fluidd camera settings.")
     request("item", "POST", {"name": NAME, "service": "mjpegstreamer", "stream_url": url,
-                             "snapshot_url": url, "aspect_ratio": "16:9",
+                             "snapshot_url": snapshot, "aspect_ratio": "16:9",
                              "extra_data": {"managed_by": OWNER}})
     return "Added 3DO Nozzle Camera to Fluidd."
 

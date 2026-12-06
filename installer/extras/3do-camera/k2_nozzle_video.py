@@ -1,8 +1,12 @@
 """Manage the optional 3DO camera stream independently of print G-code."""
 import logging
+import os
 from pathlib import Path
 import subprocess
-import sys
+
+SERVICE = "/etc/init.d/k2-nozzle-video"
+REQUEST = Path("/var/run/k2-nozzle-video.request")
+PIDFILE = Path("/var/run/k2-nozzle-video.pid")
 
 
 class NozzleVideo:
@@ -21,8 +25,9 @@ class NozzleVideo:
         except (OSError, UnicodeError):
             logging.warning("Could not read 3DO video mode; starting in manual mode")
         self.manual_on = False
-        self.process = None
-        self.stopping = False
+        self.requested = None
+        self.reload_process = None
+        self.running = False
         self.retry_at = 0.
         self.print_stats = None
         self.timer = self.reactor.register_timer(self._tick)
@@ -37,48 +42,56 @@ class NozzleVideo:
 
     def close(self):
         self.reactor.update_timer(self.timer, self.reactor.NEVER)
-        self._stop()
+        self._request(False)
 
-    def _stop(self):
-        if self.process is None:
-            return
-        if self.process.poll() is not None:
-            self.process = None
-            self.stopping = False
-        elif not self.stopping:
-            self.process.kill()
-            self.stopping = True
+    def _request(self, wanted):
+        try:
+            if wanted:
+                tmp = REQUEST.with_suffix(".%d" % os.getpid())
+                tmp.write_text("%d\n" % os.getpid())
+                tmp.replace(REQUEST)
+            else:
+                try:
+                    REQUEST.unlink()
+                except FileNotFoundError:
+                    pass
+            self.reload_process = subprocess.Popen([SERVICE, "reload"],
+                                                   stdin=subprocess.DEVNULL)
+            self.requested = wanted
+        except OSError as exc:
+            self.requested = None
+            logging.warning("3DO video service request failed: %s", exc)
+
+    def _is_running(self):
+        try:
+            pid = int(PIDFILE.read_text().strip())
+            return os.readlink("/proc/%d/exe" % pid) == "/mnt/UDISK/bin/k2-ustreamer"
+        except (OSError, ValueError):
+            return False
 
     def _tick(self, now):
         wanted = self.manual_on
         if self.mode == "auto":
             state = self.print_stats.get_status(now)["state"] if self.print_stats else "standby"
             wanted = state in ("printing", "paused")
-        if not wanted:
-            self._stop()
-            self.retry_at = 0.
-            if self.mode == "manual" and self.process is None:
-                return self.reactor.NEVER
-        else:
-            if self.process is not None and self.process.poll() is not None:
-                # FFmpeg's single-client listener exits when the viewer leaves.
-                # Back off on disconnection, missing hardware or an occupied port.
-                self.process = None
-                self.retry_at = now if self.stopping else now + 5.
-                self.stopping = False
-            if self.process is None and now >= self.retry_at:
-                worker = Path(__file__).resolve().with_name("camera.py")
-                try:
-                    self.process = subprocess.Popen([sys.executable, "-B", str(worker), "stream"],
-                                                    stdin=subprocess.DEVNULL)
-                except OSError as exc:
-                    logging.warning("3DO video could not start: %s", exc)
-                    self.retry_at = now + 5.
+        if self.reload_process is not None:
+            result = self.reload_process.poll()
+            if result is not None:
+                self.reload_process = None
+                if result:
+                    logging.warning("3DO video service reload exited %s", result)
+                    self.requested = None
+        if self.requested != wanted and (self.requested is not None or now >= self.retry_at):
+            self._request(wanted)
+            self.retry_at = now + 5.
+        self.running = self._is_running()
+        if (self.mode == "manual" and self.requested is False and
+                self.reload_process is None and not self.running):
+            return self.reactor.NEVER
         return now + 1.
 
     def get_status(self, eventtime):
-        running = self.process is not None and not self.stopping and self.process.poll() is None
-        return {"mode": self.mode, "running": running}
+        return {"mode": self.mode, "running": self.running}
 
     def command(self, gcmd):
         action = gcmd.get("ACTION").lower()

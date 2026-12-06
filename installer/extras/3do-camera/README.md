@@ -13,7 +13,9 @@ Open **Cameras → 3DO Nozzle Camera** in Fluidd. In the **3DO Camera** macro gr
 
 Switching to Auto applies the current print state immediately. Switching to Manual leaves a running stream on until you press **Stop Video**. **Status** reports the selected mode and whether the stream process is running. To select a mode explicitly, use `NOZZLE_CAMERA_VIDEO_MODE MODE=AUTO` or `MODE=MANUAL`.
 
-Video uses FFmpeg on the printer and serves one MJPEG viewer at a time at `http://PRINTER_IP:8082/`. If the earlier terminal preview is still running, stop it with Ctrl+C before starting the managed stream. Close the direct browser preview before opening the Fluidd camera card. If the camera disconnects, the helper retries while video is requested. Option **3. Remove 3DO camera from Fluidd** removes the installer-created dashboard entry. Use **Manual → Stop Video** to turn off streaming.
+An independent OpenWrt service runs µStreamer with one worker at 1280×720 and requests 25 fps. The installer downloads and checksum-verifies the [ARM binary used by JimmyV](https://github.com/Jimmy8881/k2-nozzlecam/tree/43755a85c10f34b73084310fd50d91179d81600d). Klipper requests the stream when needed. OpenWrt starts the video process and retries camera discovery if it exits. Fluidd uses `http://PRINTER_IP:8082/stream` for live video and `/snapshot` on the same port for stills. Updating the extra refreshes an existing installer-managed camera entry.
+
+Stop any earlier terminal preview with Ctrl+C before starting the managed stream. Option **3. Remove 3DO camera from Fluidd** removes the installer-created dashboard entry. Use **Manual → Stop Video** to turn off streaming.
 
 ## Camera controls
 
