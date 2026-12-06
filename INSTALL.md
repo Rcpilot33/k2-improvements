@@ -150,7 +150,8 @@ Skip this section when keeping stock PR Touch.
 Complete the stock Creality setup first. Then:
 
 1. Power off the printer.
-2. Install the correct Cartographer mount and any required spacers.
+2. Install the correct Cartographer mount. The Jamin mount uses Y-homing spacers.
+   JimmyV mounts use no spacers.
 3. Install the wiring and USB connection.
 4. Confirm whether the probe is Cartographer V3 or V4.
 5. Power on, run bootstrap, and open the installer.
@@ -326,8 +327,8 @@ The installer offers a mount picker after the automated Cartographer steps:
 
 - **Jamin:** tested on printer hardware
 - **JimmyV legacy:** untested; retains the documented 36 mm back-mount profile
-- **JimmyV final without 3DO camera:** untested; uses the published 12 mm profile
-- **JimmyV final with 3DO camera:** untested; uses the published 17 mm profile
+- **JimmyV final without 3DO camera:** uses the published 12 mm profile
+- **JimmyV final with 3DO camera:** uses the published 17 mm profile
 - **Custom:** uses offsets entered by the user
 
 Managed values are written to `overrides.cfg`, where they take precedence
@@ -356,7 +357,7 @@ and recovery**.
 | [Plate-aware saved meshes](./installer/extras/plate-aware-mesh/README.md) | Separates stock PR Touch meshes by slicer plate choice, bed temperature, and chamber temperature. |
 | [R3MEN bed profile](./features/r3men-bed/README.md) | Adds the R3MEN graphite-bed thermistor profile. |
 | [Stock nozzle camera stream](./installer/extras/nozzle-camera/README.md) | Streams the factory K2 Plus nozzle/AI camera in Fluidd with a 10-minute automatic shutoff. |
-| [3DO nozzle camera controls](./installer/extras/3do-camera/README.md) | Adds Fluidd buttons for the USB V2.5 camera's LEDs, focus, zoom and image settings. |
+| [3DO nozzle camera controls](./installer/extras/3do-camera/README.md) | Adds the USB V2.5 camera to Fluidd, with manual or print-controlled video and buttons for LEDs, focus, zoom and image settings. |
 | [Secure Auth](./features/secure-auth/README.md) | Disables SSH password login only after detecting a valid-looking public key. |
 | [PR Touch cleanup](./installer/extras/prtouch-cleanup/README.md) | Removes an orphan `[prtouch_v3]` `SAVE_CONFIG` header. |
 

@@ -189,6 +189,7 @@ fluidd-stable-build-verification-v10|fluidd|is_fluidd|Replace remaining Fluidd t
 chamber-fan-output-resync-v1|macros|is_macros|Resynchronize the chamber thermostat output after releasing Creality's direct case-fan request
 nozzle-camera-reactor-v1|nozzle-camera|is_nozzle_camera|Refresh the factory camera commands so streaming and automatic shutoff can run during printing
 nozzle-camera-shutoff-v2|nozzle-camera|is_nozzle_camera|Run the ten-minute factory camera shutoff even while print preparation is busy
+3do-camera-print-video-v1|3do-camera|is_3do_camera_controls|Add Manual and Auto video controls for the installed 3DO nozzle camera
 nozzle-camera-jimmyv-removal-v1|nozzle-camera-mount-compatibility|is_nozzle_camera_mount_compatible|Remove the managed stock nozzle-camera stream from JimmyV mounts without switching off shared USB power
 nozzle-usb-cartographer-protection-v1|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Refresh opted-in nozzle-camera AI and USB power protection without changing the selected wiring mode
 nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Order nozzle USB power after factory GPIO initialization and block Klipper startup until Cartographer USB is detected

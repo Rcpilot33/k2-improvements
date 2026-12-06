@@ -77,5 +77,7 @@ class CameraTests(unittest.TestCase):
         groups = {item["name"]: ids[item["categoryId"]] for item in macros["stored"]}
         self.assertEqual(groups["NOZZLE_CAMERA_LIGHT_STREAM"], "3DO Camera")
         self.assertEqual(groups["NOZZLE_CAMERA_EXPOSURE"], "3DO Camera Tuning")
-        self.assertEqual(len(groups), 21)
+        for name in ("VIDEO_MODE", "START_VIDEO", "STOP_VIDEO"):
+            self.assertEqual(groups["NOZZLE_CAMERA_" + name], "3DO Camera")
+        self.assertEqual(len(groups), 24)
         self.assertTrue(all(not item["disabledWhilePrinting"] for item in macros["stored"]))

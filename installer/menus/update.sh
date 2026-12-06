@@ -270,7 +270,7 @@ migration_pending_components() {
             count = split("moonraker-source fluidd cartographer save-config-restart virtual-sdcard-guard abort_homing " \
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
-                "material-z-offsets plate-aware-mesh nozzle-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
+                "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
                 "start-print-fast-stop", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)

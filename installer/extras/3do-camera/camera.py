@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -76,7 +77,20 @@ def settings(action, value):
 
 
 def run(args):
-    if args == ["status"]:
+    if args == ["stream"]:
+        ffmpeg = shutil.which("ffmpeg") or shutil.which("/opt/bin/ffmpeg")
+        if not ffmpeg:
+            raise ValueError("Live video requires ffmpeg")
+        device = "/dev/" + camera_node().name
+        # Replace this worker so Klipper owns exactly the process it must stop.
+        os.execv(ffmpeg, [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "fatal",
+                          "-f", "v4l2", "-input_format", "mjpeg", "-video_size", "1280x720",
+                          "-i", device, "-c:v", "copy", "-f", "mpjpeg", "-content_type",
+                          "multipart/x-mixed-replace;boundary=ffmpeg",
+                          "-headers", "Access-Control-Allow-Origin: *\r\n", "-listen", "1",
+                          "http://0.0.0.0:8082/"])
+        return
+    elif args == ["status"]:
         commands = [["--list-ctrls-menus"]]
     elif args == ["device"]:
         print("/dev/" + camera_node().name)

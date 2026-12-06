@@ -66,9 +66,11 @@ Flashing instructions are available [here](./firmware/README.md).
    verify the adaptive mesh, selected final Z mode and return from the rear
    purge area to Y300.
 
-## Print Mount and spacers for K2
+## Print the Cartographer mount for K2
 
-The mount and spacers required for the cartographer installation have been provided by stranula, [here](https://www.printables.com/model/1198696-k2-plus-cartographer-mount-shroud-and-spacers). We recommend printing these at a minimum in PETG, but ABS, ASA or any other high glass transition temp filament is preferred.
+JimmyV mounts use no Y-homing spacers. For the Jamin setup, print the mount and
+spacers provided by stranula. [Jamin mount, shroud and spacers](https://www.printables.com/model/1198696-k2-plus-cartographer-mount-shroud-and-spacers).
+We recommend printing these at a minimum in PETG, but ABS, ASA or any other high glass transition temp filament is preferred.
 
 The files are provided in the desired printing orientation, use a setting that you are comfortable with for functional parts with reasonable tolerances
 

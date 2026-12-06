@@ -13,12 +13,14 @@ base = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(base)
 
 
-MACROS = re.findall(r"^\[gcode_macro (NOZZLE_CAMERA_\w+)\]$",
-                    (HERE / "nozzle_camera_3do.cfg").read_text(), re.M)
+MACROS = [name for config in ("nozzle_camera_3do.cfg", "nozzle_camera_video.cfg")
+          for name in re.findall(r"^\[gcode_macro (NOZZLE_CAMERA_\w+)\]$",
+                                 (HERE / config).read_text(), re.M)]
 
 
 def merge_layout(namespace):
-    basic = {"STATUS", "LIGHT_OFF", "LIGHT_STREAM", "LIGHT_ON", "FOCUS_AUTO", "FOCUS", "ZOOM"}
+    basic = {"STATUS", "LIGHT_OFF", "LIGHT_STREAM", "LIGHT_ON", "FOCUS_AUTO", "FOCUS", "ZOOM",
+             "VIDEO_MODE", "START_VIDEO", "STOP_VIDEO"}
     for name in MACROS:
         suffix = name[len("NOZZLE_CAMERA_"):]
         group = "3DO Camera" if suffix in basic else "3DO Camera Tuning"

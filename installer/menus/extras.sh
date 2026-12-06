@@ -334,6 +334,29 @@ run_extras_batch() {
     return "$failed"
 }
 
+menu_3do_camera() {
+    local choice action
+    while :; do
+        clear
+        ui_heading '3DO NOZZLE CAMERA'
+        ui_menu_item 1 'Install or update camera controls and video modes' "$(extra_state 3do-camera)"
+        ui_menu_item 2 'Add 3DO camera to Fluidd'
+        ui_menu_item 3 'Remove 3DO camera from Fluidd'
+        printf '\n  0. Back\n\nSelect [0-3]: '
+        read_prompt choice
+        case "$choice" in
+            1) run_extra_name 3do-camera; continue ;;
+            2) action=add ;;
+            3) action=remove ;;
+            0|b|B|q|Q|'') return 0 ;;
+            *) continue ;;
+        esac
+        "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/installer/extras/3do-camera/fluidd_camera.py" "$action" ||
+            warn 'Could not update the camera entry in Fluidd.'
+        press_enter
+    done
+}
+
 menu_extras() {
     while :; do
         clear
@@ -372,7 +395,7 @@ menu_extras() {
         read_prompt c
         case "$c" in
             10) run_extras_batch ;;
-            11) run_extra_name 3do-camera ;;
+            11) menu_3do_camera ;;
             1) run_extra_name r3men-bed ;;
             2) run_extra_name nozzle-camera ;;
             3) run_extra_name kamp-adaptive-purge ;;

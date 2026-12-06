@@ -57,8 +57,7 @@ override has the same effective result.
 
 ### JimmyV final back-mount without 3DO camera
 
-This profile has not been tested on printer hardware in this fork. Its values
-come from JimmyV's final published model page:
+This profile uses the offsets from JimmyV's final published model page.
 
 | Setting | Value |
 | --- | --- |
@@ -71,8 +70,7 @@ The installer restores the stock `printer.cfg` stepper-Y values through
 
 ### JimmyV final back-mount with 3DO camera
 
-This profile has not been tested on printer hardware in this fork. It is for
-JimmyV's final mount with the 3DO v2 nozzle camera:
+Use this profile for JimmyV's final mount with the 3DO v2 nozzle camera.
 
 | Setting | Value |
 | --- | --- |
@@ -106,9 +104,9 @@ the same key is not already present in `overrides.cfg`.
 
 ### Optional mesh-only front travel (hardware validation pending)
 
-Each JimmyV preset now offers a separate clearance confirmation. It defaults
-to **off**. Enable it only after removing the Y-homing spacers and verifying
-that the installed toolhead/mount has physical clearance to nozzle **Y=-6 mm**.
+JimmyV mounts use no Y-homing spacers. Each JimmyV preset offers a separate
+mesh extension that defaults to **off**. Before enabling it, verify that the
+installed toolhead and mount have clearance to nozzle **Y=-6 mm**.
 Apply the Cartographer `cartographer-jimmyv-mesh-front-travel-v1` migration
 before enabling it on an existing installation.
 

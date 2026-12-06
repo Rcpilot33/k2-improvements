@@ -89,8 +89,8 @@ echo
 echo "Pick your mount:"
 echo "  1. Jamin/default - remove mount overrides and use cartographer.cfg"
 echo "  2. JimmyV legacy UNTESTED       - y=36, mesh=5,36 to $JIMMYV_MESH_MAX"
-echo "  3. JimmyV final no 3DO UNTESTED - y=12, mesh=5,12 to $JIMMYV_MESH_MAX"
-echo "  4. JimmyV final 3DO UNTESTED    - y=17, mesh=5,17 to $JIMMYV_MESH_MAX"
+echo "  3. JimmyV final no 3DO          - y=12, mesh=5,12 to $JIMMYV_MESH_MAX"
+echo "  4. JimmyV final 3DO             - y=17, mesh=5,17 to $JIMMYV_MESH_MAX"
 echo "  5. Custom - enter offsets, mesh limits, and stepper_y source"
 echo "  b. Cancel"
 echo
@@ -164,7 +164,7 @@ case "$PROFILE" in
         fi
         echo
         echo 'Optional mesh-only front travel to nozzle Y=-6 mm (hardware testing required).'
-        echo 'Enable ONLY after removing Y-homing spacers and verifying the installed mount has clearance to Y=-6.'
+        echo 'JimmyV mounts use no Y-homing spacers. Verify the installed mount clears Y=-6 before enabling.'
         echo 'Homing zero and normal jog/print limits are not changed by this option.'
         printf 'Clearance confirmed; enable the 6 mm mesh extension? [y/n, default %s]: ' "$FRONT_DEFAULT"
         IFS= read -r FRONT_ANSWER || FRONT_ANSWER=

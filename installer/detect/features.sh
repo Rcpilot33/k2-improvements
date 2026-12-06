@@ -141,6 +141,9 @@ is_3do_camera_available() {
 is_3do_camera_controls() {
     local custom="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom"
     [ -f "$custom/nozzle_camera_3do.cfg" ] &&
+    [ -f "$custom/nozzle_camera_video.cfg" ] &&
+    [ -f "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras/k2_nozzle_video.py" ] &&
+    grep -Fxq '[include nozzle_camera_video.cfg]' "$custom/main.cfg" &&
     [ -f /mnt/UDISK/bin/nozzle-camera-3do.py ] &&
     [ -f "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras/k2_camera_command.py" ] &&
     grep -Fxq '[include nozzle_camera_3do.cfg]' "$custom/main.cfg"
