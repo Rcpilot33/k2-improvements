@@ -1,7 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, NonCallableMock, call, patch
 
 import camera
 import fluidd_camera
@@ -17,7 +17,7 @@ class VideoModeTests(unittest.TestCase):
         self.config = Mock()
         printer = self.config.get_printer()
         printer.get_start_args.return_value = {"config_file": str(root / "printer.cfg")}
-        self.stats = Mock()
+        self.stats = NonCallableMock()
         self.stats.get_status.return_value = {"state": "standby"}
         printer.lookup_object.side_effect = {"print_stats": self.stats, "gcode": Mock()}.get
         self.module = video.load_config(self.config)
@@ -38,6 +38,15 @@ class VideoModeTests(unittest.TestCase):
         gcmd.error.side_effect = ValueError
         self.module.command(gcmd)
         return gcmd.respond_info.call_args.args[0]
+
+    def test_klipper_can_sample_system_stats_with_video_loaded(self):
+        system = Mock(spec=["stats"])
+        system.stats.return_value = (False, "sysload=1.53")
+        # Match the K2 statistics_ext collector's Ready-time callback discovery.
+        callbacks = [obj.stats for obj in (self.module, system) if hasattr(obj, "stats")]
+        for eventtime in (3., 6.):
+            self.assertEqual([cb(eventtime) for cb in callbacks], [(False, "sysload=1.53")])
+        self.assertEqual(system.stats.call_args_list, [call(3.), call(6.)])
 
     def test_manual_is_default_and_buttons_ignore_print_transitions(self):
         self.stats.get_status.return_value = {"state": "printing"}

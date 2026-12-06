@@ -24,7 +24,7 @@ class NozzleVideo:
         self.process = None
         self.stopping = False
         self.retry_at = 0.
-        self.stats = None
+        self.print_stats = None
         self.timer = self.reactor.register_timer(self._tick)
         self.gcode.register_command("K2_NOZZLE_VIDEO", self.command)
         self.printer.register_event_handler("klippy:ready", self.ready)
@@ -32,7 +32,7 @@ class NozzleVideo:
         self.printer.register_event_handler("klippy:disconnect", self.close)
 
     def ready(self):
-        self.stats = self.printer.lookup_object("print_stats", None)
+        self.print_stats = self.printer.lookup_object("print_stats", None)
         self.reactor.update_timer(self.timer, self.reactor.NOW)
 
     def close(self):
@@ -52,7 +52,7 @@ class NozzleVideo:
     def _tick(self, now):
         wanted = self.manual_on
         if self.mode == "auto":
-            state = self.stats.get_status(now)["state"] if self.stats else "standby"
+            state = self.print_stats.get_status(now)["state"] if self.print_stats else "standby"
             wanted = state in ("printing", "paused")
         if not wanted:
             self._stop()
