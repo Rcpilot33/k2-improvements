@@ -1,11 +1,7 @@
 Only install this profile when the printer has an R3MEN graphite bed.
-Do not install it for the stock K2 Plus bed.
-
-The installer:
-  - backs up printer.cfg;
-  - adds the R3MEN thermistor table;
-  - changes heater_bed to sensor_type: R3men_bed; and
-  - sets max_power: 0.8.
+The installer backs up printer.cfg and sets heater_bed sensor_type to R3men_bed.
+K2 Pro uses the 100K thermistor with beta 4157.62 and keeps the existing bed
+power setting. K2 Plus uses the three-point table and sets max_power to 0.8.
 
 After installation, restart the firmware and verify the room-temperature
 reading before heating the bed. Perform a low-temperature test and bed PID
