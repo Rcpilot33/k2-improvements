@@ -4,7 +4,7 @@
 # name|detector|description|script_path|requires  (one per line; script_path
 # relative to INSTALLER_DIR; requires is the name of a function that must
 # return 0 for the extra to be installable - empty if no precondition).
-_EXTRAS='3do-camera|is_3do_camera_controls|Control the USB 3DO Nozzle Camera V2.5 in Fluidd|installer/extras/3do-camera/install.sh|is_3do_camera_available
+_EXTRAS='3do-camera|is_3do_camera_controls|Control the USB 3DO Nozzle Camera V2.5 in Fluidd|installer/extras/3do-camera/install.sh|check_3do_camera_installable
 prtouch-cleanup|is_prtouch_clean|Remove orphan [prtouch_v3] SAVE_CONFIG header|installer/extras/prtouch-cleanup/install.sh|is_cartographer
 surface-selection-wrapper|is_surface_wrap|START_PRINT SURFACE= param loads matching scan/touch model|installer/extras/surface-selection-wrapper/install.sh|is_cartographer
 cartographer-offset-setup|is_carto_offset_set|Cartographer mount offset profiles/custom|installer/extras/cartographer-offset-setup/install.sh|is_cartographer
@@ -35,7 +35,7 @@ _extras_requires_label() {
         is_cartographer) echo "needs Cartographer" ;;
         is_stock_probe)  echo "stock PR Touch only" ;;
         is_macros)       echo "needs Macros" ;;
-        is_3do_camera_available) echo "needs one connected 3DO V2.5 and v4l2-ctl" ;;
+        check_3do_camera_installable) echo "needs v4l2-ctl and, for first installation, one connected 3DO V2.5" ;;
         is_stock_nozzle_camera_available) echo "JimmyV mounts have no factory nozzle camera" ;;
         *)               echo "blocked: $1" ;;
     esac
@@ -61,7 +61,7 @@ extra_state() {
             is_cartographer) state_requires 'CARTOGRAPHER' ;;
             is_stock_probe) state_requires 'STOCK PR TOUCH' ;;
             is_macros) state_requires 'MACROS' ;;
-            is_3do_camera_available) state_requires '3DO V2.5 + V4L2' ;;
+            check_3do_camera_installable) state_requires '3DO V2.5 + V4L2' ;;
             *) state_blocked ;;
         esac
     else
@@ -224,7 +224,7 @@ extras_batch_names() {
         printf '%s\n' plate-aware-mesh global-prtouch-offsets
     fi
     if is_macros; then printf '%s\n' material-z-offsets; fi
-    if is_3do_camera_available; then printf '%s\n' 3do-camera; fi
+    if check_3do_camera_installable 2>/dev/null; then printf '%s\n' 3do-camera; fi
 }
 
 extras_batch_install() {
@@ -485,8 +485,8 @@ install_extra() {
             is_macros)
                 printf '  This extra requires the managed START_PRINT macros first.\n\n'
                 ;;
-            is_3do_camera_available)
-                printf '  Check lsusb for 1bcf:0b31 and v4l2-ctl --list-devices for the 3DO camera.\n\n'
+            check_3do_camera_installable)
+                printf '  Check that v4l2-ctl is installed. For a first install, lsusb must also show 1bcf:0b31.\n\n'
                 ;;
             *)
                 printf '  Precondition function "%s" returned false.\n\n' "$req"

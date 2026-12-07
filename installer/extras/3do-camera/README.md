@@ -2,6 +2,8 @@
 
 With the USB 3DO Nozzle Camera V2.5 connected, open **Optional extras → 11. 3DO nozzle camera controls**. Select **1. Install or update camera controls and video modes**, then **2. Add 3DO camera to Fluidd**. Refresh Fluidd after the installer's protected restart. The installer uses `v4l2-ctl` and USB ID `1bcf:0b31` to identify the camera on the external USB port or a shared hub.
 
+Once the controls are installed, the installer can refresh them even while the camera is disconnected or in DFU mode. Streaming and camera controls require the camera to return to normal video mode.
+
 ## Watching a print
 
 Open **Cameras → 3DO Nozzle Camera** in Fluidd. In the **3DO Camera** macro group, **Video Mode** toggles between Manual and Auto. The console reports your selection, and the printer remembers it across restarts.

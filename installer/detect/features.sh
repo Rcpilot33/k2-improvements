@@ -134,9 +134,15 @@ is_r3men_bed() {
 }
 is_obico()         { [ -d /mnt/UDISK/moonraker-obico ]; }
 is_secure_auth()   { grep -Fq '# k2-improvements: secure-auth installed' /etc/init.d/dropbear 2>/dev/null; }
-is_3do_camera_available() {
-    command -v v4l2-ctl >/dev/null 2>&1 &&
-    "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/installer/extras/3do-camera/camera.py" device >/dev/null 2>&1
+check_3do_camera_installable() {
+    local source="$INSTALLER_DIR/installer/extras/3do-camera"
+    local config="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom/nozzle_camera_3do.cfg"
+    command -v v4l2-ctl >/dev/null || { echo 'Missing v4l2-ctl' >&2; return 1; }
+    # A managed controls installation can be refreshed while its camera is offline.
+    if [ -L "$config" ] && [ "$(readlink -f "$config")" = "$(readlink -f "$source/nozzle_camera_3do.cfg")" ]; then
+        return 0
+    fi
+    "${K2_PYTHON:-python3}" -B "$source/camera.py" device >/dev/null
 }
 is_3do_camera_controls() {
     local custom="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom"

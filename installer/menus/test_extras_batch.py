@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,7 +25,7 @@ is_cartographer() { test "${CARTO:-0}" = 1; }
 is_stock_probe() { test "${CARTO:-0}" = 0; }
 is_macros() { return 0; }
 is_stock_nozzle_camera_available() { return 0; }
-is_3do_camera_available() { test "${CAMERA_3DO:-0}" = 1; }
+check_3do_camera_installable() { test "${CAMERA_3DO:-0}" = 1; }
 migration_require_idle() { test "${BUSY:-0}" = 0; }
 migration_mark_component_current() { echo "MARK:$1"; }
 extras_batch_install() {
@@ -50,6 +51,33 @@ exit "$result"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("INSTALL:3do-camera:defer=1", result.stdout)
         self.assertNotIn("INSTALL:", self.run_batch("7\n").stdout)
+
+    def test_camera_installer_only_skips_device_probe_for_managed_controls(self):
+        installer = "installer/extras/3do-camera/install.sh"
+        script = r'''
+set -eu
+export PRINTER_CFG_DIR="$FIXTURE/config" KLIPPER_DIR="$FIXTURE/no-klipper" K2_PYTHON=probe
+mkdir -p "$PRINTER_CFG_DIR/custom"
+config="$PRINTER_CFG_DIR/custom/nozzle_camera_3do.cfg"
+case "$1" in
+    managed) ln -s "$(dirname "$(readlink -f "$0")")/nozzle_camera_3do.cfg" "$config" ;;
+    foreign) touch "$FIXTURE/other.cfg"; ln -s "$FIXTURE/other.cfg" "$config" ;;
+esac
+v4l2-ctl() { :; }
+probe() { echo "USB probe: $3" >&2; return 1; }
+. "$0"
+'''
+        for state in ("fresh", "foreign", "managed"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as temp:
+                env = dict(os.environ, FIXTURE=Path(temp).as_posix())
+                if os.name == "nt":
+                    env["MSYS"] = "winsymlinks:sysfile"
+                result = subprocess.run([BASH, "-c", script, installer, state], cwd=ROOT,
+                                        capture_output=True, text=True, env=env, timeout=15)
+                # Stop at the missing Klipper fixture before any system files are touched.
+                expected = "Klipper setup missing" if state == "managed" else "USB probe: device"
+                self.assertEqual(result.stderr.strip(), expected)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_order_deduplication_and_single_restart(self):
         result = self.run_batch("6 3 6\n")

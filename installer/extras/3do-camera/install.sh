@@ -9,8 +9,9 @@ bin=/mnt/UDISK/bin
 python=${K2_PYTHON:-python3}
 bridge="$here/../nozzle-camera/gcode_shell_command.py"
 
-command -v v4l2-ctl >/dev/null || { echo 'Missing v4l2-ctl' >&2; exit 1; }
-"$python" -B "$here/camera.py" device
+INSTALLER_DIR=$repo
+. "$repo/installer/detect/features.sh"
+check_3do_camera_installable
 [ -d "$extras" ] && [ -f "$cfg/printer.cfg" ] || { echo 'Klipper setup missing' >&2; exit 1; }
 
 check_link() {
