@@ -61,9 +61,35 @@ class CameraTests(unittest.TestCase):
                 opened.assert_called_once_with("/dev/video7", camera.os.O_RDWR)
                 prefix = ["v4l2-ctl", "-d", "/proc/self/fd/12", "--set-ctrl"]
                 self.assertEqual(execute.call_args_list, [
-                    call(prefix + [setting], pass_fds=(12,), check=True)
+                    call(prefix + [setting], pass_fds=(12,), check=True, stdout=None)
                     for setting in ("focus_auto=0", "focus_absolute=640")])
                 closed.assert_called_once_with(12)
+
+    def test_reset_uses_device_defaults_and_restores_automatic_modes(self):
+        defaults = dict(brightness=128, contrast=36, saturation=64, hue=0, gamma=120,
+                        gain=0, sharpness=2, power_line_frequency=1, backlight_compensation=1,
+                        pan_absolute=0, tilt_absolute=0, zoom_absolute=100, focus_absolute=310,
+                        exposure_absolute=156, white_balance_temperature=4000,
+                        focus_auto=1, exposure_auto=3, white_balance_temperature_auto=1)
+        listing = "".join("  %s 0x009a0001 (int) : default=%d value=99\n" % item
+                          for item in defaults.items())
+        manual = "focus_auto=0,exposure_auto=1,white_balance_temperature_auto=0"
+        auto = "focus_auto=1,exposure_auto=3,white_balance_temperature_auto=1"
+        for fail_write in (False, True):
+            with self.subTest(fail_write=fail_write), patch.object(camera, "v4l2") as execute:
+                execute.side_effect = [Mock(stdout=listing.encode()), None,
+                                       OSError("write failed") if fail_write else None, None]
+                if fail_write:
+                    with self.assertRaisesRegex(OSError, "write failed"):
+                        camera.reset_defaults(12)
+                else:
+                    camera.reset_defaults(12)
+                read, disable, write, restore = execute.call_args_list
+                self.assertEqual(read, call(12, "--list-ctrls", capture_output=True))
+                self.assertEqual(disable, call(12, "--set-ctrl", manual))
+                expected = {"%s=%d" % item for item in defaults.items()} - set(auto.split(","))
+                self.assertEqual(set(write.args[2].split(",")), expected)
+                self.assertEqual(restore, call(12, "--set-ctrl", auto))
 
     def test_layout_preserves_existing_categories_and_groups_every_button(self):
         namespace = {"other": 7, "macros": {"categories": [{"name": "Mine", "id": "mine"}],
@@ -77,7 +103,7 @@ class CameraTests(unittest.TestCase):
         groups = {item["name"]: ids[item["categoryId"]] for item in macros["stored"]}
         self.assertEqual(groups["NOZZLE_CAMERA_LIGHT_STREAM"], "3DO Camera")
         self.assertEqual(groups["NOZZLE_CAMERA_EXPOSURE"], "3DO Camera Tuning")
-        for name in ("VIDEO_MODE", "START_VIDEO", "STOP_VIDEO"):
+        for name in ("VIDEO_MODE", "START_VIDEO", "STOP_VIDEO", "RESET_DEFAULTS"):
             self.assertEqual(groups["NOZZLE_CAMERA_" + name], "3DO Camera")
-        self.assertEqual(len(groups), 24)
+        self.assertEqual(len(groups), 25)
         self.assertTrue(all(not item["disabledWhilePrinting"] for item in macros["stored"]))

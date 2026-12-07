@@ -19,6 +19,8 @@ Stop any earlier terminal preview with Ctrl+C before starting the managed stream
 
 ## Camera controls
 
+Press **3DO Camera → Reset to Defaults** to restore the factory settings reported by the connected camera, including 1× zoom, automatic focus, exposure and white balance, LED mode, and anti-flicker. The camera must be in normal video mode. Manual/Auto print streaming is a separate setting.
+
 **3DO Camera** provides light off, light while streaming, light always on, autofocus, manual focus, zoom and live status. **3DO Camera Tuning** provides automatic or manual exposure and white balance, brightness, contrast, saturation, hue, gamma, gain, sharpness and 50/60 Hz anti-flicker.
 
-For example, run `NOZZLE_CAMERA_FOCUS VALUE=640` for manual focus or `NOZZLE_CAMERA_FOCUS_AUTO` to restore autofocus. Each numeric macro describes its accepted range. `NOZZLE_CAMERA_STATUS` reads current settings from the camera. Hardware settings may reset on reconnection.
+Click a numeric control to apply its default. **Zoom** defaults to 200 (2×). The tuning controls and manual focus use the camera’s factory values. To choose a value, click the arrow beside the button, edit **Value**, and click **Send**. For example, enter 100 for the original zoom or 640 for manual focus. **Focus Auto** restores autofocus. **Status** reads the current camera settings. Hardware settings may reset on reconnection.

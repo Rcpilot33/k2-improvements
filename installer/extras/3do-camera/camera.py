@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -75,6 +76,36 @@ def settings(action, value):
     return changes + [(name, number)]
 
 
+def v4l2(fd, *args, capture_output=False):
+    return subprocess.run(
+        ["v4l2-ctl", "-d", "/proc/self/fd/%d" % fd, *args],
+        pass_fds=(fd,), check=True, stdout=subprocess.PIPE if capture_output else None)
+
+
+def reset_defaults(fd):
+    # Only reset image controls. Read the defaults advertised by this camera.
+    listing = v4l2(fd, "--list-ctrls", capture_output=True).stdout.decode()
+    defaults = dict(re.findall(
+        r"^\s*(\w+)\s+0x[0-9a-fA-F]+\s+\([^)]*\)\s*:[^\n]*?\bdefault=(-?\d+)",
+        listing, re.MULTILINE))
+    image_controls = [control for control, _, _ in CONTROLS.values()]
+    image_controls.extend(control for control, _ in MODES.values())
+    image_controls.extend(("pan_absolute", "tilt_absolute"))
+    auto_controls = [control for control, _, _ in AUTO.values()]
+    missing = [name for name in image_controls + auto_controls if name not in defaults]
+    if missing:
+        raise ValueError("Camera did not report defaults for " + ", ".join(missing))
+
+    # Focus, exposure and white balance only accept manual values in manual mode.
+    try:
+        v4l2(fd, "--set-ctrl", ",".join("%s=%d" % (name, manual)
+                                      for name, _, manual in AUTO.values()))
+        v4l2(fd, "--set-ctrl", ",".join(name + "=" + defaults[name] for name in image_controls))
+    finally:
+        v4l2(fd, "--set-ctrl", ",".join(name + "=" + defaults[name] for name in auto_controls))
+    print("3DO camera image controls restored to factory defaults.")
+
+
 def run(args):
     if args == ["serve"]:
         binary = "/mnt/UDISK/bin/k2-ustreamer"
@@ -88,13 +119,15 @@ def run(args):
         return
     elif args == ["status"]:
         commands = [["--list-ctrls-menus"]]
+    elif args == ["reset"]:
+        commands = []
     elif args == ["device"]:
         print("/dev/" + camera_node().name)
         return
     elif len(args) == 2:
         commands = [["--set-ctrl", "%s=%d" % change] for change in settings(*args)]
     else:
-        raise ValueError("Specify status, device, or a control and its value")
+        raise ValueError("Specify status, device, reset, or a control and its value")
     node = camera_node()
     expected = node.resolve(strict=True)
     # Keep this device open across mode/value writes, including during a USB replug.
@@ -102,9 +135,10 @@ def run(args):
     try:
         if camera_node().resolve(strict=True) != expected:
             raise ValueError("3DO camera changed during device selection. Retry the command.")
+        if args == ["reset"]:
+            return reset_defaults(fd)
         for command in commands:
-            subprocess.run(["v4l2-ctl", "-d", "/proc/self/fd/%d" % fd] + command,
-                           pass_fds=(fd,), check=True)
+            v4l2(fd, *command)
     finally:
         os.close(fd)
 
