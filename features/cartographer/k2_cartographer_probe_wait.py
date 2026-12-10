@@ -35,21 +35,21 @@ class K2CartographerProbeWait:
         self.installed = True
         logging.info("K2 Cartographer stationary Scan probe motion wait installed")
 
-    def _perform_probe(self):
+    def _perform_probe(self, **kwargs):
         if self.printer.is_shutdown():
             raise RuntimeError("Aborted: printer entered shutdown")
         toolhead = self.scan._toolhead
         # Preserve the original immediate unhomed/model errors without waiting
         # for queued travel. Do not initiate any motion or change probe height.
         if not toolhead.is_homed("z"):
-            return self.original_perform_probe()
+            return self.original_perform_probe(**kwargs)
         self.scan.get_model()
         toolhead.wait_moves()
         # Klipper's wait_moves can return early on shutdown. Never continue
         # into sampling or a probing move in that case.
         if self.printer.is_shutdown():
             raise RuntimeError("Aborted: printer entered shutdown")
-        return self.original_perform_probe()
+        return self.original_perform_probe(**kwargs)
 
     def get_status(self, eventtime):
         return {"installed": self.installed}
