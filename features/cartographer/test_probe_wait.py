@@ -6,6 +6,7 @@ its actual perform_probe/measure_distance methods against the virtual clock.
 
 import ast
 import importlib.util
+import inspect
 import logging
 import math
 import os
@@ -53,8 +54,8 @@ class FakeToolhead:
         self.moves.append(params)
         self.position.z = params["z"]
 
-    def z_probing_move(self, scan, speed):
-        self.moves.append({"probe": scan, "speed": speed})
+    def z_probing_move(self, scan, speed, **kwargs):
+        self.moves.append({"probe": scan, "speed": speed, **kwargs})
 
 
 class FakeSession:
@@ -181,20 +182,25 @@ class ProbeWaitTests(unittest.TestCase):
     def setUp(self):
         self.toolhead = FakeToolhead(travel=6.5)
         self.scan = self.scan_class(self.toolhead)
+        self.gcmd = object()
+        self.probe_kwargs = ({"gcmd": self.gcmd} if "gcmd" in inspect.signature(self.scan.perform_probe).parameters else {})
         self.printer = FakePrinter(self.scan)
         self.compat = MODULE.load_config(SimpleNamespace(get_printer=lambda: self.printer))
+
+    def probe(self, scan=None):
+        return (scan or self.scan).perform_probe(**self.probe_kwargs)
 
     def activate(self):
         self.printer.events["klippy:ready"]()
 
     def test_unpatched_long_travel_reproduces_timeout(self):
         with self.assertRaisesRegex(TimeoutError, "5.0 seconds"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertLess(self.toolhead.now, self.toolhead.arrival)
 
     def test_long_travel_finishes_before_first_sample_deadline(self):
         self.activate()
-        self.assertAlmostEqual(self.scan.perform_probe(), 1.97)
+        self.assertAlmostEqual(self.probe(), 1.97)
         self.assertEqual(self.toolhead.waits, 1)
         self.assertEqual(self.scan._mcu.started[0], 6.5)
         self.assertLess(self.toolhead.now - self.toolhead.arrival, 0.1)
@@ -204,30 +210,30 @@ class ProbeWaitTests(unittest.TestCase):
         self.scan._mcu.samples = False
         self.activate()
         with self.assertRaisesRegex(TimeoutError, "5.0 seconds"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertAlmostEqual(self.toolhead.now, 11.5, delta=0.003)
         self.assertEqual(self.scan._mcu.started, [6.5])
 
     def test_no_queued_motion_preserves_numeric_result(self):
         self.toolhead.arrival = 0.0
-        expected = self.scan.perform_probe()
+        expected = self.probe()
         self.toolhead.now = 0.0
         self.activate()
-        self.assertEqual(self.scan.perform_probe(), expected)
+        self.assertEqual(self.probe(), expected)
 
     def test_offsets_and_axis_twist_remain_in_original_calculation(self):
         self.scan._axis_twist_compensation = SimpleNamespace(
             get_z_compensation_value=lambda **kwargs: -0.17)
         original_model = self.scan.model
         self.activate()
-        self.assertAlmostEqual(self.scan.perform_probe(), 1.8)
+        self.assertAlmostEqual(self.probe(), 1.8)
         self.assertIs(self.scan.model, original_model)
 
     def test_unhomed_fails_without_waiting_or_sampling(self):
         self.toolhead.homed = False
         self.activate()
         with self.assertRaisesRegex(RuntimeError, "must be homed"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertEqual(self.toolhead.waits, 0)
         self.assertEqual(self.scan._mcu.started, [])
 
@@ -235,7 +241,7 @@ class ProbeWaitTests(unittest.TestCase):
         self.scan.model = None
         self.activate()
         with self.assertRaisesRegex(RuntimeError, "model not loaded"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertEqual(self.toolhead.waits, 0)
         self.assertEqual(self.scan._mcu.started, [])
 
@@ -243,7 +249,7 @@ class ProbeWaitTests(unittest.TestCase):
         self.toolhead.on_wait = lambda: setattr(self.printer, "shutdown", True)
         self.activate()
         with self.assertRaisesRegex(RuntimeError, "shutdown"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertEqual(self.scan._mcu.started, [])
         self.assertEqual(self.toolhead.moves, [])
 
@@ -251,7 +257,7 @@ class ProbeWaitTests(unittest.TestCase):
         self.printer.shutdown = True
         self.activate()
         with self.assertRaisesRegex(RuntimeError, "shutdown"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertEqual(self.toolhead.waits, 0)
         self.assertEqual(self.scan._mcu.started, [])
 
@@ -259,14 +265,14 @@ class ProbeWaitTests(unittest.TestCase):
         self.toolhead.wait_error = RuntimeError("Move interrupted")
         self.activate()
         with self.assertRaisesRegex(RuntimeError, "Move interrupted"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertEqual(self.scan._mcu.started, [])
 
     def test_disconnect_after_arrival_is_not_hidden(self):
         self.toolhead.on_wait = lambda: setattr(self.scan._mcu, "disconnected", True)
         self.activate()
         with self.assertRaisesRegex(RuntimeError, "disconnected"):
-            self.scan.perform_probe()
+            self.probe()
         self.assertEqual(self.toolhead.moves, [])
 
     def test_only_stationary_scan_entry_point_is_wrapped(self):
@@ -284,7 +290,7 @@ class ProbeWaitTests(unittest.TestCase):
         original = self.compat.original_perform_probe
         self.activate()
         self.assertEqual(self.compat.original_perform_probe, original)
-        self.scan.perform_probe()
+        self.probe()
         self.assertEqual(self.toolhead.waits, 1)
         self.assertTrue(self.compat.get_status(0)["installed"])
 
@@ -292,7 +298,7 @@ class ProbeWaitTests(unittest.TestCase):
         other = self.scan_class(FakeToolhead(travel=6.5))
         self.activate()
         with self.assertRaises(TimeoutError):
-            other.perform_probe()
+            self.probe(other)
 
     def test_unsupported_interface_fails_configuration(self):
         self.printer.carto.scan_mode = object()
@@ -343,15 +349,17 @@ if os.environ.get("K2_CARTOGRAPHER_PLUGIN_SOURCE"):
         def test_original_z_probe_approach_is_retained(self):
             self.scan._mcu.distance = 3.0
             self.activate()
-            self.assertAlmostEqual(self.scan.perform_probe(), 1.0)
+            self.assertAlmostEqual(self.probe(), 1.0)
             self.assertEqual(len(self.toolhead.moves), 1)
             self.assertIs(self.toolhead.moves[0]["probe"], self.scan)
             self.assertEqual(self.toolhead.moves[0]["speed"], 5.0)
+            if self.probe_kwargs:
+                self.assertIs(self.toolhead.moves[0]["gcmd"], self.gcmd)
 
         def test_original_retract_and_its_motion_wait_are_retained(self):
             self.toolhead.position.z = 1.0
             self.activate()
-            self.assertAlmostEqual(self.scan.perform_probe(), 1.97)
+            self.assertAlmostEqual(self.probe(), 1.97)
             self.assertEqual(self.toolhead.moves, [{"z": 2.0, "speed": 5.0}])
             self.assertEqual(self.toolhead.waits, 2)
 
