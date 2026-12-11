@@ -1,4 +1,4 @@
-"""Identify the Cartographer accelerometer with a single WHO_AM_I read."""
+"""Read the Cartographer accelerometer ID and identify supported firmware builds."""
 
 
 class CartoChipId:
@@ -11,8 +11,41 @@ class CartoChipId:
             self.mcu.register_config_callback(self.build_config)
         self.printer.lookup_object("webhooks").register_endpoint(
             "carto_chip_id/read", self.handle_read)
+        self.printer.lookup_object("webhooks").register_endpoint(
+            "carto_chip_id/firmware", self.handle_firmware)
         self.printer.lookup_object("gcode").register_command(
             "CARTO_CHIP_ID", self.cmd_read, desc="Read the Cartographer accelerometer ID")
+
+    def handle_firmware(self, request):
+        request.send({"variant": self.firmware_variant()})
+
+    def firmware_variant(self):
+        if self.mcu is None or self.printer.get_state_message()[1] != "ready":
+            return None
+        status = self.mcu.get_status()
+        if (status.get("non_critical_disconnected") or status.get("mcu_version") != "CARTOGRAPHER 6.3.0"
+                or self.mcu.get_constants().get("MCU") != "stm32g431xx"):
+            return None
+        now = self.printer.get_reactor().monotonic()
+        stats = self.printer.lookup_object("print_stats").get_status(now)
+        if self.reading or stats["state"] in ("printing", "paused"):
+            return None
+        # The bundled 8 KiB-offset builds differ at offsets 0x4DBA and 0x4DBE.
+        # Compare the enclosing aligned words, including the adjacent instructions.
+        command = "debug_read order=%c addr=%u"
+        if self.mcu.try_lookup_command(command) is None:
+            return None
+        self.reading = True
+        try:
+            query = self.mcu.lookup_query_command(command, "debug_result val=%u")
+            signature = tuple(query.send([2, address])["val"] for address in (0x08006DB8, 0x08006DBC))
+        except self.printer.command_error:
+            return None
+        finally:
+            self.reading = False
+        if self.mcu.get_status().get("non_critical_disconnected"):
+            return None
+        return {(0x23A6F503, 0x33202001): "Full", (0x2326F503, 0x33402001): "Lite"}.get(signature)
 
     def build_config(self):
         self.transfer = None

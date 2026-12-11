@@ -20,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 class FlashPreflightTests(unittest.TestCase):
     def setUp(self):
         names = {"plugin_support_error", "v4_plugin_supported", "plugin_prepare_idle_error",
-                 "prepare_plugin_for_flash", "confirm_hardware_for_image", "main", "_main_inner",
+                 "prepare_plugin_for_flash", "requires_v42", "main", "_main_inner",
                  "live_v42_detected"}
         constants = {"MANAGED_PLUGIN_DIR", "AUDITED_CONSTANTS_SHA256", "V4_PLUGIN_CHECKSUMS",
                      "BUNDLED_CHECKSUMS", "V3_610_CHECKSUMS", "LEGACY_CHECKSUMS"}
@@ -222,13 +222,21 @@ class FlashPreflightTests(unittest.TestCase):
         self.assertEqual(self.env["_main_inner"](self.args), 3)
         flasher.flash.assert_not_called()
 
-    def test_explicit_630_in_bootloader_requires_physical_confirmation(self):
+    def test_explicit_630_in_bootloader_denied_even_if_user_would_confirm(self):
         self.args.firmware = "CartographerV4_6.3.0_USB_full_8kib_offset.bin"
         self.env["v4_plugin_supported"] = MagicMock(return_value=True)
-        self.env["Prompt"].ask.return_value = "n"
+        self.env["Prompt"].ask.return_value = "y"
         self.set_bootloader()
         self.assertEqual(self.env["_main_inner"](self.args), 3)
         self.env["USBDevice"].assert_not_called()
+
+    def test_explicit_630_without_detection_refused_before_service_stop(self):
+        self.env["device_present"].side_effect = [None, object()]
+        self.env["live_v42_detected"] = lambda: False
+        self.args.firmware = "CartographerV4_6.3.0_USB_lite_8kib_offset.bin"
+        self.assertEqual(self.env["_main_inner"](self.args), 3)
+        self.env["Prompt"].ask.assert_not_called()
+        self.env["stop_services"].assert_not_called()
 
     def test_live_gate_requires_successful_chip_id(self):
         for result, expected in [({"status": "ok", "who_am_i": 68}, True),

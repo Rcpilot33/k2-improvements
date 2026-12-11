@@ -50,10 +50,9 @@ aborts. The flasher reads the accelerometer ID while Klipper still owns the prob
 A successful LIS2DW ID of 0x44 enables **6 and 7 (6.3.0 Full and Lite)**.
 Cartographer installation enables `[carto_chip_id]` in `custom/overrides.cfg`.
 The same ID check is available from Fluidd as `CARTO_CHIP_ID` while Klipper is ready and idle.
-If the read is unavailable or inconclusive, these choices stay hidden until
-the owner verifies the physical board marking and types **V4.2**. A NACK
-leaves the revision unconfirmed. Both 6.3.0 images report the same version
-string after flashing, so the status screen cannot identify the installed variant.
+If the read is unavailable or inconclusive, the installer displays **V4** and keeps 6.3.0 hidden.
+Both 6.3.0 images report the same version string. The installer reads their distinct
+flash signatures to identify Full or Lite. It shows just the version when the read is unavailable.
 These options do not enable the accelerometer or change K2 input shaping.
 See [Cartographer's accelerometer configuration](https://docs.cartographer3d.com/cartographer-probe/installation-and-setup/software-configuration/klipper-setup/#accelerometer).
 

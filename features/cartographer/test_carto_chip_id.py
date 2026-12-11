@@ -1,4 +1,5 @@
 """Exercise the RC3 chip-ID responses without USB or a running printer."""
+from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
@@ -57,6 +58,32 @@ class ChipIdTests(unittest.TestCase):
         self.query.send.side_effect = [ValueError("timeout"), {"i2c_bus_status": 0, "response": b"D"}]
         self.assertEqual(self.chip.read()["status"], "read failed")
         self.assertEqual(self.chip.read()["who_am_i"], 0x44)
+
+    def test_read_runtime_variant_from_each_bundled_binary(self):
+        images = Path(__file__).parent / "firmware/firmware"
+        self.mcu.get_status.return_value["mcu_version"] = "CARTOGRAPHER 6.3.0"
+        for variant in ("full", "lite"):
+            data = (images / f"CartographerV4_6.3.0_USB_{variant}_8kib_offset.bin").read_bytes()
+            def read_word(params):
+                order, address = params
+                self.assertEqual(order, 2)
+                offset = address - 0x08002000
+                self.assertIn(offset, (0x4DB8, 0x4DBC))
+                return {"val": int.from_bytes(data[offset:offset + 4], "little")}
+            self.query.send.side_effect = read_word
+            self.assertEqual(self.chip.firmware_variant(), variant.title())
+        self.query.send.side_effect = [{"val": 0}, {"val": 0}]
+        self.assertIsNone(self.chip.firmware_variant())
+
+    def test_variant_read_skips_unsupported_firmware_busy_and_disconnected(self):
+        self.assertIsNone(self.chip.firmware_variant())
+        self.mcu.get_status.return_value["mcu_version"] = "CARTOGRAPHER 6.3.0"
+        self.stats.get_status.return_value["state"] = "printing"
+        self.assertIsNone(self.chip.firmware_variant())
+        self.stats.get_status.return_value["state"] = "standby"
+        self.mcu.get_status.return_value["non_critical_disconnected"] = True
+        self.assertIsNone(self.chip.firmware_variant())
+        self.query.send.assert_not_called()
 
     def test_630_uses_the_named_hardware_bus(self):
         pins = self.objects["pins"]

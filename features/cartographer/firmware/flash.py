@@ -542,13 +542,13 @@ LEGACY_CHECKSUMS = {
 BUNDLED_CHECKSUMS = {**V3_610_CHECKSUMS, **V4_PLUGIN_CHECKSUMS, **LEGACY_CHECKSUMS}
 
 
-def format_firmware_label(version: str) -> str:
+def format_firmware_label(version: str, variant: Optional[str] = None) -> str:
     """Make the firmware's implicit Full/Lite variant explicit in the UI."""
     label = version.strip()
     if re.search(r"\blite$", label, re.IGNORECASE):
         return re.sub(r"\s+lite$", "", label, flags=re.IGNORECASE) + " (Lite)"
     if label.upper() == "CARTOGRAPHER 6.3.0":
-        return label + " (Full/Lite not reported)"
+        return f"{label} ({variant})" if variant in ("Full", "Lite") else label
     if re.search(r"\bcartographer\b", label, re.IGNORECASE):
         return label + " (Full)"
     return label
@@ -609,14 +609,8 @@ def live_v42_detected() -> bool:
         return False
 
 
-def confirm_hardware_for_image(path: pathlib.Path) -> bool:
-    if path.name not in V4_PLUGIN_CHECKSUMS or not path.name.startswith("CartographerV4_6.3.0_"):
-        return True
-    try:
-        return Prompt.ask("Have you physically verified this probe is V4.2?",
-                          choices=["y", "n"], default="n") == "y"
-    except (EOFError, KeyboardInterrupt):
-        return False
+def requires_v42(path: pathlib.Path) -> bool:
+    return path.name in V4_PLUGIN_CHECKSUMS and path.name.startswith("CartographerV4_6.3.0_")
 
 
 def prepare_plugin_for_flash(args) -> bool:
@@ -698,7 +692,7 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None,
     
     # Determine MCU info
     if mcu == "stm32g431xx":
-        device_name = "Cartographer V4.2" if v42_confirmed else "Cartographer V4 (revision unconfirmed)"
+        device_name = "Cartographer V4.2" if v42_confirmed else "Cartographer V4"
         device_chip = "STM32G431"
         options = [
             ("1", "V4 6.2.0 Full", "Recommended for K2 (2x sampling rate); recalibrate",
@@ -718,8 +712,6 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None,
                 ("7", "V4.2 optional 6.3.0 Lite", "Lower sampling rate with LIS2DW support",
                  script_dir / "firmware" / "CartographerV4_6.3.0_USB_lite_8kib_offset.bin"),
             ])
-        else:
-            options.append(("V4.2", "Verify board marking", "Type V4.2 only if physically confirmed", None))
     elif mcu == "stm32f042x6":
         device_name = "Cartographer V3 / Survey"
         device_chip = "STM32F042"
@@ -747,7 +739,7 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None,
     if fw_version:
         info_text.append("\n")
         info_text.append("Current Firmware: ", style="dim")
-        info_text.append(format_firmware_label(fw_version), style="bold")
+        info_text.append(fw_version, style="bold")
     
     console.print()
     console.print(Panel(info_text, title="[bold]Connected[/bold]", border_style="green", padding=(0, 1)))
@@ -782,8 +774,6 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None,
     # Empty string or "1" means default
     if choice == "" or choice == "1":
         choice = "1"
-    if choice == "V4.2" and mcu == "stm32g431xx" and not v42_confirmed:
-        return prompt_firmware(mcu, proto_str, fw_version, v42_confirmed=True)
     
     # Get selected option
     for key, name, _, path in options:
@@ -811,6 +801,28 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None,
 # ============================================================================
 # Version Detection
 # ============================================================================
+
+
+def read_630_variant(flasher) -> Optional[str]:
+    """Compare one Katapult flash block with both bundled 6.3 USB applications."""
+    size = flasher.block_size
+    offset = (0x4DB8 // size) * size
+    address = struct.pack("<I", flasher.app_start_addr + offset)
+    try:
+        response = flasher.send_command("REQUEST_BLOCK", address, tries=2, timeout=0.5)
+        if not response or response[:4] != address or len(response) != size + 4:
+            return None
+        images = pathlib.Path(__file__).resolve().parent / "firmware"
+        matches = []
+        for variant in ("Full", "Lite"):
+            path = images / f"CartographerV4_6.3.0_USB_{variant.lower()}_8kib_offset.bin"
+            with path.open("rb") as image:
+                image.seek(offset)
+                if image.read(size) == response[4:]:
+                    matches.append(variant)
+        return matches[0] if len(matches) == 1 else None
+    except (OSError, FlashError):
+        return None
 
 
 def scan_flash_for_version(flasher, mcu_type: str = ""):
@@ -964,7 +976,8 @@ def _main_inner(args):
             console.print("Connect a single Cartographer before flashing.")
             return 3
         already_in_katapult = True
-        if args.firmware and not confirm_hardware_for_image(pathlib.Path(args.firmware)):
+        if args.firmware and requires_v42(pathlib.Path(args.firmware)):
+            console.print("Firmware 6.3.0 requires live V4.2 detection before entering Katapult.")
             return 3
         console.print("[yellow]●[/yellow] Device in Katapult bootloader mode")
     else:
@@ -982,7 +995,8 @@ def _main_inner(args):
         except FlashError as error:
             console.print(str(error), markup=False)
             return 3
-        if args.firmware and not v42_detected and not confirm_hardware_for_image(pathlib.Path(args.firmware)):
+        if args.firmware and not v42_detected and requires_v42(pathlib.Path(args.firmware)):
+            console.print("Firmware 6.3.0 requires live V4.2 detection before entering Katapult.")
             return 3
         
         with console.status("[bold blue]Stopping services...") as status:
@@ -1054,7 +1068,11 @@ def _main_inner(args):
             try:
                 version_info = scan_flash_for_version(flasher, flasher.mcu_type)
                 if version_info and 'version' in version_info:
-                    fw_version = version_info['version']
+                    variant = None
+                    if (version_info["version"] == "CARTOGRAPHER 6.3.0"
+                            and flasher.mcu_type == "stm32g431xx"):
+                        variant = read_630_variant(flasher)
+                    fw_version = format_firmware_label(version_info["version"], variant)
             except:
                 pass
         

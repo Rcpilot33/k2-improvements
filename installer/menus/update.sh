@@ -377,12 +377,12 @@ migration_print_firmware_notice() {
     [ -n "$changed" ] || return 0
     printf '%s\n' 'Recommended Cartographer firmware: V4 6.2.0 and V3 6.1.0 Full / Lite.'
     printf '%s\n' 'V4 6.0.0 and V3 5.1.0 remain available as legacy rollback choices.'
-    printf '%s\n' 'V4.2 owners can select 6.3.0 Full or Lite for the onboard LIS2DW accelerometer.'
+    printf '%s\n' 'The flasher offers 6.3.0 Full or Lite when it detects the onboard V4.2 accelerometer.'
     printf '%s\n' 'V4 DFU recovery now offers combined 6.2.0 Full and Lite images.'
     printf '%s\n' 'V3 DFU recovery offers combined 6.1.0 Full and Lite images.'
     printf '%s\n' 'Open Cartographer tools for normal USB / Katapult flashing or DFU recovery.'
     printf '%s\n' 'Normal flashing checks/prepares the audited plugin before USB/Katapult entry without enabling Cartographer.'
-    printf '%s\n' 'No automatic flash or printer restart is performed by this installer update.'
+    printf '%s\n' 'Updating the firmware bundle does not flash the probe or request a printer restart.'
     printf '%s\n\n' 'After flashing: protected firmware restart, then Scan and Touch calibration.'
 }
 

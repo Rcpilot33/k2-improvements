@@ -19,13 +19,13 @@ class FirmwareSelectionTests(unittest.TestCase):
         nodes = [n for n in tree.body if
                  isinstance(n, ast.FunctionDef) and n.name in
                  ('prompt_firmware', 'scan_flash_for_version', '_print_unsupported_device',
-                  'v4_plugin_supported', 'plugin_support_error', 'format_firmware_label', 'confirm_hardware_for_image')
+                  'v4_plugin_supported', 'plugin_support_error', 'format_firmware_label', 'read_630_variant')
                  or isinstance(n, ast.Assign) and any(
                      isinstance(t, ast.Name) and t.id in ('V3_610_CHECKSUMS', 'V4_PLUGIN_CHECKSUMS',
                                                         'LEGACY_CHECKSUMS', 'BUNDLED_CHECKSUMS', 'MANAGED_PLUGIN_DIR', 'AUDITED_CONSTANTS_SHA256')
                      for t in n.targets)]
         self.env = dict(pathlib=pathlib, Optional=Optional, hashlib=hashlib, re=re,
-                        struct=struct, __file__=str(ROOT / 'flash.py'))
+                        struct=struct, FlashError=RuntimeError, __file__=str(ROOT / 'flash.py'))
         for name in ('console', 'Text', 'Panel', 'Table', 'box', 'Prompt'):
             self.env[name] = MagicMock()
         exec(compile(ast.Module(body=nodes, type_ignores=[]), 'flash.py', 'exec'), self.env)
@@ -83,7 +83,7 @@ class FirmwareSelectionTests(unittest.TestCase):
         self.env['v4_plugin_supported'] = lambda: True
         self.assertEqual(self.choose('1', 'stm32g431xx').name,
                          'CartographerV4_6.2.0_USB_full_8kib_offset.bin')
-        self.assertEqual(self.env['Prompt'].ask.call_args.kwargs['choices'], ['', '1', '2', '3', '4', '5', 'V4.2'])
+        self.assertEqual(self.env['Prompt'].ask.call_args.kwargs['choices'], ['', '1', '2', '3', '4', '5'])
         self.assertEqual(self.choose('', 'stm32g431xx').name,
                          'CartographerV4_6.2.0_USB_full_8kib_offset.bin')
         self.assertEqual(self.choose('4', 'stm32g431xx').name,
@@ -92,7 +92,7 @@ class FirmwareSelectionTests(unittest.TestCase):
                          'CartographerV4_6.0.0_USB_lite_8kib_offset.bin')
 
         rows = [call.args for call in
-                self.env['Table'].return_value.add_row.call_args_list[-6:]]
+                self.env['Table'].return_value.add_row.call_args_list[-5:]]
         self.assertEqual(rows[0][1], 'V4 6.2.0 Full')
         self.assertIn('Recommended', rows[0][2])
         self.assertEqual(rows[1][1], 'V4 6.2.0 Lite')
@@ -140,8 +140,10 @@ class FirmwareSelectionTests(unittest.TestCase):
         for key, variant in [('6', 'full'), ('7', 'lite')]:
             prompt.side_effect = [key]
             self.assertIsNone(self.choose(key, 'stm32g431xx'))
-            prompt.side_effect = ['V4.2', key]
-            path = self.choose(key, 'stm32g431xx')
+            prompt.side_effect = ['V4.2']
+            self.assertIsNone(self.choose('V4.2', 'stm32g431xx'))
+            prompt.side_effect = [key]
+            path = self.env['prompt_firmware']('stm32g431xx', 'USB', v42_confirmed=True)
             self.assertEqual(path.name, f'CartographerV4_6.3.0_USB_{variant}_8kib_offset.bin')
             data = path.read_bytes()
             flasher = MagicMock(block_size=64, app_start_addr=0x08002000)
@@ -151,6 +153,9 @@ class FirmwareSelectionTests(unittest.TestCase):
             flasher.send_command.side_effect = read_block
             info = self.env['scan_flash_for_version'](flasher, 'stm32g431xx')
             self.assertEqual(info['version'], 'CARTOGRAPHER 6.3.0')
+            self.assertEqual(self.env['read_630_variant'](flasher), variant.title())
+            flasher.send_command.side_effect = lambda cmd, payload, **kw: payload + bytes(64)
+            self.assertIsNone(self.env['read_630_variant'](flasher))
             self.assertEqual(info['config']['MCU'], 'stm32g431xx')
             self.assertIn('i2c1_PA13_PA14', info['enumerations']['i2c_bus'])
             self.assertEqual(info['config']['CARTOGRAPHER_SENSOR_FREQ_DIVISOR'], 8)
@@ -182,7 +187,9 @@ class FirmwareSelectionTests(unittest.TestCase):
 
     def test_current_firmware_variant_label_is_explicit(self):
         formatter = self.env['format_firmware_label']
-        self.assertIn('Full/Lite not reported', formatter('CARTOGRAPHER 6.3.0'))
+        self.assertEqual(formatter('CARTOGRAPHER 6.3.0'), 'CARTOGRAPHER 6.3.0')
+        for variant in ('Full', 'Lite'):
+            self.assertEqual(formatter('CARTOGRAPHER 6.3.0', variant), f'CARTOGRAPHER 6.3.0 ({variant})')
         self.assertEqual(formatter('CARTOGRAPHER v4 6.2.0'),
                          'CARTOGRAPHER v4 6.2.0 (Full)')
         self.assertEqual(formatter('CARTOGRAPHER v4 6.2.0 Lite'),
