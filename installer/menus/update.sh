@@ -27,6 +27,7 @@ migration_component_label() {
         material-z-offsets) echo 'Material Z Offsets' ;;
         plate-aware-mesh) echo 'Plate-aware saved meshes' ;;
         nozzle-camera) echo 'Stock nozzle camera stream' ;;
+        3do-camera) echo '3DO nozzle camera controls' ;;
         nozzle-usb-cartographer) echo 'Nozzle-camera AI / USB protection' ;;
         nozzle-camera-mount-compatibility) echo 'Remove stock camera from JimmyV mount' ;;
         fluidd) echo 'Fluidd settings dialogs and K2 device cards' ;;
@@ -58,6 +59,7 @@ migration_component_installed() {
         material-z-offsets) is_material_z_offsets ;;
         plate-aware-mesh) is_plate_aware_mesh ;;
         nozzle-camera) is_nozzle_camera ;;
+        3do-camera) is_3do_camera_controls ;;
         nozzle-usb-cartographer) is_nozzle_usb_cartographer ;;
         nozzle-camera-mount-compatibility) is_nozzle_camera_mount_compatible ;;
         fluidd) is_fluidd ;;
@@ -153,6 +155,9 @@ migration_component_present() {
         plate-aware-mesh)
             [ -e "$custom/plate_aware_mesh.cfg" ]
             ;;
+        3do-camera)
+            [ -e "$custom/nozzle_camera_3do.cfg" ] || [ -L "$custom/nozzle_camera_3do.cfg" ]
+            ;;
         nozzle-camera)
             [ -e "$custom/nozzle_camera.cfg" ] ||
                 [ -e /mnt/UDISK/bin/nozzle-camera.sh ]
@@ -178,7 +183,7 @@ migration_capture_installed_components() {
     : > "$temporary"
     for component in cartographer save-config-restart virtual-sdcard-guard abort_homing \
         screws_tilt_adjust macros r3men-bed kamp-adaptive-purge \
-        cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera nozzle-usb-cartographer fluidd better-init start-print-fast-stop; do
+        cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer fluidd better-init start-print-fast-stop; do
         if migration_component_installed "$component" 2>/dev/null ||
            migration_component_present "$component" 2>/dev/null; then
             printf '%s\n' "$component" >> "$temporary"
@@ -265,7 +270,7 @@ migration_pending_components() {
             count = split("moonraker-source fluidd cartographer save-config-restart virtual-sdcard-guard abort_homing " \
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
-                "material-z-offsets plate-aware-mesh nozzle-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
+                "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
                 "start-print-fast-stop", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)
@@ -365,17 +370,19 @@ migration_print_firmware_notice() {
     changed=$(git -C "$INSTALLER_DIR" diff --name-only "$old" "$new" -- \
         features/cartographer/firmware/flash.py \
         installer/menus/carto_fw.sh \
-        features/cartographer/firmware/firmware/CartographerV3_6.1.0_USB_full_8kib_offset.bin \
-        features/cartographer/firmware/firmware/CartographerV3_6.1.0_USB_lite_8kib_offset.bin \
-        features/cartographer/firmware/firmware/CartographerV4_6.2.0_USB_full_8kib_offset.bin \
-        features/cartographer/firmware/firmware/CartographerV4_6.2.0_USB_lite_8kib_offset.bin \
+        features/cartographer/firmware/firmware/ \
+        features/cartographer/firmware/dfu/firmware/ \
+        features/cartographer/firmware/dfu/recover.sh \
         2>/dev/null) || return 0
     [ -n "$changed" ] || return 0
     printf '%s\n' 'Recommended Cartographer firmware: V4 6.2.0 and V3 6.1.0 Full / Lite.'
     printf '%s\n' 'V4 6.0.0 and V3 5.1.0 remain available as legacy rollback choices.'
-    printf '%s\n' 'Available in Cartographer tools -> Normal USB / Katapult firmware flash.'
+    printf '%s\n' 'The flasher offers 6.3.0 Full or Lite when it detects the onboard V4.2 accelerometer.'
+    printf '%s\n' 'V4 DFU recovery now offers combined 6.2.0 Full and Lite images.'
+    printf '%s\n' 'V3 DFU recovery offers combined 6.1.0 Full and Lite images.'
+    printf '%s\n' 'Open Cartographer tools for normal USB / Katapult flashing or DFU recovery.'
     printf '%s\n' 'Normal flashing checks/prepares the audited plugin before USB/Katapult entry without enabling Cartographer.'
-    printf '%s\n' 'No automatic flash or printer restart is performed by this installer update.'
+    printf '%s\n' 'Updating the firmware bundle does not flash the probe or request a printer restart.'
     printf '%s\n\n' 'After flashing: protected firmware restart, then Scan and Touch calibration.'
 }
 
@@ -496,9 +503,9 @@ migration_repair_component() {
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/installer/extras/plate-aware-mesh/install.sh" --no-restart
             ;;
-        nozzle-camera)
+        nozzle-camera|3do-camera)
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
-                sh "$INSTALLER_DIR/installer/extras/nozzle-camera/install.sh"
+                sh "$INSTALLER_DIR/installer/extras/$1/install.sh"
             ;;
         nozzle-camera-mount-compatibility)
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
@@ -552,7 +559,7 @@ migration_repair_component() {
 
 migration_component_restart_kind() {
     case "$1" in
-        cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|nozzle-usb-cartographer)
+        cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
             ;;
         moonraker-source|fluidd)
@@ -641,8 +648,8 @@ migration_reconcile_fluidd_layout() {
             layout="$INSTALLER_DIR/installer/extras/global-touch-offsets/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;
-        material-z-offsets)
-            layout="$INSTALLER_DIR/installer/extras/material-z-offsets/configure_fluidd_layout.py"
+        material-z-offsets|3do-camera)
+            layout="$INSTALLER_DIR/installer/extras/$component/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;
         fluidd)

@@ -9,7 +9,7 @@ show_status() {
     if is_cartographer; then
         carto_version="$(_detect_carto_version_string || true)"
     fi
-    chw="$(detect_carto_hw "$carto_version")"
+    chw="$(detect_carto_display_hw "$carto_version")"
     cfw="$(detect_carto_fw "$carto_version")"
     profile="$(detect_install_profile)"
 
@@ -56,6 +56,7 @@ show_status() {
     status_line 'secure-auth' is_secure_auth
     status_line 'R3MEN bed thermistor profile' is_r3men_bed
     status_line 'Stock nozzle camera stream' is_nozzle_camera
+    status_line '3DO nozzle camera controls' is_3do_camera_controls
     status_line 'Nozzle-camera AI / USB protection' is_nozzle_usb_cartographer
     if [ -f "$INSTALLER_DIR/installer/extras/kamp-adaptive-purge/install.sh" ]; then
         status_line 'KAMP adaptive purge' is_kamp

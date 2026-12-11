@@ -150,7 +150,8 @@ Skip this section when keeping stock PR Touch.
 Complete the stock Creality setup first. Then:
 
 1. Power off the printer.
-2. Install the correct Cartographer mount and any required spacers.
+2. Install the correct Cartographer mount. The Jamin mount uses Y-homing spacers.
+   JimmyV mounts use no spacers.
 3. Install the wiring and USB connection.
 4. Confirm whether the probe is Cartographer V3 or V4.
 5. Power on, run bootstrap, and open the installer.
@@ -278,7 +279,7 @@ The normal flasher:
 
 - Detects the connected V3 or V4 hardware
 - Enters Katapult automatically when possible
-- Offers only bundled, tested firmware
+- Offers checksum-verified firmware for the detected MCU family
 - Writes and verifies the selected image
 
 | Hardware | Full recommendation | Lite fallback |
@@ -286,8 +287,10 @@ The normal flasher:
 | Cartographer V3 / STM32F042 | `6.1.0 Full` | `6.1.0 Lite` |
 | Cartographer V4 / STM32G431 | `6.2.0 Full` | `6.2.0 Lite` |
 
+On a confirmed V4.2, options **6 (6.3.0 Full)** and **7 (6.3.0 Lite)** add support for the onboard LIS2DW accelerometer. The installer enables these choices only after a fresh LIS2DW ID of 0x44. During a print the status panel uses the last successful board and firmware readings from the current connection. Leave the default at 6.2.0 Full if you use the K2's existing accelerometer. Selecting firmware does not change the input-shaper configuration.
+
 Full is recommended for both printer models. Lite is a conservative fallback for
-timing problems. V4 6.2.0 is offered only when the installed plugin source
+timing problems. V4 6.2.0 and 6.3.0 are offered only when the installed plugin source
 matches the audited sensor-frequency implementation; refresh Cartographer from
 the update menu if the firmware choice is unavailable. The older 5.1.0 and
 6.0.0 images remain legacy rollback choices.
@@ -307,6 +310,8 @@ DFU recovery:
 
 - Requires physically placing the probe into DFU mode using its pads
 - Requires confirming V3 or V4 before writing
+- Offers combined V3 6.1.0 Full and Lite recovery images, with 5.1.0 available for rollback
+- Offers combined V4 6.2.0 Full and Lite recovery images, with 6.0.0 retained for legacy recovery
 - Uses checksum-verified combined images bundled in the repository
 - Writes Katapult and Cartographer firmware at `0x08000000`
 - Does not require internet access during recovery
@@ -326,8 +331,8 @@ The installer offers a mount picker after the automated Cartographer steps:
 
 - **Jamin:** tested on printer hardware
 - **JimmyV legacy:** untested; retains the documented 36 mm back-mount profile
-- **JimmyV final without 3DO camera:** untested; uses the published 12 mm profile
-- **JimmyV final with 3DO camera:** untested; uses the published 17 mm profile
+- **JimmyV final without 3DO camera:** uses the published 12 mm profile
+- **JimmyV final with 3DO camera:** uses the published 17 mm profile
 - **Custom:** uses offsets entered by the user
 
 Managed values are written to `overrides.cfg`, where they take precedence
@@ -356,6 +361,7 @@ and recovery**.
 | [Plate-aware saved meshes](./installer/extras/plate-aware-mesh/README.md) | Separates stock PR Touch meshes by slicer plate choice, bed temperature, and chamber temperature. |
 | [R3MEN bed profile](./features/r3men-bed/README.md) | Adds the R3MEN graphite-bed thermistor profile. |
 | [Stock nozzle camera stream](./installer/extras/nozzle-camera/README.md) | Streams the factory K2 Plus nozzle/AI camera in Fluidd with a 10-minute automatic shutoff. |
+| [3DO nozzle camera controls](./installer/extras/3do-camera/README.md) | Adds the USB V2.5 camera to Fluidd, with manual or print-controlled video and buttons for LEDs, focus, zoom and image settings. |
 | [Secure Auth](./features/secure-auth/README.md) | Disables SSH password login only after detecting a valid-looking public key. |
 | [PR Touch cleanup](./installer/extras/prtouch-cleanup/README.md) | Removes an orphan `[prtouch_v3]` `SAVE_CONFIG` header. |
 

@@ -1,7 +1,7 @@
 #!/bin/sh
 # The OTA baseline is independent of the pre-git-pull migration snapshot.
 OTA_SNAPSHOT="$MIGRATION_STATE_DIR/verified-setup"
-OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera nozzle-usb-cartographer memory-diagnostics secure-auth'
+OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer memory-diagnostics secure-auth'
 
 ota_baseline_firmware() { sed -n 's/^firmware=//p' "$OTA_SNAPSHOT" 2>/dev/null; }
 
@@ -116,6 +116,8 @@ ota_component_ready() {
             for file in k2_cartographer_scan_guard k2_cartographer_probe_wait; do
                 [ -f "$KLIPPER_DIR/klippy/extras/$file.py" ] || return 1
             done
+            cmp -s "$KLIPPER_DIR/klippy/extras/carto_chip_id.py" "$INSTALLER_DIR/features/cartographer/carto_chip_id.py" &&
+                grep -Eiq '^[[:space:]]*\[carto_chip_id\][[:space:]]*(#.*)?$' "$PRINTER_CFG_DIR/custom/overrides.cfg" || return 1
             if grep -Eq '^[[:space:]]*serial:[[:space:]]*/dev/cartographer([[:space:]]|$)' "$PRINTER_CFG_DIR/custom/cartographer.cfg"; then
                 [ -x /mnt/UDISK/bin/usb_bridge_new ] &&
                 bootstrap_link_ready /etc/init.d/cartographer "$INSTALLER_DIR/features/cartographer/cartographer.init" &&
@@ -194,7 +196,7 @@ ota_verify_setup() {
     for component in $options; do
         case "$component" in
             cartographer-plate-workflow) carto_layout=$component ;;
-            global-touch-offsets|material-z-offsets) layouts="$layouts $component" ;;
+            global-touch-offsets|material-z-offsets|3do-camera) layouts="$layouts $component" ;;
         esac
     done
     if [ "$setup" = cartographer ]; then layouts="$layouts $carto_layout"; fi

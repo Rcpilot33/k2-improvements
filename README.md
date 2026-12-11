@@ -158,11 +158,10 @@ For the single-Z K2 Pro, use the stock-probe Pro sequence in the
 
 ### Cartographer
 
-Confirm that the selected mount profile matches the physical mount and required
-spacers. The Jamin profile is printer-tested. The JimmyV legacy and final
-profiles are **untested** and use JimmyV's published offsets. Final profiles
-are provided for mounts without and with the 3DO nozzle camera. Custom offsets
-are supported.
+Select the profile that matches the physical mount. The printer-tested Jamin
+profile uses Y-homing spacers. JimmyV mounts use no spacers. The final JimmyV
+profiles use a 12 mm Y offset without the 3DO nozzle camera and 17 mm with it.
+The legacy JimmyV profile is **untested**. Custom offsets are supported.
 
 The Cartographer installer changes the untouched stock `19,19` probe count to
 `50,50` and sets bed-mesh speed to `150` in `custom/overrides.cfg`. Full

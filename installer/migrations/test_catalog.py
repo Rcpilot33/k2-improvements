@@ -11,6 +11,7 @@ UPDATE_MENU = HERE.parent / "menus" / "update.sh"
 MAIN_MENU = HERE.parent / "menus" / "main.sh"
 
 KNOWN_COMPONENTS = {
+    "3do-camera",
     "moonraker-source",
     "fluidd",
     "cartographer",
@@ -36,6 +37,7 @@ KNOWN_COMPONENTS = {
 }
 
 EXPECTED_DETECTORS = {
+    "3do-camera": "is_3do_camera_controls",
     "moonraker-source": "is_managed_moonraker",
     "fluidd": "is_fluidd",
     "cartographer": "is_cartographer",

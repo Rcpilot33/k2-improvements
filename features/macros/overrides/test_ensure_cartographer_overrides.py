@@ -134,6 +134,7 @@ class CartographerOverridesTests(unittest.TestCase):
                 "cartographer scan",
                 "gcode_macro _M191_VARS",
                 "gcode_macro _KAMP_Settings",
+                "carto_chip_id",
             ],
         )
 

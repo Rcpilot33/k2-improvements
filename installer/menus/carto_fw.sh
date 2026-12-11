@@ -99,6 +99,9 @@ Tested behavior:
   7. flash.py flashes and verifies the selected firmware.
   8. The probe should return to normal runtime mode.
 
+V4 defaults to 6.2.0 Full. A live V4.2 detection unlocks 6.3.0 for its
+onboard accelerometer. Input-shaper settings are unchanged.
+
 After flashing, verify the probe is visible:
 
   lsusb | grep -i cartographer
@@ -144,8 +147,9 @@ does not provide the normal Katapult hardware-identification protocol.
 
 The recovery path uses only the checksum-verified combined USB images bundled
 with this installer. It does not download firmware. Combined images contain
-both Katapult and the tested Cartographer firmware and are flashed at
-0x08000000.
+both Katapult and Cartographer firmware and are flashed at 0x08000000.
+V4 recovery offers 6.2.0 Full or Lite. A 6.0.0 legacy option is available.
+V3 recovery offers 6.1.0 Full or Lite, with 5.1.0 available for rollback.
 
 EOF
     press_enter
@@ -210,7 +214,7 @@ carto_fw_launch() {
         printf 'Reloading Klippy code, any prepared plugin, and the newly flashed Cartographer firmware.\n\n'
         if sh "$INSTALLER_DIR/scripts/klippy_code_restart.sh"; then
             printf '\n%s\n' "$(c_green 'Protected firmware restart completed successfully.')"
-            printf 'Reopen Cartographer tools to verify the new firmware version, then recalibrate.\n\n'
+            printf 'Verify the firmware in Cartographer tools. Recalibrate Scan and Touch before printing.\n\n'
         else
             printf '\n%s\n' "$(c_red 'Protected firmware restart failed.')"
             printf 'Power-cycle the printer before G28, calibration, or attempting a print.\n\n'

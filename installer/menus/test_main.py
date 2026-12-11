@@ -30,6 +30,7 @@ set -eu
 . "$DETECT_SCRIPT"
 . "$MAIN_SCRIPT"
 clear() { :; }
+curl() { return 7; }
 c_red() { printf '%s' "$1"; }
 c_green() { printf '%s' "$1"; }
 c_yellow() { printf '%s' "$1"; }

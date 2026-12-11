@@ -134,6 +134,26 @@ is_r3men_bed() {
 }
 is_obico()         { [ -d /mnt/UDISK/moonraker-obico ]; }
 is_secure_auth()   { grep -Fq '# k2-improvements: secure-auth installed' /etc/init.d/dropbear 2>/dev/null; }
+check_3do_camera_installable() {
+    local source="$INSTALLER_DIR/installer/extras/3do-camera"
+    local config="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom/nozzle_camera_3do.cfg"
+    command -v v4l2-ctl >/dev/null || { echo 'Missing v4l2-ctl' >&2; return 1; }
+    # A managed controls installation can be refreshed while its camera is offline.
+    if [ -L "$config" ] && [ "$(readlink -f "$config")" = "$(readlink -f "$source/nozzle_camera_3do.cfg")" ]; then
+        return 0
+    fi
+    "${K2_PYTHON:-python3}" -B "$source/camera.py" device >/dev/null
+}
+is_3do_camera_controls() {
+    local custom="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom"
+    [ -f "$custom/nozzle_camera_3do.cfg" ] &&
+    [ -f "$custom/nozzle_camera_video.cfg" ] &&
+    [ -f "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras/k2_nozzle_video.py" ] &&
+    grep -Fxq '[include nozzle_camera_video.cfg]' "$custom/main.cfg" &&
+    [ -f /mnt/UDISK/bin/nozzle-camera-3do.py ] &&
+    [ -f "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras/k2_camera_command.py" ] &&
+    grep -Fxq '[include nozzle_camera_3do.cfg]' "$custom/main.cfg"
+}
 is_nozzle_camera() {
     local custom="$PRINTER_CFG_DIR/custom"
     local klipper_dir="${KLIPPER_DIR:-/usr/share/klipper}"

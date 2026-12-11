@@ -10,6 +10,7 @@ def query(path):
 
 
 OPTION_COMMANDS = {
+    "3do-camera": "NOZZLE_CAMERA_VIDEO_MODE",
     "global-touch-offsets": "GLOBAL_Z_OFFSETS_CARTO",
     "global-prtouch-offsets": "GLOBAL_Z_OFFSETS_NO_CARTO",
     "material-z-offsets": "MATERIAL_Z_OFFSETS",

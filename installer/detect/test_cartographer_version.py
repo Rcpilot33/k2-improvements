@@ -188,12 +188,27 @@ migration_pending_component_count() { echo 0; }
                 self.assertIn('V4', result.stdout)
                 self.assertIn('6.2.0 (Lite)', result.stdout)
 
+    def test_display_uses_only_detected_hardware_and_known_variant(self):
+        script = SOURCE.read_text() + """
+curl() { echo fixture; }
+jq() { cat >/dev/null; case "$2" in *who_am_i*) echo "$BOARD";; *) echo "$VARIANT";; esac; }
+detect_carto_display_hw 'CARTOGRAPHER 6.3.0'
+detect_carto_fw 'CARTOGRAPHER 6.3.0'
+"""
+        for board, variant, expected in [('V4.2', 'Full', ['V4.2', '6.3.0 (Full)']),
+                                         ('V4.2', 'Lite', ['V4.2', '6.3.0 (Lite)']),
+                                         ('', '', ['V4', '6.3.0'])]:
+            result = subprocess.run([BASH, '-c', script], capture_output=True, text=True,
+                                    env=dict(os.environ, BOARD=board, VARIANT=variant), check=True)
+            self.assertEqual(result.stdout.splitlines(), expected)
+
     def test_live_versions(self):
         for version, expected in (
             ("CARTOGRAPHER V3 6.1.0 lite", ["V3", "6.1.0 (Lite)"]),
             ("CARTOGRAPHER V3 6.1.0", ["V3", "6.1.0 (Full)"]),
             ("CARTOGRAPHER 5.1.0", ["V3", "5.1.0 (Full)"]),
             ("CARTOGRAPHER K1 5.1.0", ["V3", "5.1.0 (Lite)"]),
+            ("CARTOGRAPHER 6.3.0", ["V4", "6.3.0"]),
             ("CARTOGRAPHER V4 6.0.0", ["V4", "6.0.0 (Full)"]),
             ("CARTOGRAPHER v4 6.2.0 Lite", ["V4", "6.2.0 (Lite)"]),
             ("CARTOGRAPHER v4 6.2.0", ["V4", "6.2.0 (Full)"]),

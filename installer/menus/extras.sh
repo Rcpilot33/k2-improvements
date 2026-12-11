@@ -4,7 +4,8 @@
 # name|detector|description|script_path|requires  (one per line; script_path
 # relative to INSTALLER_DIR; requires is the name of a function that must
 # return 0 for the extra to be installable - empty if no precondition).
-_EXTRAS='prtouch-cleanup|is_prtouch_clean|Remove orphan [prtouch_v3] SAVE_CONFIG header|installer/extras/prtouch-cleanup/install.sh|is_cartographer
+_EXTRAS='3do-camera|is_3do_camera_controls|Control the USB 3DO Nozzle Camera V2.5 in Fluidd|installer/extras/3do-camera/install.sh|check_3do_camera_installable
+prtouch-cleanup|is_prtouch_clean|Remove orphan [prtouch_v3] SAVE_CONFIG header|installer/extras/prtouch-cleanup/install.sh|is_cartographer
 surface-selection-wrapper|is_surface_wrap|START_PRINT SURFACE= param loads matching scan/touch model|installer/extras/surface-selection-wrapper/install.sh|is_cartographer
 cartographer-offset-setup|is_carto_offset_set|Cartographer mount offset profiles/custom|installer/extras/cartographer-offset-setup/install.sh|is_cartographer
 cartographer-macros|is_carto_macros|CARTO_* Fluidd buttons (profiles/calibration/load)|installer/extras/cartographer-macros/install.sh|is_cartographer
@@ -34,6 +35,7 @@ _extras_requires_label() {
         is_cartographer) echo "needs Cartographer" ;;
         is_stock_probe)  echo "stock PR Touch only" ;;
         is_macros)       echo "needs Macros" ;;
+        check_3do_camera_installable) echo "needs v4l2-ctl and, for first installation, one connected 3DO V2.5" ;;
         is_stock_nozzle_camera_available) echo "JimmyV mounts have no factory nozzle camera" ;;
         *)               echo "blocked: $1" ;;
     esac
@@ -59,6 +61,7 @@ extra_state() {
             is_cartographer) state_requires 'CARTOGRAPHER' ;;
             is_stock_probe) state_requires 'STOCK PR TOUCH' ;;
             is_macros) state_requires 'MACROS' ;;
+            check_3do_camera_installable) state_requires '3DO V2.5 + V4L2' ;;
             *) state_blocked ;;
         esac
     else
@@ -221,6 +224,7 @@ extras_batch_names() {
         printf '%s\n' plate-aware-mesh global-prtouch-offsets
     fi
     if is_macros; then printf '%s\n' material-z-offsets; fi
+    if check_3do_camera_installable 2>/dev/null; then printf '%s\n' 3do-camera; fi
 }
 
 extras_batch_install() {
@@ -330,6 +334,29 @@ run_extras_batch() {
     return "$failed"
 }
 
+menu_3do_camera() {
+    local choice action
+    while :; do
+        clear
+        ui_heading '3DO NOZZLE CAMERA'
+        ui_menu_item 1 'Install or update camera controls and video modes' "$(extra_state 3do-camera)"
+        ui_menu_item 2 'Add 3DO camera to Fluidd'
+        ui_menu_item 3 'Remove 3DO camera from Fluidd'
+        printf '\n  0. Back\n\nSelect [0-3]: '
+        read_prompt choice
+        case "$choice" in
+            1) run_extra_name 3do-camera; continue ;;
+            2) action=add ;;
+            3) action=remove ;;
+            0|b|B|q|Q|'') return 0 ;;
+            *) continue ;;
+        esac
+        "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/installer/extras/3do-camera/fluidd_camera.py" "$action" ||
+            warn 'Could not update the camera entry in Fluidd.'
+        press_enter
+    done
+}
+
 menu_extras() {
     while :; do
         clear
@@ -338,6 +365,7 @@ menu_extras() {
         ui_menu_item 1 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
         printf '\n Camera\n'
         ui_menu_item 2 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
+        ui_menu_item 11 '3DO nozzle camera controls' "$(extra_state 3do-camera)"
         printf '\n Print workflow\n'
         ui_menu_item 3 'KAMP adaptive purge' "$(extra_state kamp-adaptive-purge)"
         if has_legacy_axis_twist; then
@@ -353,7 +381,7 @@ menu_extras() {
             ui_menu_item 9 'JimmyV AI / nozzle USB power protection' "$(if is_nozzle_usb_cartographer; then state_installed; else state_not_installed; fi)"
             printf '\n Batch install\n'
             ui_menu_item 10 'Install multiple optional extras'
-            printf '\n  0. Back\n\nSelect [0-10]: '
+            printf '\n  0. Back\n\nSelect [0-11]: '
         else
             ui_menu_item 5 'Plate-aware saved meshes' "$(extra_state plate-aware-mesh)"
             ui_menu_item 6 'Global No-Carto Z Offsets' "$(extra_state global-prtouch-offsets)"
@@ -362,11 +390,12 @@ menu_extras() {
             ui_menu_item 8 'Secure Auth' "$(extra_state secure-auth)"
             printf '\n Batch install\n'
             ui_menu_item 10 'Install multiple optional extras'
-            printf '\n  0. Back\n\nSelect [0-8,10]: '
+            printf '\n  0. Back\n\nSelect [0-8,10,11]: '
         fi
         read_prompt c
         case "$c" in
             10) run_extras_batch ;;
+            11) menu_3do_camera ;;
             1) run_extra_name r3men-bed ;;
             2) run_extra_name nozzle-camera ;;
             3) run_extra_name kamp-adaptive-purge ;;
@@ -455,6 +484,9 @@ install_extra() {
                 ;;
             is_macros)
                 printf '  This extra requires the managed START_PRINT macros first.\n\n'
+                ;;
+            check_3do_camera_installable)
+                printf '  Check that v4l2-ctl is installed. For a first install, lsusb must also show 1bcf:0b31.\n\n'
                 ;;
             *)
                 printf '  Precondition function "%s" returned false.\n\n' "$req"

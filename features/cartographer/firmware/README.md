@@ -19,7 +19,7 @@ Option **2 (6.1.0 Lite)** is the current conservative choice for installations
 that prefer the lower sampling rate. Options **4 (5.1.0 Full)** and
 **5 (5.1.0 Lite)** remain available as legacy rollback choices; option 3
 aborts.
-This does not change the bundled DFU recovery images.
+DFU recovery offers combined USB images for the same four V3 choices.
 
 Before upgrading, back up the printer configuration and calibration models.
 After flashing, use the established K2 protected restart procedure before
@@ -46,7 +46,19 @@ For V4, Enter selects **1 (6.2.0 Full)**, the recommended current firmware.
 Option **2 (6.2.0 Lite)** is the current conservative choice for installations
 that prefer the lower sampling rate. Options **4 (6.0.0 Full)** and
 **5 (6.0.0 Lite)** remain available as legacy rollback choices; option 3
-aborts. All DFU recovery images are unchanged.
+aborts. The flasher reads the accelerometer ID while Klipper still owns the probe.
+A successful LIS2DW ID of 0x44 enables **6 and 7 (6.3.0 Full and Lite)**.
+Cartographer installation enables `[carto_chip_id]` in `custom/overrides.cfg`.
+The same ID check is available from Fluidd as `CARTO_CHIP_ID` while Klipper is ready and idle.
+While printing or paused, the installer displays the last successful identification from the
+current probe connection. Klipper refreshes this information on startup and reconnect while
+idle. Disconnecting or reconfiguring the probe clears the saved readings. With no positive
+identification for this connection, the V4 family displays as **V4**.
+The flasher always requires a fresh successful ID read to offer 6.3.0.
+Both 6.3.0 images report the same version string. The installer reads their distinct
+flash signatures to identify Full or Lite. It shows just the version until it identifies the build.
+These options do not enable the accelerometer or change K2 input shaping.
+See [Cartographer's accelerometer configuration](https://docs.cartographer3d.com/cartographer-probe/installation-and-setup/software-configuration/klipper-setup/#accelerometer).
 
 Upstream requires plugin 1.6.0 support. Our K2 integration at `8478ed2` already
 contains upstream release `6e11435`, including `CARTOGRAPHER_SENSOR_FREQ_DIVISOR`
@@ -65,7 +77,7 @@ The flasher checks the SHA-256 of the audited plugin's
 `/mnt/UDISK/root/cartographer3d-plugin/src/cartographer/mcu/constants.py`
 (the same path used by the Klipper shim, normalizing CRLF to
 LF): `5d413961b8daa0ae14ed2dbc78688d01c8e5f9421a0b44608c1cc5d1cc47bea1`.
-Missing or different code blocks 6.2 selection. This conservative check covers
+Missing or different code blocks 6.2 and 6.3 selection. This conservative check covers
 the required frequency conversion, not every aspect of plugin correctness.
 Other plugin locations or future source changes require a fresh audit; the
 version label alone is not accepted as proof of compatibility.
@@ -74,7 +86,7 @@ Prerequisite errors print the source path and, for a hash mismatch, both hashes
 on the normal terminal so the message survives the flasher's alternate-screen
 UI. `flash.py --check-plugin` performs only this read-only check; it does not
 prepare software, query USB, stop services, or flash. Explicit legacy firmware
-file paths do not require the V4 6.2 prerequisite. V4 6.2 `--firmware` paths
+file paths do not require the V4 plugin prerequisite. V4 6.2 and 6.3 `--firmware` paths
 still undergo the compatibility check.
 
 A later selection refusal exits Katapult without writing firmware and keeps
@@ -99,6 +111,14 @@ combined bootloader/DFU images. The flasher verifies their SHA-256 before use.
 | `CartographerV4_6.2.0_USB_full_8kib_offset.bin` | `b0c059dc063ff0f6ae0a4bdaa284073598647c27082d0106771f1a5cf9caf383` |
 | `CartographerV4_6.2.0_USB_lite_8kib_offset.bin` | `45d4e6f8b520ecb5412fadb358e15974012e6b9935236bfe612af1bf63a532c4` |
 
+The 6.3.0 options use application images from [upstream commit `38830da`](https://github.com/Cartographer3D/cartographer_firmware/tree/38830da65feb3b96f8a49bea0b7010a19f644680/firmware/v4/firmware/6.3.0).
+They are opt-in and have not been flash-tested by this project on a V4.2.
+
+| Image | SHA-256 |
+| --- | --- |
+| `CartographerV4_6.3.0_USB_full_8kib_offset.bin` | `0df98daf160483f569b3e8bb0e99c3a3321745c9eb83fc3db1b4e1e6bb9d64d3` |
+| `CartographerV4_6.3.0_USB_lite_8kib_offset.bin` | `44e984fb6f972ad141f12eb458caed1647ec7cac0997afc908ee6bd5444a3a51` |
+
 Back up configuration/models before flashing. Afterward, complete the K2
 protected firmware restart and recalibrate Scan and Touch. V4 6.2 Full and
 Lite completed calibration, repeatability, normal-print, disconnect, and
@@ -106,7 +126,7 @@ recovery testing on this K2 setup; V4 6.0 remains available for legacy
 rollback. Changing the menu recommendation alone does not flash or restart the
 printer.
 The installer update tracker reports the new manual firmware choices when the
-recorded update changes either 6.2 bundle; it never marks the probe as flashed.
+recorded update changes the bundled firmware or recovery tools. It never marks the probe as flashed.
 
 ## Legacy USB rollback images
 
@@ -134,6 +154,8 @@ mode, so you must select the hardware version manually.
 From the installer menu, choose **Cartographer tools → DFU recovery flash**.
 The recovery path:
 
+- Offers official combined V4 6.2.0 Full and Lite images with legacy 6.0.0 recovery still available
+- Offers official combined V3 6.1.0 Full and Lite images with legacy 5.1.0 recovery
 - Uses checksum-verified combined images bundled with this repository
 - Does not download firmware while recovering the probe
 - Writes both Katapult and Cartographer firmware at `0x08000000`

@@ -4,6 +4,9 @@
 
 migration_catalog() {
     cat <<'EOF'
+cartographer-last-known-status-v1|cartographer|is_cartographer|Reload the probe reader to retain hardware and firmware identification during prints
+cartographer-firmware-variant-v1|cartographer|is_cartographer|Reload the Cartographer reader to identify 6.3.0 Full and Lite builds
+cartographer-chip-id-v1|cartographer|is_cartographer|Install the Cartographer accelerometer ID reader and enable it for firmware selection
 cartographer-scan-abort-planner-limits-v1|cartographer|is_cartographer|Restore active K2 motion planner limits after an interrupted Cartographer scan
 bed-assist-stc-drop-v1|macros|is_macros|Add the printer-limited STC Bed Drop setting to the Bed Assist editor
 cartographer-touchscreen-get-mesh-v1|cartographer|is_cartographer|Restore the Creality touchscreen mesh read used during self-check to prevent a missing get_mesh callback (2184)
@@ -189,12 +192,17 @@ fluidd-stable-build-verification-v10|fluidd|is_fluidd|Replace remaining Fluidd t
 chamber-fan-output-resync-v1|macros|is_macros|Resynchronize the chamber thermostat output after releasing Creality's direct case-fan request
 nozzle-camera-reactor-v1|nozzle-camera|is_nozzle_camera|Refresh the factory camera commands so streaming and automatic shutoff can run during printing
 nozzle-camera-shutoff-v2|nozzle-camera|is_nozzle_camera|Run the ten-minute factory camera shutoff even while print preparation is busy
+3do-camera-print-video-v1|3do-camera|is_3do_camera_controls|Add Manual and Auto video controls for the installed 3DO nozzle camera
+3do-camera-klipper-stats-v2|3do-camera|is_3do_camera_controls|Reload the 3DO video module to restore Klipper CPU, system load and memory readings
+3do-camera-ustreamer-v3|3do-camera|is_3do_camera_controls|Move nozzle video to a dedicated OpenWrt µStreamer service and update its Fluidd stream URL
+3do-camera-control-defaults-v1|3do-camera|is_3do_camera_controls|Add Reset to Defaults and reload the numeric 3DO camera controls with usable button defaults
 nozzle-camera-jimmyv-removal-v1|nozzle-camera-mount-compatibility|is_nozzle_camera_mount_compatible|Remove the managed stock nozzle-camera stream from JimmyV mounts without switching off shared USB power
 nozzle-usb-cartographer-protection-v1|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Refresh opted-in nozzle-camera AI and USB power protection without changing the selected wiring mode
 nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Order nozzle USB power after factory GPIO initialization and block Klipper startup until Cartographer USB is detected
 EOF
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
         cat <<'EOF'
+k2-pro-r3men-bed-beta-v1|r3men-bed|is_r3men_bed|Apply the Pro beta 4157.62 thermistor profile to an installed R3MEN bed
 screws-tilt-pro-home-before-probing-v1|screws_tilt_adjust|is_screws_tilt|Load the K2 Pro screw positions and home before probing when any axis is unhomed
 k2-pro-native-print-macros-v1|macros|is_macros|Use the F012 stock-probe print preparation, chamber limits and single-Z mesh routine
 k2-pro-stock-probe-count-v1|macros|is_macros|Add editable 19x19 stock probe count to Pro overrides if missing. Recalibrate and save the default mesh after a grid change.

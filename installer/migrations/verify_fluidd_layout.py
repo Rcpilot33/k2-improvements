@@ -19,7 +19,14 @@ cartographer_layout = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(cartographer_layout)
 CARTOGRAPHER_MACROS = tuple(name for name, _, _ in cartographer_layout.MACRO_LAYOUT)
 PLATE_SELECTORS = cartographer_layout.PLATE_SELECTOR_NAMES
+_camera_spec = importlib.util.spec_from_file_location(
+    "nozzle_camera_layout", Path(__file__).resolve().parents[1]
+    / "extras/3do-camera/configure_fluidd_layout.py"
+)
+camera_layout = importlib.util.module_from_spec(_camera_spec)
+_camera_spec.loader.exec_module(camera_layout)
 COMPONENT_MACROS = {
+    "3do-camera": camera_layout.MACROS,
     "cartographer": CARTOGRAPHER_MACROS,
     "cartographer-plate-workflow": CARTOGRAPHER_MACROS,
     "macros": ("BED_ASSIST",),

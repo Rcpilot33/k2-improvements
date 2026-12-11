@@ -55,6 +55,20 @@ detect_carto_hw() {
     esac
 }
 
+detect_carto_display_hw() {
+    local hw result curl_bin
+    hw=$(detect_carto_hw "$1")
+    if [ "$hw" != V4 ]; then printf '%s\n' "$hw"; return; fi
+    curl_bin=$(command -v curl) || curl_bin=/opt/bin/curl
+    result=$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:7125/printer/carto_chip_id/read 2>/dev/null |
+        jq -r '.result | if (.status == "ok" and .who_am_i == 68) or .last_known_who_am_i == 68 then "V4.2"
+                         else "V4" end' 2>/dev/null) || result=
+    case "$result" in
+        V4.2) echo V4.2 ;;
+        *) echo V4 ;;
+    esac
+}
+
 detect_carto_fw() {
     local version
     if [ "$#" -gt 0 ]; then
@@ -66,6 +80,15 @@ detect_carto_fw() {
     [ -n "$fw" ] || { echo "unknown"; return; }
     case "$version" in
         *[Ll][Ii][Tt][Ee]*|*'CARTOGRAPHER K1 '*) echo "$fw (Lite)" ;;
+        'CARTOGRAPHER 6.3.0')
+            local variant curl_bin
+            curl_bin=$(command -v curl) || curl_bin=/opt/bin/curl
+            variant=$("$curl_bin" -fsS --max-time 2 http://127.0.0.1:7125/printer/carto_chip_id/firmware \
+                2>/dev/null | jq -r '.result.variant // empty' 2>/dev/null) || variant=
+            case "$variant" in
+                Full|Lite) echo "$fw ($variant)" ;;
+                *) echo "$fw" ;;
+            esac ;;
         *CARTOGRAPHER*) echo "$fw (Full)" ;;
         *) echo "$fw" ;;
     esac

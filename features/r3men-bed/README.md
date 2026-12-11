@@ -1,12 +1,27 @@
 # R3MEN bed thermistor profile
 
-This feature is only for Creality K2 Plus printers with the R3MEN graphite bed installed. Do not use this feature on a stock K2 Plus bed.
+Use this optional feature with the matching R3MEN graphite replacement bed on a K2 Pro or K2 Plus. The installer reads the printer model before selecting the thermistor profile.
 
 ## What this feature changes
 This feature edits:
 /mnt/UDISK/printer_data/config/printer.cfg
 
-It adds the custom R3MEN bed thermistor table:
+### K2 Pro (F012)
+
+The Pro profile places the following section above `[heater_bed]` and sets the bed's `sensor_type` to `R3men_bed`.
+
+```ini
+[thermistor R3men_bed]
+temperature1: 25
+resistance1: 100000
+beta: 4157.62
+```
+
+Updating an existing Pro install replaces the old three-point calibration. The installer preserves the bed pins, temperature limits, PID tuning and current power setting. If an earlier installation wrote `max_power: 0.8`, that limit stays in place.
+
+### K2 Plus (F008)
+
+The Plus uses the following three-point thermistor table:
 ```ini
 [thermistor R3men_bed]
 temperature1: 25
