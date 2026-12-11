@@ -96,3 +96,41 @@ class ChipIdTests(unittest.TestCase):
         bus.resolve_bus_name.assert_called_once_with(self.mcu, "i2c_bus", "i2c1_PA13_PA14")
         self.assertEqual(self.mcu.add_config_cmd.call_args.args[0],
                          "i2c_set_bus oid=7 i2c_bus=i2c1_PA13_PA14 rate=100000 address=25")
+
+    def test_ready_readings_survive_print_and_pause_until_disconnect(self):
+        self.mcu.get_status.return_value["mcu_version"] = "CARTOGRAPHER 6.3.0"
+        self.query.send.side_effect = [
+            {"i2c_bus_status": 0, "response": b"D"}, {"val": 0x23A6F503}, {"val": 0x33202001}]
+        self.chip.schedule_refresh()
+        callback = self.printer.get_reactor.return_value.register_callback.call_args.args[0]
+        callback(0.)
+        self.query.send.reset_mock()
+        request = Mock()
+        for state in ("printing", "paused"):
+            self.stats.get_status.return_value["state"] = state
+            self.chip.handle_read(request)
+            request.send.assert_called_with({"status": "busy", "last_known_who_am_i": 68})
+            self.chip.handle_firmware(request)
+            request.send.assert_called_with({"variant": "Full"})
+        self.chip.clear_status()
+        self.chip.handle_read(request)
+        request.send.assert_called_with({"status": "busy", "last_known_who_am_i": None})
+        self.assertIsNone(self.chip.firmware_variant())
+        self.query.send.assert_not_called()
+
+    def test_failed_read_exposes_last_id_only_as_display_metadata(self):
+        self.query.send.side_effect = [{"i2c_bus_status": 0, "response": b"D"}, ValueError("timeout")]
+        self.chip.read()
+        request = Mock()
+        self.chip.handle_read(request)
+        request.send.assert_called_with({"status": "read failed", "last_known_who_am_i": 68})
+        self.chip.build_config()
+        self.assertEqual(self.chip.last_known, {})
+
+    def test_superseded_read_cannot_identify_replacement_board(self):
+        def swap(params):
+            self.chip.clear_status()
+            return {"i2c_bus_status": 0, "response": b"D"}
+        self.query.send.side_effect = swap
+        self.assertEqual(self.chip.read(), {"status": "unavailable"})
+        self.assertEqual(self.chip.last_known, {})

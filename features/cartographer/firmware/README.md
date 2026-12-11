@@ -50,9 +50,13 @@ aborts. The flasher reads the accelerometer ID while Klipper still owns the prob
 A successful LIS2DW ID of 0x44 enables **6 and 7 (6.3.0 Full and Lite)**.
 Cartographer installation enables `[carto_chip_id]` in `custom/overrides.cfg`.
 The same ID check is available from Fluidd as `CARTO_CHIP_ID` while Klipper is ready and idle.
-If the read is unavailable or inconclusive, the installer displays **V4** and keeps 6.3.0 hidden.
+While printing or paused, the installer displays the last successful identification from the
+current probe connection. Klipper refreshes this information on startup and reconnect while
+idle. Disconnecting or reconfiguring the probe clears the saved readings. With no positive
+identification for this connection, the V4 family displays as **V4**.
+The flasher always requires a fresh successful ID read to offer 6.3.0.
 Both 6.3.0 images report the same version string. The installer reads their distinct
-flash signatures to identify Full or Lite. It shows just the version when the read is unavailable.
+flash signatures to identify Full or Lite. It shows just the version until it identifies the build.
 These options do not enable the accelerometer or change K2 input shaping.
 See [Cartographer's accelerometer configuration](https://docs.cartographer3d.com/cartographer-probe/installation-and-setup/software-configuration/klipper-setup/#accelerometer).
 

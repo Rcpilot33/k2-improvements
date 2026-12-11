@@ -287,7 +287,7 @@ The normal flasher:
 | Cartographer V3 / STM32F042 | `6.1.0 Full` | `6.1.0 Lite` |
 | Cartographer V4 / STM32G431 | `6.2.0 Full` | `6.2.0 Lite` |
 
-On a confirmed V4.2, options **6 (6.3.0 Full)** and **7 (6.3.0 Lite)** add support for the onboard LIS2DW accelerometer. The installer enables these choices only after a live LIS2DW ID of 0x44. Otherwise it displays V4 and offers 6.2.0 and 6.0.0. Leave the default at 6.2.0 Full if you use the K2's existing accelerometer. Selecting firmware does not change the input-shaper configuration.
+On a confirmed V4.2, options **6 (6.3.0 Full)** and **7 (6.3.0 Lite)** add support for the onboard LIS2DW accelerometer. The installer enables these choices only after a fresh LIS2DW ID of 0x44. During a print the status panel uses the last successful board and firmware readings from the current connection. Leave the default at 6.2.0 Full if you use the K2's existing accelerometer. Selecting firmware does not change the input-shaper configuration.
 
 Full is recommended for both printer models. Lite is a conservative fallback for
 timing problems. V4 6.2.0 and 6.3.0 are offered only when the installed plugin source

@@ -1,4 +1,5 @@
 """Read the Cartographer accelerometer ID and identify supported firmware builds."""
+import logging
 
 
 class CartoChipId:
@@ -7,14 +8,35 @@ class CartoChipId:
         self.mcu = self.printer.lookup_object("mcu cartographer", None)
         self.transfer = None
         self.reading = False
+        self.last_known = {}
         if self.mcu is not None:
             self.mcu.register_config_callback(self.build_config)
+            self.printer.register_event_handler("klippy:ready", self.schedule_refresh)
+            self.printer.register_event_handler(
+                self.mcu.get_non_critical_disconnect_event_name(), self.clear_status)
+            self.printer.register_event_handler(
+                self.mcu.get_non_critical_reconnect_event_name(), self.schedule_refresh)
         self.printer.lookup_object("webhooks").register_endpoint(
             "carto_chip_id/read", self.handle_read)
         self.printer.lookup_object("webhooks").register_endpoint(
             "carto_chip_id/firmware", self.handle_firmware)
         self.printer.lookup_object("gcode").register_command(
             "CARTO_CHIP_ID", self.cmd_read, desc="Read the Cartographer accelerometer ID")
+
+    def clear_status(self):
+        # In-flight reads keep a reference to the old connection's dictionary.
+        self.last_known = {}
+
+    def schedule_refresh(self):
+        self.printer.get_reactor().register_callback(self.refresh_status)
+
+    def refresh_status(self, eventtime):
+        # Populate the display before the first print even if no menu was opened.
+        try:
+            self.read()
+            self.firmware_variant()
+        except Exception:
+            logging.exception("Unable to refresh Cartographer identification")
 
     def handle_firmware(self, request):
         request.send({"variant": self.firmware_variant()})
@@ -28,8 +50,9 @@ class CartoChipId:
             return None
         now = self.printer.get_reactor().monotonic()
         stats = self.printer.lookup_object("print_stats").get_status(now)
+        connection = self.last_known
         if self.reading or stats["state"] in ("printing", "paused"):
-            return None
+            return connection.get("variant")
         # The bundled 8 KiB-offset builds differ at offsets 0x4DBA and 0x4DBE.
         # Compare the enclosing aligned words, including the adjacent instructions.
         command = "debug_read order=%c addr=%u"
@@ -40,14 +63,17 @@ class CartoChipId:
             query = self.mcu.lookup_query_command(command, "debug_result val=%u")
             signature = tuple(query.send([2, address])["val"] for address in (0x08006DB8, 0x08006DBC))
         except self.printer.command_error:
-            return None
+            return self.last_known.get("variant") if connection is self.last_known else None
         finally:
             self.reading = False
-        if self.mcu.get_status().get("non_critical_disconnected"):
+        if connection is not self.last_known or self.mcu.get_status().get("non_critical_disconnected"):
             return None
-        return {(0x23A6F503, 0x33202001): "Full", (0x2326F503, 0x33402001): "Lite"}.get(signature)
+        variant = {(0x23A6F503, 0x33202001): "Full", (0x2326F503, 0x33402001): "Lite"}.get(signature)
+        connection["variant"] = variant
+        return variant
 
     def build_config(self):
+        self.clear_status()
         self.transfer = None
         version = self.mcu.get_status().get("mcu_version")
         if self.mcu.get_constants().get("MCU") != "stm32g431xx":
@@ -96,6 +122,7 @@ class CartoChipId:
         if self.reading or stats["state"] in ("printing", "paused"):
             return {"status": "busy"}
         transfer = self.transfer
+        connection = self.last_known
         self.reading = True
         try:
             result = transfer.send([self.oid, [0x0f], 1])
@@ -103,16 +130,21 @@ class CartoChipId:
             return {"status": "read failed"}
         finally:
             self.reading = False
-        if transfer is not self.transfer or self.mcu.get_status().get("non_critical_disconnected"):
+        if (connection is not self.last_known or transfer is not self.transfer
+                or self.mcu.get_status().get("non_critical_disconnected")):
             return {"status": "unavailable"}
         status = result["i2c_bus_status"]
         data = bytearray(result["response"])
         if status not in ("SUCCESS", 0) or len(data) != 1:
             return {"status": "inconclusive", "bus": status, "bytes": len(data)}
+        connection["who_am_i"] = data[0]
         return {"status": "ok", "who_am_i": data[0]}
 
     def handle_read(self, request):
-        request.send(self.read())
+        result = self.read()
+        if result["status"] in ("busy", "inconclusive", "read failed"):
+            result["last_known_who_am_i"] = self.last_known.get("who_am_i")
+        request.send(result)
 
     def cmd_read(self, gcmd):
         result = self.read()

@@ -241,6 +241,7 @@ class FlashPreflightTests(unittest.TestCase):
     def test_live_gate_requires_successful_chip_id(self):
         for result, expected in [({"status": "ok", "who_am_i": 68}, True),
                                  ({"status": "inconclusive", "who_am_i": 68}, False),
+                                 ({"status": "inconclusive", "last_known_who_am_i": 68}, False),
                                  ({"status": "unavailable"}, False), ({"status": "ok", "who_am_i": 0}, False)]:
             self.env["urllib"].request.urlopen.return_value.__enter__.return_value = io.StringIO(
                 json.dumps({"result": result}))
