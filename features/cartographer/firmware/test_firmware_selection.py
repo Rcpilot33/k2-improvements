@@ -83,7 +83,7 @@ class FirmwareSelectionTests(unittest.TestCase):
         self.env['v4_plugin_supported'] = lambda: True
         self.assertEqual(self.choose('1', 'stm32g431xx').name,
                          'CartographerV4_6.2.0_USB_full_8kib_offset.bin')
-        self.assertEqual(self.env['Prompt'].ask.call_args.kwargs['choices'], ['', '1', '2', '3', '4', '5', '6', '7'])
+        self.assertEqual(self.env['Prompt'].ask.call_args.kwargs['choices'], ['', '1', '2', '3', '4', '5', 'V4.2'])
         self.assertEqual(self.choose('', 'stm32g431xx').name,
                          'CartographerV4_6.2.0_USB_full_8kib_offset.bin')
         self.assertEqual(self.choose('4', 'stm32g431xx').name,
@@ -92,7 +92,7 @@ class FirmwareSelectionTests(unittest.TestCase):
                          'CartographerV4_6.0.0_USB_lite_8kib_offset.bin')
 
         rows = [call.args for call in
-                self.env['Table'].return_value.add_row.call_args_list[-7:]]
+                self.env['Table'].return_value.add_row.call_args_list[-6:]]
         self.assertEqual(rows[0][1], 'V4 6.2.0 Full')
         self.assertIn('Recommended', rows[0][2])
         self.assertEqual(rows[1][1], 'V4 6.2.0 Lite')
@@ -138,10 +138,9 @@ class FirmwareSelectionTests(unittest.TestCase):
         self.env['v4_plugin_supported'] = lambda: True
         prompt = self.env['Prompt'].ask
         for key, variant in [('6', 'full'), ('7', 'lite')]:
-            prompt.side_effect = [key, 'n']
-            self.assertEqual(self.choose(key, 'stm32g431xx'), 'ABORT')
-            self.assertEqual(prompt.call_args.kwargs['default'], 'n')
-            prompt.side_effect = [key, 'y']
+            prompt.side_effect = [key]
+            self.assertIsNone(self.choose(key, 'stm32g431xx'))
+            prompt.side_effect = ['V4.2', key]
             path = self.choose(key, 'stm32g431xx')
             self.assertEqual(path.name, f'CartographerV4_6.3.0_USB_{variant}_8kib_offset.bin')
             data = path.read_bytes()
@@ -156,19 +155,30 @@ class FirmwareSelectionTests(unittest.TestCase):
             self.assertIn('i2c1_PA13_PA14', info['enumerations']['i2c_bus'])
             self.assertEqual(info['config']['CARTOGRAPHER_SENSOR_FREQ_DIVISOR'], 8)
         prompt.side_effect = None
+
+    def test_detected_v42_offers_optional_images_and_keeps_default(self):
+        self.env['v4_plugin_supported'] = lambda: True
+        for choice, version in [('', '6.2.0'), ('6', '6.3.0'), ('7', '6.3.0')]:
+            self.env['Prompt'].ask.return_value = choice
+            path = self.env['prompt_firmware']('stm32g431xx', 'USB', v42_confirmed=True)
+            self.assertIn(version, path.name)
+            self.assertNotIn('V4.2', self.env['Prompt'].ask.call_args.kwargs['choices'])
         with patch.object(Path, 'read_bytes', return_value=b'corrupt'):
-            self.assertIsNone(self.choose('6', 'stm32g431xx'))
+            self.env['Prompt'].ask.return_value = '6'
+            self.assertIsNone(self.env['prompt_firmware']('stm32g431xx', 'USB', v42_confirmed=True))
         self.assertIsNone(self.choose('6', 'stm32f042x6'))
 
     def test_combined_recovery_contains_matching_application_at_katapult_offset(self):
         recovery = (ROOT / 'dfu/recover.sh').read_text()
-        for variant in ('full', 'lite'):
-            combined = ROOT / 'dfu/firmware' / f'V4_6.2.0_USB_{variant}_combined.bin'
-            data = combined.read_bytes()
-            self.assertIn(combined.name, recovery)
-            self.assertIn(hashlib.sha256(data).hexdigest(), recovery)
-            app = ROOT / 'firmware' / f'CartographerV4_6.2.0_USB_{variant}_8kib_offset.bin'
-            self.assertEqual(data[8192:], app.read_bytes())
+        for target in ('V3_6.1.0', 'V4_6.2.0'):
+            for variant in ('full', 'lite'):
+                build = f'{target}_USB_{variant}'
+                combined = ROOT / 'dfu/firmware' / f'{build}_combined.bin'
+                data = combined.read_bytes()
+                self.assertIn(combined.name, recovery)
+                self.assertIn(hashlib.sha256(data).hexdigest(), recovery)
+                app = ROOT / 'firmware' / f'Cartographer{build}_8kib_offset.bin'
+                self.assertEqual(data[8192:], app.read_bytes())
 
     def test_current_firmware_variant_label_is_explicit(self):
         formatter = self.env['format_firmware_label']

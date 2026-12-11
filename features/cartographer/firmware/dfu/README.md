@@ -8,10 +8,12 @@ manually because both versions appear as `0483:df11` in true STM32 DFU mode.
 
 The bundled images contain Katapult and the USB application. Recovery offers the following versions.
 
-- V3 5.1.0 Full
-- V3 5.1.0 K1/Lite
+- V3 6.1.0 Full or Lite (recommended recovery version)
+- V3 5.1.0 Full or K1/Lite (legacy recovery)
 - V4 6.2.0 Full or Lite (requires the normal audited plugin prerequisite)
 - V4 6.0.0 Full or Lite (legacy recovery)
+
+The V3 6.1.0 Full and Lite combined images match the bundled applications byte for byte after the 8 KiB bootloader. [Official V3 recovery images](https://github.com/Cartographer3D/cartographer_firmware/tree/11052abc7f84de45e3b0d3cd03b4831f61f490ae/firmware/v2-v3/combined-firmware/6.1.0)
 
 The [upstream V4 6.2.0 combined images](https://github.com/Cartographer3D/cartographer_firmware/tree/38830da65feb3b96f8a49bea0b7010a19f644680/firmware/v4/combined-firmware/6.2.0)
 contain the same application bytes as the normal 6.2.0 images after the

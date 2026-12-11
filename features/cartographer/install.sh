@@ -100,14 +100,18 @@ fi
 # PR Touch driver is removed. This only changes reported configuration status.
 sh "${SCRIPT_DIR}/install_prtouch_version_compat.sh" --no-restart
 
-# A conversion from the no-Cartographer path already has the shared
-# overrides.cfg. Add and organize the Cartographer-only settings without
-# replacing existing user values. On a direct install, the macros installer
-# repeats this after it creates overrides.cfg.
+# A standalone Cartographer install needs the same overrides seed as a full
+# install. Preserve existing settings, including the RC3 diagnostic section.
+ln -sf "${SCRIPT_DIR}/carto_chip_id.py" ~/klipper/klippy/extras/carto_chip_id.py
+if [ ! -f ~/printer_data/config/custom/overrides.cfg ]; then
+    cp "${SCRIPT_DIR}/../macros/overrides/overrides.cfg" ~/printer_data/config/custom/overrides.cfg
+fi
 python3 "${SCRIPT_DIR}/../macros/overrides/cleanup_managed_overrides.py" \
     ~/printer_data/config/custom/overrides.cfg
 python3 "${SCRIPT_DIR}/../macros/overrides/ensure_cartographer_overrides.py" \
     ~/printer_data/config/custom/overrides.cfg
+python3 "${SCRIPT_DIR}/../../scripts/ensure_included.py" \
+    ~/printer_data/config/custom/main.cfg overrides.cfg
 
 if [ "$CARTOGRAPHER_WAS_CONFIGURED" -eq 0 ]; then
     python3 "${SCRIPT_DIR}/../macros/overrides/reset_probe_offsets.py" \

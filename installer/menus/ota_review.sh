@@ -116,6 +116,8 @@ ota_component_ready() {
             for file in k2_cartographer_scan_guard k2_cartographer_probe_wait; do
                 [ -f "$KLIPPER_DIR/klippy/extras/$file.py" ] || return 1
             done
+            cmp -s "$KLIPPER_DIR/klippy/extras/carto_chip_id.py" "$INSTALLER_DIR/features/cartographer/carto_chip_id.py" &&
+                grep -Eiq '^[[:space:]]*\[carto_chip_id\][[:space:]]*(#.*)?$' "$PRINTER_CFG_DIR/custom/overrides.cfg" || return 1
             if grep -Eq '^[[:space:]]*serial:[[:space:]]*/dev/cartographer([[:space:]]|$)' "$PRINTER_CFG_DIR/custom/cartographer.cfg"; then
                 [ -x /mnt/UDISK/bin/usb_bridge_new ] &&
                 bootstrap_link_ready /etc/init.d/cartographer "$INSTALLER_DIR/features/cartographer/cartographer.init" &&

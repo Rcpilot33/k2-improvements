@@ -4,6 +4,7 @@
 
 migration_catalog() {
     cat <<'EOF'
+cartographer-chip-id-v1|cartographer|is_cartographer|Install the Cartographer accelerometer ID reader and enable it for firmware selection
 cartographer-scan-abort-planner-limits-v1|cartographer|is_cartographer|Restore active K2 motion planner limits after an interrupted Cartographer scan
 bed-assist-stc-drop-v1|macros|is_macros|Add the printer-limited STC Bed Drop setting to the Bed Assist editor
 cartographer-touchscreen-get-mesh-v1|cartographer|is_cartographer|Restore the Creality touchscreen mesh read used during self-check to prevent a missing get_mesh callback (2184)

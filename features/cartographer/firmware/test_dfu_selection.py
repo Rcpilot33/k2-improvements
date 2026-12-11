@@ -30,7 +30,8 @@ python3() {
         for hw, option, image in [
             (2, 1, "V4_6.2.0_USB_full"), (2, 2, "V4_6.2.0_USB_lite"),
             (2, 3, "V4_6.0.0_USB_full"), (2, 4, "V4_6.0.0_USB_lite"),
-            (1, 1, "V3_5.1.0_USB_full"), (1, 2, "V3_5.1.0_USB_lite"),
+            (1, 1, "V3_6.1.0_USB_full"), (1, 2, "V3_6.1.0_USB_lite"),
+            (1, 3, "V3_5.1.0_USB_full"), (1, 4, "V3_5.1.0_USB_lite"),
         ]:
             with self.subTest(image=image):
                 result = self.run_menu(hw, option)

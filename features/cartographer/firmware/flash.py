@@ -597,11 +597,23 @@ def plugin_prepare_idle_error() -> Optional[str]:
     return None
 
 
+def live_v42_detected() -> bool:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:7125/printer/carto_chip_id/read",
+                                    timeout=2) as response:
+            result = json.load(response)["result"]
+            if result["status"] == "busy":
+                raise FlashError("Cartographer is busy. Wait for the printer to be idle before flashing.")
+            return result["status"] == "ok" and result["who_am_i"] == 0x44
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def confirm_hardware_for_image(path: pathlib.Path) -> bool:
     if path.name not in V4_PLUGIN_CHECKSUMS or not path.name.startswith("CartographerV4_6.3.0_"):
         return True
     try:
-        return Prompt.ask("Have you confirmed this is a V4.2 and want its onboard accelerometer?",
+        return Prompt.ask("Have you physically verified this probe is V4.2?",
                           choices=["y", "n"], default="n") == "y"
     except (EOFError, KeyboardInterrupt):
         return False
@@ -618,10 +630,23 @@ def prepare_plugin_for_flash(args) -> bool:
         if "combined" in path.name.lower() or path.name.lower().startswith("katapult_plus_"):
             console.print("Combined images are for STM32 DFU recovery only.")
             return False
+        # An explicit copy of a bundled V4 image needs the same checks even
+        # when the user renamed the file. Flash the checksum-verified bundle.
         if path.name not in V4_PLUGIN_CHECKSUMS:
-            return True
-        if not confirm_hardware_for_image(path):
-            return False
+            try:
+                data = path.read_bytes()
+            except OSError as error:
+                console.print(f"Cannot read the selected firmware: {error}", markup=False)
+                return False
+            if hashlib.sha256(data[8192:]).hexdigest() in BUNDLED_CHECKSUMS.values():
+                console.print("This image includes the bootloader. Use STM32 DFU recovery.")
+                return False
+            digest = hashlib.sha256(data).hexdigest()
+            name = next((name for name, expected in V4_PLUGIN_CHECKSUMS.items()
+                         if digest == expected), None)
+            if name is None:
+                return True
+            args.firmware = str(pathlib.Path(__file__).parent / "firmware" / name)
     if v4_plugin_supported():
         return True
     console.print("[yellow]Firmware plugin prerequisite is not ready.[/yellow]")
@@ -666,13 +691,14 @@ def prepare_plugin_for_flash(args) -> bool:
     return True
 
 
-def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None) -> Optional[pathlib.Path]:
+def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None,
+                    v42_confirmed: bool = False) -> Optional[pathlib.Path]:
     """Display firmware selection menu."""
     script_dir = pathlib.Path(__file__).parent.resolve()
     
     # Determine MCU info
     if mcu == "stm32g431xx":
-        device_name = "Cartographer V4"
+        device_name = "Cartographer V4.2" if v42_confirmed else "Cartographer V4 (revision unconfirmed)"
         device_chip = "STM32G431"
         options = [
             ("1", "V4 6.2.0 Full", "Recommended for K2 (2x sampling rate); recalibrate",
@@ -684,11 +710,16 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None) 
              script_dir / "firmware" / "CartographerV4_6.0.0_USB_full_8kib_offset.bin"),
             ("5", "V4 6.0.0 Lite", "Legacy conservative rollback; recalibrate",
              script_dir / "firmware" / "CartographerV4_6.0.0_USB_lite_8kib_offset.bin"),
-            ("6", "V4.2 optional 6.3.0 Full", "For the onboard LIS2DW accelerometer",
-             script_dir / "firmware" / "CartographerV4_6.3.0_USB_full_8kib_offset.bin"),
-            ("7", "V4.2 optional 6.3.0 Lite", "Lower sampling rate with LIS2DW support",
-             script_dir / "firmware" / "CartographerV4_6.3.0_USB_lite_8kib_offset.bin"),
         ]
+        if v42_confirmed:
+            options.extend([
+                ("6", "V4.2 optional 6.3.0 Full", "For the onboard LIS2DW accelerometer",
+                 script_dir / "firmware" / "CartographerV4_6.3.0_USB_full_8kib_offset.bin"),
+                ("7", "V4.2 optional 6.3.0 Lite", "Lower sampling rate with LIS2DW support",
+                 script_dir / "firmware" / "CartographerV4_6.3.0_USB_lite_8kib_offset.bin"),
+            ])
+        else:
+            options.append(("V4.2", "Verify board marking", "Type V4.2 only if physically confirmed", None))
     elif mcu == "stm32f042x6":
         device_name = "Cartographer V3 / Survey"
         device_chip = "STM32F042"
@@ -751,6 +782,8 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None) 
     # Empty string or "1" means default
     if choice == "" or choice == "1":
         choice = "1"
+    if choice == "V4.2" and mcu == "stm32g431xx" and not v42_confirmed:
+        return prompt_firmware(mcu, proto_str, fw_version, v42_confirmed=True)
     
     # Get selected option
     for key, name, _, path in options:
@@ -769,8 +802,6 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None) 
             if not expected or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 console.print("[red]Firmware checksum mismatch; refusing to flash.[/red]")
                 return None
-            if not confirm_hardware_for_image(path):
-                return "ABORT"
             clean_name = re.sub(r'\[/?[^\]]+\]', '', name)
             console.print(f"[green]✓[/green] Selected: [bold]{clean_name}[/bold]")
             return path
@@ -925,9 +956,16 @@ def _main_inner(args):
     
     # Check device state
     already_in_katapult = False
+    v42_detected = False
     dev = device_present(KATAPULT_VID, KATAPULT_PID)
     if dev:
+        if (device_present(KLIPPER_VID, KLIPPER_PID) or
+                len(list(usb.core.find(find_all=True, idVendor=KATAPULT_VID, idProduct=KATAPULT_PID))) != 1):
+            console.print("Connect a single Cartographer before flashing.")
+            return 3
         already_in_katapult = True
+        if args.firmware and not confirm_hardware_for_image(pathlib.Path(args.firmware)):
+            return 3
         console.print("[yellow]●[/yellow] Device in Katapult bootloader mode")
     else:
         dev = device_present(KLIPPER_VID, KLIPPER_PID)
@@ -936,6 +974,16 @@ def _main_inner(args):
             return 1
         
         console.print("[green]●[/green] Device running Klipper")
+        if len(list(usb.core.find(find_all=True, idVendor=KLIPPER_VID, idProduct=KLIPPER_PID))) != 1:
+            console.print("Connect a single Cartographer before flashing.")
+            return 3
+        try:
+            v42_detected = live_v42_detected()
+        except FlashError as error:
+            console.print(str(error), markup=False)
+            return 3
+        if args.firmware and not v42_detected and not confirm_hardware_for_image(pathlib.Path(args.firmware)):
+            return 3
         
         with console.status("[bold blue]Stopping services...") as status:
             stop_services()
@@ -1024,7 +1072,7 @@ def _main_inner(args):
                 console.print(plugin_support_error(), markup=False)
                 fw_path = None
         else:
-            fw_path = prompt_firmware(flasher.mcu_type, proto_str, fw_version)
+            fw_path = prompt_firmware(flasher.mcu_type, proto_str, fw_version, v42_detected)
         
         if fw_path == "ABORT":
             console.print("[yellow]●[/yellow] Aborting...")

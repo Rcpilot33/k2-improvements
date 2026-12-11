@@ -176,6 +176,7 @@ def _organize(preamble: str, blocks: List[str], newline: str) -> str:
 def ensure_defaults(contents: str) -> Tuple[str, bool]:
     newline = "\r\n" if "\r\n" in contents else "\n"
     preamble, blocks = _split(contents)
+    _ensure_section(blocks, "carto_chip_id", newline)
 
     bed_index = _ensure_section(blocks, BED_MESH, newline)
     if not _has_option(blocks[bed_index], "probe_count"):

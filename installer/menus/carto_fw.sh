@@ -149,6 +149,7 @@ The recovery path uses only the checksum-verified combined USB images bundled
 with this installer. It does not download firmware. Combined images contain
 both Katapult and Cartographer firmware and are flashed at 0x08000000.
 V4 recovery offers 6.2.0 Full or Lite. A 6.0.0 legacy option is available.
+V3 recovery offers 6.1.0 Full or Lite, with 5.1.0 available for rollback.
 
 EOF
     press_enter

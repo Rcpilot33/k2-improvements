@@ -9,7 +9,7 @@ show_status() {
     if is_cartographer; then
         carto_version="$(_detect_carto_version_string || true)"
     fi
-    chw="$(detect_carto_hw "$carto_version")"
+    chw="$(detect_carto_display_hw "$carto_version")"
     cfw="$(detect_carto_fw "$carto_version")"
     profile="$(detect_install_profile)"
 

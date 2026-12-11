@@ -84,8 +84,8 @@ main_menu() {
             if is_cartographer; then
                 carto_version="$(_detect_carto_version_string || true)"
             fi
+            chw="$(detect_carto_display_hw "$carto_version")"
         fi
-        chw="$(detect_carto_hw "$carto_version")"
         cfw="$(detect_carto_fw "$carto_version")"
         setup="$(detect_install_profile)"
         branch="$(detect_installer_branch)"

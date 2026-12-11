@@ -19,7 +19,7 @@ Option **2 (6.1.0 Lite)** is the current conservative choice for installations
 that prefer the lower sampling rate. Options **4 (5.1.0 Full)** and
 **5 (5.1.0 Lite)** remain available as legacy rollback choices; option 3
 aborts.
-This does not change the bundled DFU recovery images.
+DFU recovery offers combined USB images for the same four V3 choices.
 
 Before upgrading, back up the printer configuration and calibration models.
 After flashing, use the established K2 protected restart procedure before
@@ -46,9 +46,13 @@ For V4, Enter selects **1 (6.2.0 Full)**, the recommended current firmware.
 Option **2 (6.2.0 Lite)** is the current conservative choice for installations
 that prefer the lower sampling rate. Options **4 (6.0.0 Full)** and
 **5 (6.0.0 Lite)** remain available as legacy rollback choices; option 3
-aborts. Options **6 and 7** offer **6.3.0 Full and Lite** for owners who confirm
-their V4.2 and want its onboard LIS2DW accelerometer. The installer cannot
-distinguish V4.2 from V4.0 over USB. Both 6.3.0 images report the same version
+aborts. The flasher reads the accelerometer ID while Klipper still owns the probe.
+A successful LIS2DW ID of 0x44 enables **6 and 7 (6.3.0 Full and Lite)**.
+Cartographer installation enables `[carto_chip_id]` in `custom/overrides.cfg`.
+The same ID check is available from Fluidd as `CARTO_CHIP_ID` while Klipper is ready and idle.
+If the read is unavailable or inconclusive, these choices stay hidden until
+the owner verifies the physical board marking and types **V4.2**. A NACK
+leaves the revision unconfirmed. Both 6.3.0 images report the same version
 string after flashing, so the status screen cannot identify the installed variant.
 These options do not enable the accelerometer or change K2 input shaping.
 See [Cartographer's accelerometer configuration](https://docs.cartographer3d.com/cartographer-probe/installation-and-setup/software-configuration/klipper-setup/#accelerometer).
@@ -148,6 +152,7 @@ From the installer menu, choose **Cartographer tools → DFU recovery flash**.
 The recovery path:
 
 - Offers official combined V4 6.2.0 Full and Lite images with legacy 6.0.0 recovery still available
+- Offers official combined V3 6.1.0 Full and Lite images with legacy 5.1.0 recovery
 - Uses checksum-verified combined images bundled with this repository
 - Does not download firmware while recovering the probe
 - Writes both Katapult and Cartographer firmware at `0x08000000`

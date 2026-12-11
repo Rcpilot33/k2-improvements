@@ -76,26 +76,32 @@ echo "Selected hardware: $LABEL ($MCU)"
 confirm "Confirm the connected probe is $LABEL?" || exit 0
 echo ""
 case "$HARDWARE" in
-    v3) VERSION=5.1.0 ;;
-    v4) VERSION=6.2.0 ;;
+    v3) VERSION=6.1.0; LEGACY=5.1.0 ;;
+    v4) VERSION=6.2.0; LEGACY=6.0.0 ;;
 esac
 echo "  1. $VERSION Full - recommended for K2 (2x sampling rate)"
 echo "  2. $VERSION Lite - conservative fallback for timing issues"
-if [ "$HARDWARE" = v4 ]; then
-    echo "  3. Legacy 6.0.0 Full"
-    echo "  4. Legacy 6.0.0 Lite"
-fi
+echo "  3. Legacy $LEGACY Full"
+echo "  4. Legacy $LEGACY Lite"
 echo "  0. Cancel"
 echo ""
-if [ "$HARDWARE" = v4 ]; then printf 'Choose firmware [0-4]: '; else printf 'Choose firmware [0-2]: '; fi
+printf 'Choose firmware [0-4]: '
 read -r firmware_choice
 
 case "$HARDWARE:$firmware_choice" in
     v3:1)
         VARIANT="Full"
+        IMAGE="$FIRMWARE_DIR/V3_6.1.0_USB_full_combined.bin"
+        EXPECTED_HASH="886718a3235f36163321c3062c9aa239612e1ff30aa93fbbde6202d2083d5eb7" ;;
+    v3:2)
+        VARIANT="Lite"
+        IMAGE="$FIRMWARE_DIR/V3_6.1.0_USB_lite_combined.bin"
+        EXPECTED_HASH="18c12e5be9592d4877a129c03c62c537f9a7a59e00f1c5111932c369f5dcd4cf" ;;
+    v3:3)
+        VARIANT="Full"
         IMAGE="$FIRMWARE_DIR/V3_5.1.0_USB_full_combined.bin"
         EXPECTED_HASH="192498b341a81bfa28f67b13828ee43bcaeb2ae7460be979a972d3a5af5da98a" ;;
-    v3:2)
+    v3:4)
         VARIANT="Lite"
         IMAGE="$FIRMWARE_DIR/V3_5.1.0_USB_lite_combined.bin"
         EXPECTED_HASH="5aa3c63b74cf3a59fc3c63dcd3203d912264458b693d036566d6217ccecff434" ;;

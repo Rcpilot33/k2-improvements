@@ -30,6 +30,7 @@ set -eu
 . "$DETECT_SCRIPT"
 . "$MAIN_SCRIPT"
 clear() { :; }
+curl() { return 7; }
 c_red() { printf '%s' "$1"; }
 c_green() { printf '%s' "$1"; }
 c_yellow() { printf '%s' "$1"; }
@@ -96,7 +97,7 @@ main_menu
         self.assertEqual(self.version_calls, [])
 
     def test_probe_lookup_is_shared_and_not_repeated_by_option_seven(self):
-        for version, label in (("CARTOGRAPHER v4 6.2.0", "V4 / firmware 6.2.0 (Full)"),
+        for version, label in (("CARTOGRAPHER v4 6.2.0", "V4 (revision unconfirmed) / firmware 6.2.0 (Full)"),
                                ("", "unknown / firmware unknown")):
             with self.subTest(version=version):
                 _, _, output = self.run_menu("7\n7\n0\n", ('current', 'current'),
@@ -107,8 +108,8 @@ main_menu
     def test_return_from_probe_tools_refreshes_metadata_after_flash(self):
         _, _, output = self.run_menu("7\n3\n0\n", cartographer=True, change='probe')
         self.assertEqual(self.version_calls, ['lookup', 'lookup'])
-        self.assertIn('V4 / firmware 6.2.0 (Full)', output)
-        self.assertIn('V4 / firmware 6.0.0 (Lite)', output)
+        self.assertIn('V4 (revision unconfirmed) / firmware 6.2.0 (Full)', output)
+        self.assertIn('V4 (revision unconfirmed) / firmware 6.0.0 (Lite)', output)
 
     def test_manual_check_updates_option_six_without_hiding_pending_actions(self):
         for pending in (0, 2):

@@ -20,8 +20,10 @@ HERE = Path(__file__).resolve().parent
 class FlashPreflightTests(unittest.TestCase):
     def setUp(self):
         names = {"plugin_support_error", "v4_plugin_supported", "plugin_prepare_idle_error",
-                 "prepare_plugin_for_flash", "confirm_hardware_for_image", "main", "_main_inner"}
-        constants = {"MANAGED_PLUGIN_DIR", "AUDITED_CONSTANTS_SHA256", "V4_PLUGIN_CHECKSUMS"}
+                 "prepare_plugin_for_flash", "confirm_hardware_for_image", "main", "_main_inner",
+                 "live_v42_detected"}
+        constants = {"MANAGED_PLUGIN_DIR", "AUDITED_CONSTANTS_SHA256", "V4_PLUGIN_CHECKSUMS",
+                     "BUNDLED_CHECKSUMS", "V3_610_CHECKSUMS", "LEGACY_CHECKSUMS"}
         tree = ast.parse((HERE / "flash.py").read_text(encoding="utf-8"))
         nodes = [node for node in tree.body if
                  isinstance(node, ast.FunctionDef) and node.name in names or
@@ -37,6 +39,8 @@ class FlashPreflightTests(unittest.TestCase):
                      "prompt_firmware", "_print_unsupported_device"):
             self.env[name] = MagicMock()
         self.env["urllib"] = SimpleNamespace(request=SimpleNamespace(urlopen=MagicMock()))
+        self.env["usb"] = MagicMock()
+        self.env["usb"].core.find.return_value = [object()]
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "flash.py", "exec"), self.env)
         self.args = SimpleNamespace(firmware=None, check_plugin=False)
         self.env["subprocess"].run.return_value.returncode = 0
@@ -135,10 +139,19 @@ class FlashPreflightTests(unittest.TestCase):
         self.env["subprocess"].run.assert_not_called()
 
     def test_explicit_legacy_path_does_not_require_v4_plugin(self):
-        self.args.firmware = "CartographerV4_6.0.0_USB_full_8kib_offset.bin"
+        self.args.firmware = str(HERE / "firmware/CartographerV4_6.0.0_USB_full_8kib_offset.bin")
         self.require_prepare()
         self.assertTrue(self.env["prepare_plugin_for_flash"](self.args))
         self.env["subprocess"].run.assert_not_called()
+
+    def test_explicit_renamed_v42_image_uses_the_managed_gate(self):
+        image = HERE / "firmware/CartographerV4_6.3.0_USB_full_8kib_offset.bin"
+        contents = image.read_bytes()
+        self.args.firmware = "my-probe.bin"
+        self.env["v4_plugin_supported"] = lambda: True
+        with patch.object(Path, "read_bytes", return_value=contents):
+            self.assertTrue(self.env["prepare_plugin_for_flash"](self.args))
+        self.assertEqual(Path(self.args.firmware), image)
 
     def test_preflight_refusal_precedes_alternate_screen_and_usb(self):
         self.env["prepare_plugin_for_flash"] = MagicMock(return_value=False)
@@ -165,7 +178,7 @@ class FlashPreflightTests(unittest.TestCase):
         self.env["_main_inner"].assert_called_once()
 
     def set_bootloader(self, selection=None):
-        self.env["device_present"].return_value = object()
+        self.env["device_present"].side_effect = lambda vid, pid: object() if pid == 4 else None
         self.env["scan_flash_for_version"].return_value = None
         self.env["prompt_firmware"].return_value = selection
         return self.env["DirectFlasher"].return_value
@@ -209,20 +222,45 @@ class FlashPreflightTests(unittest.TestCase):
         self.assertEqual(self.env["_main_inner"](self.args), 3)
         flasher.flash.assert_not_called()
 
-    def test_explicit_630_requires_v42_confirmation_before_usb(self):
+    def test_explicit_630_in_bootloader_requires_physical_confirmation(self):
         self.args.firmware = "CartographerV4_6.3.0_USB_full_8kib_offset.bin"
         self.env["v4_plugin_supported"] = MagicMock(return_value=True)
         self.env["Prompt"].ask.return_value = "n"
-        self.assertFalse(self.env["prepare_plugin_for_flash"](self.args))
-        self.env["device_present"].assert_not_called()
-        self.env["Prompt"].ask.return_value = "y"
-        self.assertTrue(self.env["prepare_plugin_for_flash"](self.args))
+        self.set_bootloader()
+        self.assertEqual(self.env["_main_inner"](self.args), 3)
+        self.env["USBDevice"].assert_not_called()
+
+    def test_live_gate_requires_successful_chip_id(self):
+        for result, expected in [({"status": "ok", "who_am_i": 68}, True),
+                                 ({"status": "inconclusive", "who_am_i": 68}, False),
+                                 ({"status": "unavailable"}, False), ({"status": "ok", "who_am_i": 0}, False)]:
+            self.env["urllib"].request.urlopen.return_value.__enter__.return_value = io.StringIO(
+                json.dumps({"result": result}))
+            self.assertEqual(self.env["live_v42_detected"](), expected)
+        self.env["urllib"].request.urlopen.return_value.__enter__.return_value = io.StringIO(
+            '{"result":{"status":"busy"}}')
+        with self.assertRaises(self.env["FlashError"]):
+            self.env["live_v42_detected"]()
+        self.env["urllib"].request.urlopen.side_effect = OSError("offline")
+        self.assertFalse(self.env["live_v42_detected"]())
 
     def test_user_abort_remains_status_two(self):
         flasher = self.set_bootloader(selection="ABORT")
         self.assertEqual(self.env["_main_inner"](self.args), 2)
         flasher.finish.assert_called_once()
         flasher.flash.assert_not_called()
+
+    def test_runtime_chip_id_is_read_before_stopping_services(self):
+        runtime, boot = object(), object()
+        self.env["device_present"].side_effect = [None, runtime, runtime, boot]
+        def read_id():
+            self.env["stop_services"].assert_not_called()
+            return True
+        self.env["live_v42_detected"] = read_id
+        self.env["scan_flash_for_version"].return_value = None
+        self.env["prompt_firmware"].return_value = "ABORT"
+        self.assertEqual(self.env["_main_inner"](self.args), 2)
+        self.assertIs(self.env["prompt_firmware"].call_args.args[-1], True)
 
     def test_success_still_writes_verifies_and_finishes(self):
         flasher = self.set_bootloader(selection=Path("legacy.bin"))
