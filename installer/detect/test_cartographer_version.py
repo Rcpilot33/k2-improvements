@@ -194,6 +194,7 @@ migration_pending_component_count() { echo 0; }
             ("CARTOGRAPHER V3 6.1.0", ["V3", "6.1.0 (Full)"]),
             ("CARTOGRAPHER 5.1.0", ["V3", "5.1.0 (Full)"]),
             ("CARTOGRAPHER K1 5.1.0", ["V3", "5.1.0 (Lite)"]),
+            ("CARTOGRAPHER 6.3.0", ["V4", "6.3.0 (Full/Lite not reported)"]),
             ("CARTOGRAPHER V4 6.0.0", ["V4", "6.0.0 (Full)"]),
             ("CARTOGRAPHER v4 6.2.0 Lite", ["V4", "6.2.0 (Lite)"]),
             ("CARTOGRAPHER v4 6.2.0", ["V4", "6.2.0 (Full)"]),

@@ -66,6 +66,7 @@ detect_carto_fw() {
     [ -n "$fw" ] || { echo "unknown"; return; }
     case "$version" in
         *[Ll][Ii][Tt][Ee]*|*'CARTOGRAPHER K1 '*) echo "$fw (Lite)" ;;
+        'CARTOGRAPHER 6.3.0') echo "$fw (Full/Lite not reported)" ;;
         *CARTOGRAPHER*) echo "$fw (Full)" ;;
         *) echo "$fw" ;;
     esac

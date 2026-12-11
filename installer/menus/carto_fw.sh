@@ -99,6 +99,9 @@ Tested behavior:
   7. flash.py flashes and verifies the selected firmware.
   8. The probe should return to normal runtime mode.
 
+V4 defaults to 6.2.0 Full. Select 6.3.0 only for a confirmed V4.2 if you
+want to use its onboard accelerometer. Input-shaper settings are unchanged.
+
 After flashing, verify the probe is visible:
 
   lsusb | grep -i cartographer
@@ -144,8 +147,8 @@ does not provide the normal Katapult hardware-identification protocol.
 
 The recovery path uses only the checksum-verified combined USB images bundled
 with this installer. It does not download firmware. Combined images contain
-both Katapult and the tested Cartographer firmware and are flashed at
-0x08000000.
+both Katapult and Cartographer firmware and are flashed at 0x08000000.
+V4 recovery offers 6.2.0 Full or Lite. A 6.0.0 legacy option is available.
 
 EOF
     press_enter

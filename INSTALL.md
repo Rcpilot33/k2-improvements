@@ -279,7 +279,7 @@ The normal flasher:
 
 - Detects the connected V3 or V4 hardware
 - Enters Katapult automatically when possible
-- Offers only bundled, tested firmware
+- Offers checksum-verified firmware for the detected MCU family
 - Writes and verifies the selected image
 
 | Hardware | Full recommendation | Lite fallback |
@@ -287,8 +287,10 @@ The normal flasher:
 | Cartographer V3 / STM32F042 | `6.1.0 Full` | `6.1.0 Lite` |
 | Cartographer V4 / STM32G431 | `6.2.0 Full` | `6.2.0 Lite` |
 
+On a confirmed V4.2, options **6 (6.3.0 Full)** and **7 (6.3.0 Lite)** add support for the onboard LIS2DW accelerometer. USB identification alone cannot distinguish V4.0 from V4.2. Leave the default at 6.2.0 Full if you use the K2's existing accelerometer. Selecting firmware does not change the input-shaper configuration.
+
 Full is recommended for both printer models. Lite is a conservative fallback for
-timing problems. V4 6.2.0 is offered only when the installed plugin source
+timing problems. V4 6.2.0 and 6.3.0 are offered only when the installed plugin source
 matches the audited sensor-frequency implementation; refresh Cartographer from
 the update menu if the firmware choice is unavailable. The older 5.1.0 and
 6.0.0 images remain legacy rollback choices.
@@ -308,6 +310,7 @@ DFU recovery:
 
 - Requires physically placing the probe into DFU mode using its pads
 - Requires confirming V3 or V4 before writing
+- Offers combined V4 6.2.0 Full and Lite recovery images, with 6.0.0 retained for legacy recovery
 - Uses checksum-verified combined images bundled in the repository
 - Writes Katapult and Cartographer firmware at `0x08000000`
 - Does not require internet access during recovery

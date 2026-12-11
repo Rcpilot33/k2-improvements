@@ -515,7 +515,11 @@ V3_610_CHECKSUMS = {
         "461cd887cf31aecc0d7ec959d99b6df3901b43e8ad6e326a9a58064a6ca3e262",
 }
 
-V4_620_CHECKSUMS = {
+V4_PLUGIN_CHECKSUMS = {
+    "CartographerV4_6.3.0_USB_full_8kib_offset.bin":
+        "0df98daf160483f569b3e8bb0e99c3a3321745c9eb83fc3db1b4e1e6bb9d64d3",
+    "CartographerV4_6.3.0_USB_lite_8kib_offset.bin":
+        "44e984fb6f972ad141f12eb458caed1647ec7cac0997afc908ee6bd5444a3a51",
     "CartographerV4_6.2.0_USB_full_8kib_offset.bin":
         "b0c059dc063ff0f6ae0a4bdaa284073598647c27082d0106771f1a5cf9caf383",
     "CartographerV4_6.2.0_USB_lite_8kib_offset.bin":
@@ -535,7 +539,7 @@ LEGACY_CHECKSUMS = {
     "Survey_Cartographer_USB_8kib_offset.bin":
         "a137f51457ea32601d8882bee437926618ee520b6dee8d709e6b98fe6e938fdb",
 }
-BUNDLED_CHECKSUMS = {**V3_610_CHECKSUMS, **V4_620_CHECKSUMS, **LEGACY_CHECKSUMS}
+BUNDLED_CHECKSUMS = {**V3_610_CHECKSUMS, **V4_PLUGIN_CHECKSUMS, **LEGACY_CHECKSUMS}
 
 
 def format_firmware_label(version: str) -> str:
@@ -543,6 +547,8 @@ def format_firmware_label(version: str) -> str:
     label = version.strip()
     if re.search(r"\blite$", label, re.IGNORECASE):
         return re.sub(r"\s+lite$", "", label, flags=re.IGNORECASE) + " (Lite)"
+    if label.upper() == "CARTOGRAPHER 6.3.0":
+        return label + " (Full/Lite not reported)"
     if re.search(r"\bcartographer\b", label, re.IGNORECASE):
         return label + " (Full)"
     return label
@@ -561,12 +567,12 @@ def plugin_support_error() -> Optional[str]:
         return f"Cannot read required plugin source: {source}\n{error}"
     actual = hashlib.sha256(data).hexdigest()
     if actual != AUDITED_CONSTANTS_SHA256:
-        return (f"Plugin source has not passed the V4 6.2 compatibility audit: {source}\n"
+        return (f"Plugin source has not passed the V4 6.2/6.3 compatibility audit: {source}\n"
                 f"Expected SHA-256: {AUDITED_CONSTANTS_SHA256}\nActual SHA-256: {actual}")
     return None
 
 
-def v4_620_plugin_supported() -> bool:
+def v4_plugin_supported() -> bool:
     """Fail closed unless the managed plugin has the audited 1.6 divisor code.
 
     Check source without importing printer modules or trusting the fork's
@@ -591,15 +597,32 @@ def plugin_prepare_idle_error() -> Optional[str]:
     return None
 
 
+def confirm_hardware_for_image(path: pathlib.Path) -> bool:
+    if path.name not in V4_PLUGIN_CHECKSUMS or not path.name.startswith("CartographerV4_6.3.0_"):
+        return True
+    try:
+        return Prompt.ask("Have you confirmed this is a V4.2 and want its onboard accelerometer?",
+                          choices=["y", "n"], default="n") == "y"
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
 def prepare_plugin_for_flash(args) -> bool:
     """Prepare software only, before service stops or entering Katapult.
 
-    Explicit legacy/custom firmware paths do not require V4 6.2 support.
+    Explicit legacy/custom firmware paths do not require V4 6.2/6.3 support.
     The interactive recommended-firmware flow checks/prepares it up front.
     """
-    if args.firmware and pathlib.Path(args.firmware).name not in V4_620_CHECKSUMS:
-        return True
-    if v4_620_plugin_supported():
+    if args.firmware:
+        path = pathlib.Path(args.firmware)
+        if "combined" in path.name.lower() or path.name.lower().startswith("katapult_plus_"):
+            console.print("Combined images are for STM32 DFU recovery only.")
+            return False
+        if path.name not in V4_PLUGIN_CHECKSUMS:
+            return True
+        if not confirm_hardware_for_image(path):
+            return False
+    if v4_plugin_supported():
         return True
     console.print("[yellow]Firmware plugin prerequisite is not ready.[/yellow]")
     console.print(plugin_support_error(), markup=False)
@@ -661,6 +684,10 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None) 
              script_dir / "firmware" / "CartographerV4_6.0.0_USB_full_8kib_offset.bin"),
             ("5", "V4 6.0.0 Lite", "Legacy conservative rollback; recalibrate",
              script_dir / "firmware" / "CartographerV4_6.0.0_USB_lite_8kib_offset.bin"),
+            ("6", "V4.2 optional 6.3.0 Full", "For the onboard LIS2DW accelerometer",
+             script_dir / "firmware" / "CartographerV4_6.3.0_USB_full_8kib_offset.bin"),
+            ("7", "V4.2 optional 6.3.0 Lite", "Lower sampling rate with LIS2DW support",
+             script_dir / "firmware" / "CartographerV4_6.3.0_USB_lite_8kib_offset.bin"),
         ]
     elif mcu == "stm32f042x6":
         device_name = "Cartographer V3 / Survey"
@@ -733,8 +760,8 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None) 
             if not path.is_file():
                 console.print(f"[red]✗[/red] Firmware not found: [yellow]{path.name}[/yellow]")
                 return None
-            if path.name in V4_620_CHECKSUMS and not v4_620_plugin_supported():
-                console.print("[red]V4 6.2 requires the audited sensor-frequency support. "
+            if path.name in V4_PLUGIN_CHECKSUMS and not v4_plugin_supported():
+                console.print("[red]V4 6.2/6.3 requires the audited sensor-frequency support. "
                               "Refresh the K2 Cartographer plugin before flashing.[/red]")
                 console.print(plugin_support_error(), markup=False)
                 return None
@@ -742,6 +769,8 @@ def prompt_firmware(mcu: str, proto_str: str, fw_version: Optional[str] = None) 
             if not expected or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
                 console.print("[red]Firmware checksum mismatch; refusing to flash.[/red]")
                 return None
+            if not confirm_hardware_for_image(path):
+                return "ABORT"
             clean_name = re.sub(r'\[/?[^\]]+\]', '', name)
             console.print(f"[green]✓[/green] Selected: [bold]{clean_name}[/bold]")
             return path
@@ -759,7 +788,7 @@ def scan_flash_for_version(flasher, mcu_type: str = ""):
     
     Offsets are ordered by MCU type for faster detection:
     - V3 (stm32f042x6): 6.1.0 Full/Lite, then 5.1.0
-    - V4 (stm32g431xx): 0x7174 (6.2.0), 0x5B98 (6.0.0), then 0x5B38 (5.1)
+    - V4 (stm32g431xx): 0x7174 (6.2.0), 0x741C (6.3.0), 0x5B98 (6.0.0), then legacy offsets
     """
     import zlib
     import json
@@ -768,7 +797,7 @@ def scan_flash_for_version(flasher, mcu_type: str = ""):
     if mcu_type == "stm32f042x6":  # V3
         offsets = [0x44F4, 0x4504, 0x4C50, 0x5B98, 0x5B38]
     elif mcu_type == "stm32g431xx":  # V4
-        offsets = [0x7174, 0x5B98, 0x5B38, 0x4C50]  # 6.2, 6.0, then 5.1
+        offsets = [0x7174, 0x741C, 0x5B98, 0x5B38, 0x4C50]  # 6.2, 6.3, legacy
     else:
         offsets = [0x5B98, 0x5B38, 0x4C50]  # Default: newest first
     
@@ -867,14 +896,14 @@ def main():
     parser = argparse.ArgumentParser(description="Cartographer Flasher (Direct USB)")
     parser.add_argument("-f", "--firmware", help="Firmware file path")
     parser.add_argument("--check-plugin", action="store_true",
-                        help="Check the managed V4 6.2 plugin prerequisite without USB access or changes")
+                        help="Check the managed V4 6.2/6.3 plugin prerequisite without USB access or changes")
     args = parser.parse_args()
 
     # Keep prerequisite errors on the normal terminal, before USB manipulation
     # or the alternate-screen UI can hide them from the installer transcript.
     if args.check_plugin:
         error = plugin_support_error()
-        console.print(error or "Audited V4 6.2 plugin prerequisite verified.", markup=False)
+        console.print(error or "Audited V4 6.2/6.3 plugin prerequisite verified.", markup=False)
         return 3 if error else 0
     if not prepare_plugin_for_flash(args):
         return 3
@@ -987,8 +1016,11 @@ def _main_inner(args):
         if args.firmware:
             fw_path = pathlib.Path(args.firmware)
             console.print(f"[green]✓[/green] Using: [bold]{fw_path.name}[/bold]")
-            # Do not let -f bypass the compatibility check for bundled V4 6.2.
-            if fw_path.name in V4_620_CHECKSUMS and not v4_620_plugin_supported():
+            # Do not let -f bypass the compatibility check for bundled V4 6.2/6.3.
+            if fw_path.name in V4_PLUGIN_CHECKSUMS and flasher.mcu_type != "stm32g431xx":
+                console.print("This V4 USB image requires a Cartographer STM32G431.")
+                fw_path = None
+            elif fw_path.name in V4_PLUGIN_CHECKSUMS and not v4_plugin_supported():
                 console.print(plugin_support_error(), markup=False)
                 fw_path = None
         else:

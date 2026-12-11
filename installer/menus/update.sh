@@ -370,15 +370,16 @@ migration_print_firmware_notice() {
     changed=$(git -C "$INSTALLER_DIR" diff --name-only "$old" "$new" -- \
         features/cartographer/firmware/flash.py \
         installer/menus/carto_fw.sh \
-        features/cartographer/firmware/firmware/CartographerV3_6.1.0_USB_full_8kib_offset.bin \
-        features/cartographer/firmware/firmware/CartographerV3_6.1.0_USB_lite_8kib_offset.bin \
-        features/cartographer/firmware/firmware/CartographerV4_6.2.0_USB_full_8kib_offset.bin \
-        features/cartographer/firmware/firmware/CartographerV4_6.2.0_USB_lite_8kib_offset.bin \
+        features/cartographer/firmware/firmware/ \
+        features/cartographer/firmware/dfu/firmware/ \
+        features/cartographer/firmware/dfu/recover.sh \
         2>/dev/null) || return 0
     [ -n "$changed" ] || return 0
     printf '%s\n' 'Recommended Cartographer firmware: V4 6.2.0 and V3 6.1.0 Full / Lite.'
     printf '%s\n' 'V4 6.0.0 and V3 5.1.0 remain available as legacy rollback choices.'
-    printf '%s\n' 'Available in Cartographer tools -> Normal USB / Katapult firmware flash.'
+    printf '%s\n' 'V4.2 owners can select 6.3.0 Full or Lite for the onboard LIS2DW accelerometer.'
+    printf '%s\n' 'V4 DFU recovery now offers combined 6.2.0 Full and Lite images.'
+    printf '%s\n' 'Open Cartographer tools for normal USB / Katapult flashing or DFU recovery.'
     printf '%s\n' 'Normal flashing checks/prepares the audited plugin before USB/Katapult entry without enabling Cartographer.'
     printf '%s\n' 'No automatic flash or printer restart is performed by this installer update.'
     printf '%s\n\n' 'After flashing: protected firmware restart, then Scan and Touch calibration.'

@@ -19,9 +19,9 @@ HERE = Path(__file__).resolve().parent
 
 class FlashPreflightTests(unittest.TestCase):
     def setUp(self):
-        names = {"plugin_support_error", "v4_620_plugin_supported", "plugin_prepare_idle_error",
-                 "prepare_plugin_for_flash", "main", "_main_inner"}
-        constants = {"MANAGED_PLUGIN_DIR", "AUDITED_CONSTANTS_SHA256", "V4_620_CHECKSUMS"}
+        names = {"plugin_support_error", "v4_plugin_supported", "plugin_prepare_idle_error",
+                 "prepare_plugin_for_flash", "confirm_hardware_for_image", "main", "_main_inner"}
+        constants = {"MANAGED_PLUGIN_DIR", "AUDITED_CONSTANTS_SHA256", "V4_PLUGIN_CHECKSUMS"}
         tree = ast.parse((HERE / "flash.py").read_text(encoding="utf-8"))
         nodes = [node for node in tree.body if
                  isinstance(node, ast.FunctionDef) and node.name in names or
@@ -51,12 +51,12 @@ class FlashPreflightTests(unittest.TestCase):
         self.env["urllib"].request.urlopen.return_value.__enter__.return_value = response
 
     def require_prepare(self, final_error=None):
-        self.env["v4_620_plugin_supported"] = MagicMock(return_value=False)
+        self.env["v4_plugin_supported"] = MagicMock(return_value=False)
         self.env["plugin_support_error"] = MagicMock(side_effect=["Missing audited plugin", final_error])
         self.env["Prompt"].ask.return_value = "y"
 
     def test_ready_plugin_needs_no_network_prompt_or_update(self):
-        self.env["v4_620_plugin_supported"] = MagicMock(return_value=True)
+        self.env["v4_plugin_supported"] = MagicMock(return_value=True)
         self.assertTrue(self.env["prepare_plugin_for_flash"](self.args))
         self.env["Prompt"].ask.assert_not_called()
         self.env["urllib"].request.urlopen.assert_not_called()
@@ -74,7 +74,7 @@ class FlashPreflightTests(unittest.TestCase):
         with patch.object(Path, "read_bytes", return_value=b"source\r\n"), \
                 patch.object(hashlib, "sha256") as digest:
             digest.return_value.hexdigest.return_value = self.env["AUDITED_CONSTANTS_SHA256"]
-            self.assertTrue(self.env["v4_620_plugin_supported"]())
+            self.assertTrue(self.env["v4_plugin_supported"]())
             digest.assert_called_once_with(b"source\n")
             digest.return_value.hexdigest.return_value = "wrong"
             self.assertIn("Actual SHA-256: wrong", self.env["plugin_support_error"]())
@@ -188,12 +188,35 @@ class FlashPreflightTests(unittest.TestCase):
 
     def test_explicit_v4_path_cannot_bypass_late_plugin_check(self):
         flasher = self.set_bootloader()
+        flasher.mcu_type = "stm32g431xx"
         self.args.firmware = "CartographerV4_6.2.0_USB_full_8kib_offset.bin"
-        self.env["v4_620_plugin_supported"] = MagicMock(return_value=False)
+        self.env["v4_plugin_supported"] = MagicMock(return_value=False)
         self.env["plugin_support_error"] = MagicMock(return_value="Source changed")
         self.assertEqual(self.env["_main_inner"](self.args), 3)
         flasher.finish.assert_called_once()
         flasher.flash.assert_not_called()
+
+    def test_combined_firmware_is_refused_before_usb(self):
+        self.args.firmware = "V4_6.2.0_USB_full_combined.bin"
+        self.assertFalse(self.env["prepare_plugin_for_flash"](self.args))
+        self.env["device_present"].assert_not_called()
+
+    def test_explicit_630_refuses_v3(self):
+        flasher = self.set_bootloader()
+        flasher.mcu_type = "stm32f042x6"
+        self.args.firmware = "CartographerV4_6.3.0_USB_full_8kib_offset.bin"
+        self.env["v4_plugin_supported"] = MagicMock(return_value=True)
+        self.assertEqual(self.env["_main_inner"](self.args), 3)
+        flasher.flash.assert_not_called()
+
+    def test_explicit_630_requires_v42_confirmation_before_usb(self):
+        self.args.firmware = "CartographerV4_6.3.0_USB_full_8kib_offset.bin"
+        self.env["v4_plugin_supported"] = MagicMock(return_value=True)
+        self.env["Prompt"].ask.return_value = "n"
+        self.assertFalse(self.env["prepare_plugin_for_flash"](self.args))
+        self.env["device_present"].assert_not_called()
+        self.env["Prompt"].ask.return_value = "y"
+        self.assertTrue(self.env["prepare_plugin_for_flash"](self.args))
 
     def test_user_abort_remains_status_two(self):
         flasher = self.set_bootloader(selection="ABORT")
