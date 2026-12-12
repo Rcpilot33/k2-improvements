@@ -64,20 +64,51 @@ class PinnedBuildTests(unittest.TestCase):
             self.assertFalse(download_build.check_installed(self.build(), root))
             self.assertFalse(download_build.check_installed(None, root))
 
+    def test_release_pin_controls_minimum_and_never_downgrades_newer_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'stage'
+            stage.mkdir()
+            (stage / '.version').write_text('v1.38.3')
+            pin = root / 'stable-release.txt'
+            for invalid in ('v1.38.3 v1.38.3 bad', 'v1.37.6 v1.38.3 ' + 'a' * 64,
+                            'v1.38.3 v1.37.5 ' + 'a' * 64,
+                            'v1.38.3-rc.6 v1.38.3 ' + 'a' * 64):
+                pin.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    download_build.stable_build(pin)
+            pin.write_text('v1.38.3 v1.38.3 ' + 'a' * 64)
+            with patch.object(download_build, 'STABLE_BUILD', download_build.stable_build(pin)):
+                for version, keep in [('v1.37.6', False), ('v1.38.3-rc.6', False),
+                                      ('v1.38.3', True), ('v1.38.10', True), ('v1.40.0', True)]:
+                    (root / '.version').write_text(version)
+                    (root / 'release_info.json').write_text(json.dumps(dict(
+                        project_name='fluidd', project_owner='Rcpilot33', version=version)) + '\n')
+                    self.assertEqual(download_build.check_installed(None, root), keep)
+                    if version in ('v1.38.10', 'v1.40.0'):
+                        with self.assertRaisesRegex(ValueError, 'downgrade'):
+                            download_build.check_replacement(root, stage)
+                    else:
+                        download_build.check_replacement(root, stage)
+                (stage / '.version').write_text('v1.38.3-rc.6')
+                with self.assertRaisesRegex(ValueError, 'pin'):
+                    download_build.check_replacement(root, stage)
+
     def test_stable_transition_rejects_test_missing_and_mismatched_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.assertFalse(download_build.check_installed(None, root))
-            for version, accepted in [('v1.37.5', True), ('v1.38.0', True),
-                                      ('v1.37.5-rc.2', False),
+            pinned = download_build.STABLE_BUILD['version']
+            for version, accepted in [(pinned, True), ('v1.37.6', False),
+                                      ('v1.38.3-rc.6', False),
                                       ('k2-cards-test-3', False), ('', False)]:
                 (root / '.version').write_text(version + '\n')
                 release = dict(version=version, project_owner='Rcpilot33', project_name='fluidd')
                 (root / 'release_info.json').write_text(json.dumps(release))
                 self.assertEqual(download_build.check_installed(None, root), accepted, version)
-            (root / '.version').write_text('v1.37.5\n')
-            for release in (dict(version='v1.37.5-rc.2', project_owner='Rcpilot33', project_name='fluidd'),
-                            dict(version='v1.37.5', project_owner='other', project_name='fluidd'), []):
+            (root / '.version').write_text(pinned + '\n')
+            for release in (dict(version='v1.38.3-rc.6', project_owner='Rcpilot33', project_name='fluidd'),
+                            dict(version=pinned, project_owner='other', project_name='fluidd'), []):
                 (root / 'release_info.json').write_text(json.dumps(release))
                 self.assertFalse(download_build.check_installed(None, root))
 

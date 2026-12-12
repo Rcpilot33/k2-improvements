@@ -9,6 +9,18 @@ import reset_update_cache
 
 
 class TestUpdaterIsolation(unittest.TestCase):
+    def test_existing_stable_updater_options_and_comments_survive_migration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'fluidd.cfg'
+            original = (b'# local options\n[update_manager fluidd]\ntype: web\n'
+                        b'repo: Rcpilot33/fluidd\npath: ~root/fluidd\nchannel: stable\n'
+                        b'refresh_interval: 48\n')
+            config.write_bytes(original)
+            manager.configure(None, config, root)
+            manager.configure(None, config, root, check=True)
+            self.assertEqual(config.read_bytes(), original)
+
     def test_test_mode_disables_only_the_fluidd_updater_and_stable_restores_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

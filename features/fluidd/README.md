@@ -26,14 +26,27 @@ updates continue through Fluidd's existing Moonraker web updater.
 
 ## Update Fluidd from the installer
 
-Select **6. Update installer /
-apply updates -> 2. Review pending update actions -> Fluidd settings dialogs and
-K2 device cards**. The normal maintenance/reinstall entry also uses the same
-Fluidd core installer. No manual ZIP transfer is required.
+**A Fluidd web update replaces the dashboard files only.** On a v1.37.6
+installation, the previous bridge continues to provide fan controls, spool
+details, Load and Unload. The new card hides RFID scanning and manual editing
+until the bridge supports them. Selection checks on the printer require the
+new bridge too. Without a bridge, Fluidd hides the K2 Fans and Filament cards.
 
-The installer downloads the tested `v1.37.6` release of `Rcpilot33/fluidd`
-and verifies the ZIP checksum and required capabilities before replacing the UI. A printer already on the compatible stable UI
-keeps that UI while the installer adds or refreshes the bridge.
+For the complete upgrade, update K2 Improvements and apply its pending Fluidd
+action while the printer is idle. This also works if you updated the dashboard
+first. No factory reset or separate package installation is needed.
+
+Select **6. Update installer / apply updates** and then **1. Update and review
+required actions**. If the installer is already current, use **2. Review pending
+update actions**. Choose **Fluidd settings dialogs and K2 device cards**.
+The maintenance/reinstall entry uses the same Fluidd core installer.
+No manual ZIP transfer is required.
+
+The installer downloads the pinned release of `Rcpilot33/fluidd` and verifies
+the ZIP checksum, version and required capabilities before replacing the UI.
+The update action keeps a compatible stable UI at or above the required
+version while refreshing the bridge. An automatic install refuses to downgrade
+a newer UI. Dashboard layouts and settings stored in Moonraker stay in place.
 
 Migration `fluidd-stable-consolidated-release-v9` also covers printers that
 completed the earlier test migrations. It restores the normal Fluidd web updater,
@@ -43,6 +56,15 @@ Migration `fluidd-stable-build-verification-v10` also checks release metadata so
 printers that completed v9 while still running a test UI receive the stable
 release. Compatible stable installations keep their UI. Apply-all updates run
 Fluidd after Moonraker and before the macros and Z-offset settings installers.
+
+Migration `fluidd-filament-bridge-v11` updates the bridge even on printers
+that completed v10. It replaces older dashboards and v1.38.3 release candidates
+with stable v1.38.3. If a compatible stable dashboard is already installed,
+the action keeps it and refreshes the bridge.
+
+For maintainers, `stable-release.txt` lists the download tag, minimum compatible
+version and published ZIP SHA256, in that order. Both versions are currently
+v1.38.3. Use only verified stable release assets.
 
 ### Optional local ZIP installation
 
@@ -63,10 +85,18 @@ Verify each fan against the touchscreen, CFS colors/materials and external spool
 slot removal/reconnection, Feed/Retract while idle, and disabled controls while
 printing, paused or disconnected. Native commands report **sent**, not completed.
 Hardware movement and firmware-specific acceptance still require printer testing.
-The initial card displays slots and auto-refill state; filament-profile editing,
-RFID rereads and changing auto-refill are outside this first version.
+With v1.38.3 and its matching bridge, the eye opens read-only RFID details and the
+pencil edits manual assignments. Reset clears the form and Save applies the
+change. Confirming an RFID rescan can move filament. Auto-refill is read-only.
+Load and Unload include the selected slot revision with the updated bridge,
+so a changed assignment requires selecting the spool again. A web UI update
+alone does not update the Moonraker bridge.
 
-For rollback, stop nginx, move the test UI aside, restore the saved UI directory
+If activation fails, the installer restores the immediately preceding UI,
+bridge and managed configuration files. It attempts to restart nginx and
+Moonraker if it switched the UI. The first backup remains separate.
+
+For manual rollback, stop nginx, move the test UI aside, restore the saved UI directory
 to its original path, and start nginx again. Remove only `[include k2_device.conf]`
 from `moonraker.conf` and restart Moonraker to disable the bridge. Keep the saved
 UI until printer testing is complete.

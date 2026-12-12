@@ -77,18 +77,21 @@ def verify(moonraker, config_dir):
         raise ValueError('K2 device configuration is not included')
 
 
-def verify_live():
+def verify_live(web_root=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open('http://127.0.0.1:7125/server/k2_device/status', timeout=5) as response:
         state = json.load(response)['result']
-    if not isinstance(state.get('fans'), dict) or not isinstance(state.get('slots'), list):
-        raise ValueError('Moonraker has not loaded the K2 device bridge')
+    if (not isinstance(state.get('fans'), dict) or not isinstance(state.get('slots'), list)
+            or not isinstance(state.get('can_scan'), bool)):
+        raise ValueError('Moonraker has not loaded the updated K2 device bridge')
     # An operational Moonraker bridge does not prove nginx can serve the UI.
     web_url = os.environ.get('K2_FLUIDD_URL', 'http://127.0.0.1:4408/')
     with opener.open(web_url, timeout=5) as response:
         page = response.read()
     if b'id="app"' not in page and b"id='app'" not in page:
         raise ValueError('Fluidd web endpoint did not serve the application page')
+    if web_root is not None and page != (Path(web_root) / 'index.html').read_bytes():
+        raise ValueError('Fluidd web endpoint is serving a different build')
 
 
 if __name__ == '__main__':
@@ -100,4 +103,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     (verify if args.check else configure)(args.moonraker_dir, args.config_dir)
     if args.live:
-        verify_live()
+        verify_live('/usr/share/fluidd')
