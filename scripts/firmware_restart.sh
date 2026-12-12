@@ -43,14 +43,18 @@ else
     exit 1
 fi
 
+motors_ready() {
+    local info
+    info=$("$CURL" -fsS --max-time 2 \
+        "$API_URL/printer/objects/query?motor_control=motor_ready" \
+        2>/dev/null || true)
+    printf '%s' "$info" | grep -qE '"motor_ready"[[:space:]]*:[[:space:]]*true'
+}
+
 wait_for_motor_ready() {
     MOTOR_COUNT=0
     while [ "$MOTOR_COUNT" -lt "$MOTOR_READY_TIMEOUT" ]; do
-        MOTOR_INFO=$("$CURL" -fsS --max-time 2 \
-            "$API_URL/printer/objects/query?motor_control=motor_ready" \
-            2>/dev/null || true)
-        if printf '%s' "$MOTOR_INFO" | \
-            grep -qE '"motor_ready"[[:space:]]*:[[:space:]]*true'; then
+        if motors_ready; then
             return 0
         fi
         MOTOR_COUNT=$((MOTOR_COUNT + 1))
@@ -59,47 +63,59 @@ wait_for_motor_ready() {
     return 1
 }
 
-# A fresh Klippy host process may need substantially longer than the service
-# command itself to parse the K2 configuration and begin connecting its MCUs.
-# Do not interrupt that startup with FIRMWARE_RESTART.  In particular, the
-# Cartographer configuration adds enough startup work that a fixed ten-second
-# delay can land exactly as the primary MCU begins its serial connection.
-if [ "$WAIT_FOR_STARTUP" = "1" ]; then
-    echo "I: waiting for the fresh Klippy host and K2 motor controller"
-    # Allow Moonraker to observe the service replacement before accepting a
-    # state value; otherwise its first response may still describe the old
-    # Klippy process.
-    sleep 3
+# Klippy can briefly report an error just before its service replaces the
+# process. Confirm a persistent fault before using the initial recovery reset.
+# After a rejected POST we require full readiness before trying again.
+wait_for_startup() {
+    local mode count info state previous_fault extended
+    mode=$1
+    count=0
+    previous_fault=
+    extended=0
     STARTUP_OUTCOME=timeout
-    COUNT=0
-    while [ "$COUNT" -lt "$MOTOR_READY_TIMEOUT" ]; do
-        INFO=$("$CURL" -fsS --max-time 2 "$API_URL/printer/info" 2>/dev/null || true)
-        if printf '%s' "$INFO" | \
-            grep -qE '"state"[[:space:]]*:[[:space:]]*"ready"'; then
-            MOTOR_INFO=$("$CURL" -fsS --max-time 2 \
-                "$API_URL/printer/objects/query?motor_control=motor_ready" \
-                2>/dev/null || true)
-            if printf '%s' "$MOTOR_INFO" | \
-                grep -qE '"motor_ready"[[:space:]]*:[[:space:]]*true'; then
-                STARTUP_OUTCOME=motors-ready
-                break
-            fi
+    while [ "$count" -lt "$MOTOR_READY_TIMEOUT" ]; do
+        info=$("$CURL" -fsS --max-time 2 "$API_URL/printer/info" 2>/dev/null || true)
+        state=$(printf '%s' "$info" | sed -n 's/.*"state"[[:space:]]*:[[:space:]]*"\([a-z]*\)".*/\1/p')
+        if [ "$state" = ready ] && motors_ready; then
+            STARTUP_OUTCOME=motors-ready
+            return
         fi
-        if printf '%s' "$INFO" | \
-            grep -qE '"state"[[:space:]]*:[[:space:]]*"(error|shutdown)"'; then
-            STARTUP_OUTCOME=startup-fault
-            break
-        fi
-        COUNT=$((COUNT + 1))
+        count=$((count + 1))
+        case "$mode:$state" in
+            initial:error|initial:shutdown)
+                if [ -n "$previous_fault" ]; then
+                    STARTUP_OUTCOME=$state
+                    return
+                fi
+                previous_fault=$state
+                # A late fault can leave only seconds for the new process.
+                # Give it a fresh polling window at most once.
+                if [ "$extended" = 0 ]; then
+                    echo "I: Klippy reported $state during startup, checking for automatic recovery"
+                    count=0
+                    extended=1
+                fi
+                ;;
+            *) previous_fault= ;;
+        esac
         sleep 1
     done
+}
+
+if [ "$WAIT_FOR_STARTUP" = "1" ]; then
+    # Only an explicitly undelivered request may be retried after a host reload.
+    ATTEMPTS=1
+    echo "I: waiting for the fresh Klippy host and K2 motor controller"
+    # Allow Moonraker to observe the replacement of the old Klippy process.
+    sleep 3
+    wait_for_startup initial
 
     case "$STARTUP_OUTCOME" in
         motors-ready)
             echo "I: fresh Klippy host and K2 motor controller are ready; continuing with one protected firmware reset"
             ;;
-        startup-fault)
-            echo "W: fresh Klippy host entered shutdown before K2 motors became ready" >&2
+        shutdown|error)
+            echo "W: fresh Klippy host entered $STARTUP_OUTCOME before K2 motors became ready" >&2
             echo "I: continuing with one firmware restart to recover the motor controller"
             ;;
         *)
@@ -110,6 +126,55 @@ if [ "$WAIT_FOR_STARTUP" = "1" ]; then
 fi
 
 . "$(dirname "$(readlink -f "$0")")/stock_nozzle_camera.sh"
+
+# Moonraker rejects "Klippy Host not connected" before writing the command.
+# Other 503s and transport errors can occur after delivery. Never replay those.
+post_restart() {
+    local response
+    response=$("$CURL" -sS --max-time 10 -w '\n%{http_code}' -X POST \
+        "$API_URL/printer/firmware_restart") || return 1
+    printf '%s' "$response" | python3 -c '
+import json, sys
+body, _, status = sys.stdin.read().rpartition("\n")
+try:
+    reply = json.loads(body)
+except ValueError:
+    reply = None
+if status == "200" and isinstance(reply, dict) and reply.get("result") == "ok":
+    sys.exit(0)
+print("W: Moonraker firmware restart was not confirmed (HTTP %s)" % status, file=sys.stderr)
+error = reply.get("error") if isinstance(reply, dict) else None
+if (status == "503" and isinstance(error, dict) and error.get("code") == 503
+        and error.get("message") == "Klippy Host not connected"):
+    sys.exit(75)
+sys.exit(1)
+'
+}
+
+request_restart() {
+    if [ "$WAIT_FOR_STARTUP" != 1 ]; then
+        "$CURL" -fsS --max-time 10 -X POST "$API_URL/printer/firmware_restart" >/dev/null
+        return
+    fi
+    if post_restart; then
+        return 0
+    elif [ "$?" -ne 75 ]; then
+        return 1
+    fi
+    echo "I: Klippy was disconnected before reset delivery, waiting for automatic recovery"
+    wait_for_startup reconnect
+    if [ "$STARTUP_OUTCOME" != motors-ready ]; then
+        echo "E: Klippy and K2 motors did not recover, skipping reset retry" >&2
+        return 1
+    fi
+    if ! stock_nozzle_camera_require_idle; then
+        echo "E: cannot confirm printer is idle after reconnect, skipping reset retry" >&2
+        return 1
+    fi
+    echo "I: Klippy and K2 motors recovered, retrying the undelivered firmware restart once"
+    post_restart
+}
+
 ATTEMPT=1
 while [ "$ATTEMPT" -le "$ATTEMPTS" ]; do
     if [ "$ATTEMPTS" -gt 1 ]; then
@@ -120,11 +185,10 @@ while [ "$ATTEMPT" -le "$ATTEMPTS" ]; do
 
     k2_require_no_active_job || exit 1
     ACCEPTED=0
-    if "$CURL" -fsS --max-time 10 -X POST \
-        "$API_URL/printer/firmware_restart" >/dev/null; then
+    if request_restart; then
         ACCEPTED=1
     else
-        echo "W: Moonraker did not accept firmware restart attempt ${ATTEMPT}" >&2
+        echo "W: could not confirm firmware restart attempt ${ATTEMPT}" >&2
     fi
 
     READY=0

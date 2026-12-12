@@ -383,6 +383,13 @@ history. Recommendations for optional extras that are not installed are
 filtered out. A successfully verified repair is recorded and will not be
 offered again when the same migration later appears on another branch.
 
+During a protected code reload, Klippy may reconnect automatically. Leave
+the printer idle and wait for the installer. If Moonraker reports that it
+couldn't send the reset because Klippy was disconnected, the installer waits
+for Klippy and the K2 motors, confirms the printer is idle, then tries once
+more. It checks both again after the reset. If recovery fails, the repair
+stays pending. Power-cycle before homing or printing.
+
 The KAMP migration preserves settings edited directly in the older
 `custom/kamp_settings.cfg` by copying values into `custom/overrides.cfg` before
 the maintained defaults are refreshed. Existing values in `overrides.cfg`
