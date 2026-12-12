@@ -20,6 +20,7 @@ case " $* " in
             printf '%s\n' "$*" >> "$K2_TEST_POST_LOG"
         fi
         printf '%s\n' '{"result":"ok"}'
+        case " $* " in *' -w '*) printf '200' ;; esac
         ;;
     *'motor_control=motor_ready'*)
         if [ "${K2_TEST_READY_AFTER_POST:-0}" = 1 ] &&
