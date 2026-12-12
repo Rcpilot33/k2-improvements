@@ -72,9 +72,10 @@ factory_reset_run() {
 
     printf '%s\n' "$(c_red 'This is destructive.')"
     printf '\n'
-    printf 'This will attempt to remove all top-level directories under /mnt/UDISK,\n'
-    printf 'preserve /mnt/UDISK/root and /mnt/UDISK/bin, then trigger Creality factory reset.\n'
-    printf 'This includes the entire /mnt/UDISK/creality tree.\n'
+    printf 'Cleanup keeps /mnt/UDISK/root and /mnt/UDISK/bin, then requests a Creality reset.\n'
+    printf 'It keeps the lifetime print counter in place and backs it up under /mnt/UDISK/root\n'
+    printf 'when present. Other Creality data, including job history, will be removed.\n'
+    printf 'Save a copy of the counter off the printer first. Stock reset behavior may vary.\n'
     printf 'Removal errors (including recreated logs) are warned about; the reset continues.\n\n'
     printf 'This removes Entware in /mnt/UDISK/opt, including Git and installed packages.\n'
     printf 'This WILL remove /mnt/UDISK/printer_data.\n'

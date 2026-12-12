@@ -79,10 +79,9 @@ existing K2 Improvements or other third-party installation, use the menu's
 **Maintenance and recovery → Factory reset and cleanup tools** instead. Its
 `factory-reset-improved` workflow removes the leftover third-party and user
 UDISK directories identified by its dry run and then invokes the standard
-`wipe.sock` reset. It deliberately leaves the live stock-owned
-`/mnt/UDISK/creality` tree to `wipe.sock`; Creality services continuously write
-under `creality/userdata/log`, so trying to pre-delete that tree races the
-active log writers.
+`wipe.sock` reset. It clears the Creality data tree except for the lifetime
+print counter. See [Factory reset and cleanup](#factory-reset-and-cleanup)
+for backup instructions.
 
 ### Complete the stock setup
 
@@ -506,11 +505,22 @@ run and two separately confirmed destructive reset paths:
    then sends `all` to Creality's `wipe.sock`. Removing `/mnt/UDISK/opt` also
    removes Entware and its installed packages. Review the dry run first. If a
    targeted directory cannot be removed, the confirmed Creality reset still
-   runs and reports that third-party files may remain. Safety-validation
-   failures still stop before the reset request.
+   runs and reports that third-party files may remain. A failed counter
+   backup or verification stops the reset request.
 2. **Creality factory reset only** sends `wipe.sock all` without pre-deleting
    UDISK directories. Third-party files that Creality does not remove may
    remain afterward.
+
+Before either reset, record the touchscreen hours and download
+`/mnt/UDISK/creality/userdata/config/user_data_not_deleted.json` to a computer.
+Keep each printer's file separate and unedited. The stock reset controls
+what survives reboot. Check the touchscreen hours again after setup.
+
+Improved cleanup leaves that file in place and verifies a separate copy at
+`/mnt/UDISK/root/k2-print-hours.XXXXXX/user_data_not_deleted.json` before
+removing anything. The installer prints the unique backup path. If the file
+is absent, cleanup warns and proceeds without a backup. The preview makes
+no changes. Individual print records are cleared during improved cleanup.
 
 Both paths are destructive. Configuration, custom macros, saved meshes, logs,
 and backups may be removed. On success, `wipe.sock` normally returns `ok` and
