@@ -10,10 +10,39 @@ import urllib.parse
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
-STABLE_BUILD = {
-    'url': 'https://github.com/Rcpilot33/fluidd/releases/download/v1.37.6/fluidd.zip',
-    'sha256': '9e8f2cf66b5ec5d57acaf82918fef10304f7b6be081a77b58fa7e4a47056aef9',
-}
+
+
+def version_tuple(version):
+    if not re.fullmatch(r'v?\d+\.\d+\.\d+', version):
+        raise ValueError('Invalid stable Fluidd version')
+    return tuple(map(int, version.lstrip('v').split('.')))
+
+
+def stable_build(pin):
+    tag, minimum, checksum = pin.read_text(encoding='ascii').split()
+    if (not tag.startswith('v') or not minimum.startswith('v')
+            or version_tuple(minimum) > version_tuple(tag)
+            or version_tuple(minimum) < (1, 38, 3)
+            or not re.fullmatch(r'[a-f0-9]{64}', checksum)):
+        raise ValueError('Invalid stable Fluidd release pin')
+    return dict(url=f'https://github.com/Rcpilot33/fluidd/releases/download/{tag}/fluidd.zip',
+                sha256=checksum, version=tag, minimum=minimum)
+
+
+STABLE_BUILD = stable_build(HERE / 'stable-release.txt')
+
+
+def check_replacement(root, staged):
+    """Automatic stable installs must never roll a newer K2 UI back."""
+    target = STABLE_BUILD['version']
+    if (Path(staged) / '.version').read_text().strip() != target:
+        raise ValueError('Fluidd archive version differs from the stable release pin')
+    current = Path(root) / '.version'
+    if current.is_file():
+        version = current.read_text().strip()
+        match = re.fullmatch(r'(v?\d+\.\d+\.\d+)(?:[-+].+)?', version)
+        if match and version_tuple(match[1]) > version_tuple(target):
+            raise ValueError(f'Refusing automatic Fluidd downgrade from {version} to {target}')
 
 
 def read_build(manifest, branch):
@@ -76,13 +105,15 @@ def check_installed(build, root):
             version = (Path(root) / '.version').read_text().strip()
             release = json.loads((Path(root) / 'release_info.json').read_text())
             return (isinstance(release, dict)
-                    and re.fullmatch(r'v?\d+\.\d+\.\d+', version) is not None
+                    and version_tuple(version) >= version_tuple(STABLE_BUILD['minimum'])
                     and release.get('version') == version
                     and release.get('project_owner') == 'Rcpilot33'
                     and release.get('project_name') == 'fluidd')
         receipt = json.loads((Path(root) / 'k2-installed-build.json').read_text())
         source = json.loads((Path(root) / 'k2-build.json').read_text())
-        return receipt.get('sha256') == build['sha256'] and source.get('commit') == build['fluidd_commit']
+        return (isinstance(receipt, dict) and isinstance(source, dict)
+                and receipt.get('sha256') == build['sha256']
+                and source.get('commit') == build['fluidd_commit'])
     except (OSError, ValueError):
         return False
 

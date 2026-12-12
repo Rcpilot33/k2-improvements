@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Keep test ZIPs managed by the installer, restoring web updates for stable builds."""
 import argparse
+import configparser
 from pathlib import Path
 
 from configure_device import atomic_write
@@ -27,12 +28,26 @@ def expected_config(build, root):
 def configure(build, path, root, check=False):
     expected = expected_config(build, root)
     path = Path(path)
+    if path.is_file():
+        current = path.read_text(encoding='utf-8')
+        if current == expected:
+            return
+        if build is None:
+            # Keep comments and local options on a correctly configured stable updater.
+            parser = configparser.ConfigParser(interpolation=None)
+            try:
+                parser.read_string(current)
+                section = parser['update_manager fluidd']
+                if (section.get('type') == 'web' and section.get('repo') == 'Rcpilot33/fluidd'
+                        and section.get('path') == '~root/fluidd'
+                        and section.get('channel', 'stable') == 'stable'):
+                    return
+            except (configparser.Error, KeyError):
+                pass
     if check:
-        if path.read_text(encoding='utf-8') != expected:
-            raise ValueError('Fluidd updater configuration does not match the installed build')
-    else:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(path, expected)
+        raise ValueError('Fluidd updater configuration does not match the installed build')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(path, expected)
 
 
 def test_updates_disabled():

@@ -138,6 +138,19 @@ migration_pending_components
                                           "b|start-print-fast-stop|second"] if eligible else [])
                 self.assertEqual(calls, ["eligible"])
 
+    def test_filament_upgrade_is_offered_once_after_v10(self):
+        script = """
+. "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
+migration_catalog | cut -d '|' -f 1 | grep -vxF fluidd-filament-bridge-v11 > "$MIGRATION_COMPLETED"
+grep -qxF fluidd-stable-build-verification-v10 "$MIGRATION_COMPLETED"
+migration_pending_components
+migration_mark_component_current fluidd
+grep -qxF fluidd-filament-bridge-v11 "$MIGRATION_COMPLETED"
+migration_pending_components
+"""
+        output, _ = self.run_scan([], installed=('fluidd',), script=script)
+        self.assertEqual(output, ['fluidd'])
+
     def test_fluidd_precedes_dependent_components_and_count_stays_unique(self):
         catalog = ["f|fluidd|check|reason", "m|macros|check|reason",
                    "c|cartographer|check|reason", "m2|macros|check|reason"]

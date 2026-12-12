@@ -120,7 +120,7 @@ class InstallationTests(unittest.TestCase):
     def test_live_verifier_requires_nginx_to_serve_the_application(self):
         for page, valid in [(b'<div id="app"></div>', True), (b'403 Forbidden', False)]:
             opener = Mock()
-            opener.open.side_effect = [io.BytesIO(json.dumps({'result': {'fans': {}, 'slots': []}}).encode()),
+            opener.open.side_effect = [io.BytesIO(json.dumps({'result': {'fans': {}, 'slots': [], 'can_scan': False}}).encode()),
                                        io.BytesIO(page)]
             with patch.object(configure_device.urllib.request, 'build_opener', return_value=opener):
                 if valid:
