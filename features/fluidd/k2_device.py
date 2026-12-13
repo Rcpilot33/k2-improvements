@@ -205,6 +205,14 @@ class K2Device:
         }
 
     def _notify(self):
+        # Keep the native snapshot current, but skip building every slot and
+        # hashing its revision when nobody can receive the notification.
+        # Fluidd requests a fresh status on connect. Older Moonraker versions
+        # without a client count keep the existing notification behavior.
+        manager = getattr(self.server, "websocket_manager", None)
+        count = getattr(manager, "get_count", None)
+        if callable(count) and count() == 0:
+            return
         self.server.send_event("k2_device:status_changed", self.status())
 
     async def _status_request(self, request):
