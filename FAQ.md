@@ -122,8 +122,9 @@ A confirmed recovery followed this sequence:
    Creality services were actively recreating files under
    `/mnt/UDISK/creality/userdata/log`. The script stopped before displaying
    `Begin factory reset...`, so `wipe.sock all` was not reached. The improved
-   cleanup now defers the live stock-owned `creality` tree to `wipe.sock` and
-   pre-deletes only third-party and user top-level directories.
+   cleanup now warns about active log removal errors and continues to the
+   stock reset. It [protects the lifetime print counter](INSTALL.md#factory-reset-and-cleanup)
+   while clearing other Creality data.
 3. Firmware `1.1.5.5` was installed without a completed factory wipe.
 4. The printer entered XS3002 with the incompatible
    `prtouch_v3_wrapper.py`/`bed_mesh.py` interface shown above.

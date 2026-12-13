@@ -1,4 +1,5 @@
 """Exercise the normal installer with local files and simulated services."""
+import errno
 import io
 import json
 import os
@@ -47,6 +48,84 @@ class ActivationTests(unittest.TestCase):
     def install(self, failure=None):
         with patch.object(activate, 'verify_started', side_effect=failure):
             activate.activate(self.home, self.web, self.stage, None, True, False)
+
+    def refuse_factory_rename(self, error=errno.EXDEV):
+        rename = Path.rename
+
+        def overlay_rename(path, target):
+            if path == self.web:
+                raise OSError(error, os.strerror(error))
+            return rename(path, target)
+
+        return patch.object(Path, 'rename', overlay_rename)
+
+    def test_overlay_factory_backup_and_rollback(self):
+        factory = self.web.with_name('fluidd.before-k2-cards')
+        (self.web / 'assets').mkdir()
+        (self.web / 'assets/app.js').write_bytes(b'original')
+        (self.web / '.version').write_text('v1.0.0')
+        with self.refuse_factory_rename():
+            with self.assertRaisesRegex(ValueError, 'offline'):
+                self.install(ValueError('offline'))
+            self.assertFalse(factory.exists())
+            self.assertEqual((self.web / 'assets/app.js').read_bytes(), b'original')
+            self.assertFalse(self.bridge.exists())
+            self.install()
+        self.assertEqual((factory / 'index.html').read_text(), 'factory')
+        self.assertEqual((factory / 'assets/app.js').read_bytes(), b'original')
+        self.assertEqual((factory / '.version').read_text(), 'v1.0.0')
+        self.assertTrue(self.bridge.is_file())
+
+    def test_overlay_copy_failure_keeps_stock_and_allows_retry(self):
+        def incomplete(src, dst, **kwargs):
+            Path(dst).mkdir()
+            (Path(dst) / 'index.html').write_text('incomplete')
+            raise OSError(errno.ENOSPC, 'full')
+
+        before = self.main.read_bytes()
+        with self.refuse_factory_rename():
+            with patch.object(activate.shutil, 'copytree', side_effect=incomplete):
+                with self.assertRaisesRegex(OSError, 'full'):
+                    self.install()
+            self.assertEqual((self.web / 'index.html').read_text(), 'factory')
+            self.assertFalse(self.web.with_name('fluidd.before-k2-cards').exists())
+            self.assertEqual(self.main.read_bytes(), before)
+            self.assertFalse(self.bridge.exists())
+            self.assertFalse(self.ui.exists())
+            self.restart.assert_not_called()
+            self.install()
+
+    def test_overlay_interrupted_removal_restores_missing_files(self):
+        assets = self.web / 'assets'
+        assets.mkdir()
+        (assets / 'app.js').write_bytes(b'original')
+        if os.name != 'nt':
+            (self.web / 'latest').symlink_to('assets/app.js')
+        remove = activate.shutil.rmtree
+
+        def interrupted(path, *args, **kwargs):
+            if Path(path) == self.web:
+                (assets / 'app.js').unlink()
+                raise OSError(errno.EIO, 'interrupted')
+            return remove(path, *args, **kwargs)
+
+        with self.refuse_factory_rename(), patch.object(activate.shutil, 'rmtree', interrupted):
+            with self.assertRaisesRegex(OSError, 'interrupted'):
+                self.install()
+        self.assertEqual((assets / 'app.js').read_bytes(), b'original')
+        self.assertEqual((self.web / 'index.html').read_text(), 'factory')
+        if os.name != 'nt':
+            self.assertEqual(os.readlink(self.web / 'latest'), 'assets/app.js')
+        self.assertFalse(self.web.with_name('fluidd.before-k2-cards').exists())
+        self.assertFalse(self.bridge.exists())
+        self.restart.assert_not_called()
+
+    def test_factory_permission_error_does_not_fall_back_to_copy(self):
+        with self.refuse_factory_rename(errno.EACCES), patch.object(activate.shutil, 'copytree') as copy:
+            with self.assertRaises(PermissionError):
+                self.install()
+            copy.assert_not_called()
+        self.assertEqual((self.web / 'index.html').read_text(), 'factory')
 
     def test_fresh_install_preserves_factory_ui_and_settings(self):
         self.install()

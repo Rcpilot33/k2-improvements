@@ -1,5 +1,6 @@
 """Activate a staged Fluidd UI and its bridge together, retaining the previous pair until verified."""
 import argparse
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -30,6 +31,37 @@ def verify_started(web):
             time.sleep(1)
 
 
+def backup_factory(web, factory):
+    """Preserve a factory web root, including a read-only OpenWrt lower layer."""
+    try:
+        web.rename(factory)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV or not web.is_dir() or web.is_mount():
+            raise
+
+    # OverlayFS can reject directory renames even between siblings. Publish
+    # only a complete upper-layer backup so a failed copy cannot block retry.
+    with tempfile.TemporaryDirectory(prefix='.fluidd-backup-', dir=web.parent) as tmp:
+        staged = Path(tmp) / 'factory'
+        shutil.copytree(web, staged, symlinks=True)
+        staged.rename(factory)
+
+    try:
+        shutil.rmtree(web)
+    except BaseException:
+        # A partial removal may leave lower-layer files and symlinks in place.
+        # Restore only missing entries. Keep the backup if recovery itself fails.
+        def keep_existing(directory, names):
+            dest = web / Path(directory).relative_to(factory)
+            return [name for name in names if (dest / name).is_symlink()
+                    or ((dest / name).exists() and not (dest / name).is_dir())]
+
+        shutil.copytree(factory, web, symlinks=True, dirs_exist_ok=True, ignore=keep_existing)
+        shutil.rmtree(factory)
+        raise
+
+
 def activate(home, web, stage, build, skip_camera, local_archive):
     ui = home / 'fluidd'
     factory = web.with_name('fluidd.before-k2-cards')
@@ -55,7 +87,7 @@ def activate(home, web, stage, build, skip_camera, local_archive):
     previous = recovery / 'previous'
     saved = {}
     changes_started = False
-    linked = moved_factory = activated = False
+    linked = moved_factory = activated = services_touched = False
     try:
         for path in (main, updater, config / 'k2_device.conf',
                      moonraker / 'moonraker/components/k2_device.py'):
@@ -78,13 +110,14 @@ def activate(home, web, stage, build, skip_camera, local_archive):
         stage.rename(ui)
         activated = True
         if old_link is None and web.exists():
-            web.rename(factory)
+            backup_factory(web, factory)
             moved_factory = True
         if old_link is not None and web.resolve() != ui.resolve():
             web.unlink()
         if not web.is_symlink():
             web.symlink_to(ui, target_is_directory=True)
             linked = True
+        services_touched = True
         restart('nginx')
         if not skip_camera:
             time.sleep(5)
@@ -112,7 +145,7 @@ def activate(home, web, stage, build, skip_camera, local_archive):
                 shutil.copy2(backup, path)
             else:
                 path.unlink(missing_ok=True)
-        if activated:
+        if services_touched:
             for service in ('nginx', 'moonraker'):
                 try:
                     restart(service)
