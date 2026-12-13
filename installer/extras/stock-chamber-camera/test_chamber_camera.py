@@ -136,9 +136,9 @@ class StreamTest(unittest.TestCase):
         p = s.p
         restore = Mock()
         tasks = (Path("3"),Path("4"))
-        with patch.object(s, "preflight", return_value=(2,tasks,26,{})), \
+        with patch.object(s, "boot_time", return_value=123), patch.object(s, "preflight", return_value=(2,tasks,26,{})), \
              patch.object(s,"reconcile"), patch.object(s,"check_listeners"), patch.object(s,"PENDING"), \
-             patch.object(s,"rtc_processes", return_value={}), \
+             patch.object(s,"rtc_processes", return_value={1:1, 2:2}), \
              patch.object(s.os,"fork",create=True,return_value=99), \
              patch.object(s.os,"waitpid",create=True,return_value=(99,0)), \
              patch.object(s.socket,"socketpair",return_value=(Mock(recv=Mock(return_value=b"R")),Mock())), \
@@ -212,7 +212,7 @@ class InstallerTests(unittest.TestCase):
     def test_recovery_only_rebinds_the_same_device_with_a_receipt(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(s,"guard"), \
              patch.object(s.p,"check_model"), patch.object(s.p,"identify",return_value=2), \
-             patch.object(s.p,"restore") as restore, patch.object(s,"unique_stock"), \
+             patch.object(s.p,"restore") as restore, patch.object(s,"unique_stock"), patch.object(s,"verify_stock"), patch.object(s,"rtc_processes",return_value={}), \
              patch.object(sys,"argv",["camera","restore"]), \
              patch.object(s,"PENDING",Path(tmp)/"receipt"):
             s.main()
@@ -378,12 +378,13 @@ menu_extras
             for model in ("F008","F012",""):
                 plus = model == "F008"
                 proc = subprocess.run([bash,"-c",script],cwd=ROOT,
-                    input=b"12\n1\ny\n2\n2\n3\ny\n0\n0\n" if plus else b"12\n0\n",
+                    input=b"12\n1\ny\n2\n2\n4\n3\nn\n3\ny\n0\n0\n" if plus else b"12\n0\n",
                     env=dict(os.environ, INSTALLER_DIR=ROOT.as_posix(), CARTO=carto, K2_PRINTER_MODEL=model),
                     capture_output=True,timeout=12)
                 proc.stdout = proc.stdout.decode()
                 self.assertEqual(proc.returncode,0,(proc.stdout,proc.stderr))
                 self.assertEqual("12 Stock Chamber Camera Optimization" in proc.stdout,plus)
+                self.assertEqual(proc.stdout.count("ACTION diagnostics"), int(plus))
                 self.assertEqual(proc.stdout.count("ACTION trial"), 0)
                 self.assertEqual(proc.stdout.count("ACTION install"), int(plus))
                 self.assertEqual(proc.stdout.count("MARK stock-chamber-camera"), int(plus))

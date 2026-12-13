@@ -26,6 +26,26 @@ SLOT = 1024 * 1024
 WORD = struct.Struct("<I")
 
 
+FAILURE = Path("/var/run/k2-chamber-pacing.error")
+stage = "service startup"
+
+
+def log_failure(exc, phase=None):
+    """Keep the first failure and any later recovery error for this boot."""
+    if getattr(exc, "_camera_reported", False):
+        return
+    exc._camera_reported = True
+    message = "%s - %s: %s" % (phase or stage, type(exc).__name__, exc)
+    line = ascii(" ".join(message.split()))[1:-1][:650]
+    print(line, file=sys.stderr, flush=True)
+    try:
+        with FAILURE.open("a", encoding="ascii") as out:
+            if out.tell() < 2048:
+                print(line, file=out)
+    except OSError:
+        pass
+
+
 def firmware():
     p.check_model()
     for name, digest in ((p.CAM, CAM_HASH), (p.RTC, RTC_HASH)):
@@ -155,11 +175,18 @@ def viewer(api):
 
 
 def capture(api, device, size, choices, directory, library):
-    with camera(directory, library) as (cam, consumer), viewer(api) as listeners:
+    global stage
+    stage = "cam_app adapter startup"
+    with contextlib.ExitStack() as stack:
+        cam, consumer = stack.enter_context(camera(directory, library))
+        stage = "WebRTC startup"
+        listeners = stack.enter_context(viewer(api))
         api.guard()
         require(p.identify() == device, "Camera changed")
         with open("/dev/bus/usb/003/%03d" % device, "r+b", buffering=0) as usb:
+            stage = "USB negotiation"
             period, maximum = p.negotiate(usb.fileno(), size, choices)
+            stage = "frame delivery"
             started = time.monotonic()
 
             def deliver(record):
@@ -176,11 +203,13 @@ def capture(api, device, size, choices, directory, library):
 
 
 def run(api, boot):
+    global stage
     import fcntl
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, p.cancel)
     with LOCK.open("a") as lock, tempfile.TemporaryDirectory(prefix="k2-pacing-", dir="/tmp") as tmp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        FAILURE.unlink(missing_ok=True)
         directory = Path(tmp)
         library = directory / "capture.so"
         library.write_bytes(adapter())
@@ -202,11 +231,18 @@ def run(api, boot):
         api.check_listeners([int(tasks[1].name)])
         with api.tracked_release(device):
             try:
+                stage = "stock camera release"
                 (p.UVC / "unbind").write_text(p.BIND_ID)
                 p.wait_removed(tasks)
+                stage = "idle check after release"
                 api.guard()
                 capture(api, device, size, choices, directory, library)
+            except Exception as exc:
+                if not p.STOP:
+                    log_failure(exc)
+                raise
             finally:
+                stage = "stock recovery"
                 HEALTH.unlink(missing_ok=True)
 
 
@@ -229,11 +265,7 @@ def action(name, api):
         p.resources(before, after)
         return
     if name == "verify-stock":
-        api.unique_stock()
-        device = p.identify()
-        first = p.uvc_counts(device)
-        time.sleep(1)
-        require(p.uvc_counts(device)[0] > first[0], "No stock frames")
+        api.verify_stock()
         return
     if name == "safe-stop":
         api.guard()

@@ -369,8 +369,9 @@ menu_stock_chamber_camera() {
         printf '  Starts at boot when idle. Restore stock operation to disable.\n\n'
         ui_menu_item 1 'Install or update optimization'
         ui_menu_item 2 'View camera performance'
-        ui_menu_item 3 'Restore stock camera operation'
-        printf '\n  0. Back\n\nSelect [0-3]: '
+        ui_menu_item 3 'Recover stock video and remove pacing'
+        ui_menu_item 4 'Camera diagnostics and last error'
+        printf '\n  0. Back\n\nSelect [0-4]: '
         read_prompt choice
         case "$choice" in
             1)
@@ -381,15 +382,19 @@ menu_stock_chamber_camera() {
                     migration_mark_component_current stock-chamber-camera ||
                         warn 'Chamber camera verification incomplete. Review pending updates.'
                 else
-                    warn 'Chamber camera installation failed.'
+                    warn 'Activation failed. Choose 4 for diagnostics. If recovery is pending, choose 3.'
                 fi
                 ;;
             2)
                 chamber_camera_action performance || warn 'Could not verify camera performance.'
                 ;;
             3)
-                confirm 'Idle with viewers closed? Restore stock video and remove pacing?' || continue
-                chamber_camera_action remove || warn 'Stock recovery incomplete. Check camera services before printing.'
+                printf '\n  Recovery may stop a verified duplicate WebRTC listener.\n'
+                confirm 'Idle with heaters off and viewers closed? Restore stock video and remove pacing?' || continue
+                chamber_camera_action remove || warn 'Stock recovery incomplete. Choose 4 for diagnostics before printing.'
+                ;;
+            4)
+                chamber_camera_action diagnostics || warn 'Could not read camera diagnostics.'
                 ;;
             0|b|B|q|Q|'') return 0 ;;
             *) continue ;;

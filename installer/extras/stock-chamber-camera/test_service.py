@@ -83,7 +83,7 @@ class ContinuousTests(unittest.TestCase):
             stack.enter_context(patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}))
             stack.enter_context(patch.multiple(api, preflight=Mock(return_value=(2, tasks, 26, {})),
                                 guard=Mock(), tracked_release=release, check_listeners=Mock()))
-            stack.enter_context(patch.multiple(service, LOCK=root/"lock", HEALTH=root/"health",
+            stack.enter_context(patch.multiple(service, LOCK=root/"lock", HEALTH=root/"health", FAILURE=root/"error",
                                 firmware=Mock(), capture=Mock(side_effect=RuntimeError("lost frames"))))
             stack.enter_context(patch.multiple(api.p, stock=lambda: tasks, identify=lambda: 2,
                                 UVC=root, wait_removed=lambda _: events.append("unbound")))
@@ -96,6 +96,7 @@ class ContinuousTests(unittest.TestCase):
                 service.run(api, False)
             self.assertEqual(events, ["unbound", "restore"])
             self.assertFalse(service.HEALTH.exists())
+            self.assertIn("lost frames", service.FAILURE.read_text())
 
     def test_bundle_contains_verified_abi(self):
         with zipfile.ZipFile(io.BytesIO(manager.bundle())) as z:
@@ -103,11 +104,96 @@ class ContinuousTests(unittest.TestCase):
             self.assertEqual(z.read("capture.so")[:5], b"\x7fELF\x01")
             self.assertIn("service.py", z.namelist())
 
+    def test_startup_and_recovery_failures_remain_separate(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(service, "FAILURE", Path(tmp)/"error"):
+            original = RuntimeError("no request")
+            service.log_failure(original, "adapter startup")
+            service.log_failure(original, "stock recovery")
+            service.log_failure(RuntimeError("duplicate"), "stock recovery")
+            with contextlib.redirect_stdout(io.StringIO()) as report:
+                manager.show_errors()
+            self.assertEqual(report.getvalue().count("no request"), 1)
+            self.assertIn("stock recovery - RuntimeError: duplicate", report.getvalue())
+
     def test_boot_and_no_respawn(self):
         init = manager.SCRIPT.read_text(encoding="utf-8")
         self.assertIn("START=99", init)
         self.assertIn("procd_append_param command boot", init)
         self.assertNotIn("procd_set_param respawn", init)
+
+
+class RecoveryTests(unittest.TestCase):
+    def test_procd_absent_foreign_and_owned(self):
+        with patch.object(manager, "owns_init", return_value=True), \
+                patch.object(manager.subprocess, "check_output", return_value=b"{}") as query, \
+                patch.object(manager.subprocess, "run") as run, \
+                patch.object(service, "health", return_value=None):
+            manager.control("stop")
+            run.assert_not_called()
+            query.return_value = b'{"k2-chamber-pacing":{"instances":{"other":{}}}}'
+            with self.assertRaisesRegex(RuntimeError, "Unrecognized"):
+                manager.control("stop")
+            run.assert_not_called()
+            query.return_value = (b'{"k2-chamber-pacing":{"instances":{"chamber":{"command":'
+                                  b'["/usr/bin/python3","-B","/mnt/UDISK/bin/k2-chamber-pacing.pyz","run"]}}}}')
+            manager.control("stop")
+            run.assert_called_once()
+
+    def test_stock_verification_requires_stable_listener_and_frames(self):
+        with patch.object(api, "unique_stock"), patch.object(api, "check_listeners"), \
+                patch.object(api.time, "sleep"), patch.object(api.p, "identify", return_value=2), \
+                patch.object(api.p, "uvc_counts") as frames, patch.object(api, "rtc_processes") as rtc:
+            rtc.return_value = {873: 882045}
+            frames.side_effect = [(1, 0), (31, 0)]
+            api.verify_stock()
+            for before, after, count in [({}, {}, 31), ({1:1}, {1:2}, 31), ({1:1}, {1:1}, 1)]:
+                frames.side_effect = [(1, 0), (count, 0)]
+                rtc.side_effect = [before, after]
+                with self.assertRaises(RuntimeError):
+                    api.verify_stock()
+
+    def test_rebind_timing_and_pid_identity(self):
+        managed = Path("/proc/802"), Path("/proc/873")
+        tasks = {856: 882014, 873: 882045}
+        starts = {802: 881941, **tasks}
+        def stat(path):
+            return "0 (name) S 1 " + "0 "*17 + str(starts[int(path.parent.name)])
+        with patch.object(Path, "read_text", stat), \
+                patch.object(Path, "read_bytes", return_value=b"/usr/bin/webrtc_local\0"), \
+                patch.object(os, "sysconf", create=True, return_value=100):
+            self.assertEqual(api.late_duplicate(tasks, managed, 8817.1), {856: 882014})
+            for when in [8750, 8820]:
+                with self.assertRaises(RuntimeError):
+                    api.late_duplicate(tasks, managed, when)
+            for unexpected in [{**tasks, 901: 882090}, {873: 882045}, {**tasks, 856: 882015}]:
+                with self.assertRaises(RuntimeError):
+                    api.late_duplicate(unexpected, managed, 8817.1)
+            for start in [881000, 882045, 882050]:
+                starts[856] = start
+                with self.assertRaises(RuntimeError):
+                    api.late_duplicate({**tasks, 856: start}, managed, 8817.1)
+
+    def test_v1_and_new_recovery_records_require_verified_single_listener(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            receipt = Path(tmp)/"pending"
+            reconcile = Mock()
+            verify = Mock()
+            stack.enter_context(patch.multiple(api, guard=Mock(), boot_time=lambda: 8820,
+                                rtc_processes=lambda: {856: 882014, 873: 882045},
+                                PENDING=receipt, reconcile=reconcile, verify_stock=verify))
+            stack.enter_context(patch.multiple(api.p, check_model=Mock(), identify=lambda: 2, restore=Mock()))
+            stack.enter_context(patch.object(sys, "argv", ["camera", "restore"]))
+            for data in ['2', '{"device":2,"rebind":8818.0}']:
+                receipt.write_text(data)
+                verify.side_effect = RuntimeError("still duplicated")
+                with self.assertRaisesRegex(RuntimeError, "still duplicated"):
+                    api.main()
+                self.assertTrue(receipt.exists())
+                self.assertEqual(reconcile.call_args.args[0], {})
+                self.assertAlmostEqual(reconcile.call_args.args[1], 8820 if data=="2" else 8818, delta=1)
+                verify.side_effect = None
+                api.main()
+                self.assertFalse(receipt.exists())
 
 
 class InstallationTests(unittest.TestCase):
@@ -165,6 +251,23 @@ class InstallationTests(unittest.TestCase):
     def alternate(self):
         with patch.object(manager, "FILES", ("__main__.py",)):
             return manager.bundle()
+
+    def test_absent_service_skips_stop_but_keeps_recovery_and_cleanup(self):
+        manager.install(self.target, self.alternate())
+        manager.create_init()
+        manager.PENDING.write_text("2")
+        self.assertEqual(manager.main("eligible"), 1)
+        with self.assertRaisesRegex(RuntimeError, "Recovery pending"):
+            manager.change("install")
+        self.stopped.side_effect = RuntimeError("retry")
+        with self.assertRaisesRegex(RuntimeError, "retry"):
+            manager.change("remove")
+        self.assertTrue(manager.PENDING.exists() and self.init.exists() and self.target.exists())
+        self.stopped.side_effect = manager.PENDING.unlink
+        manager.change("remove")
+        self.assertFalse(self.init.exists() or self.target.exists() or manager.PENDING.exists())
+        manager.change("remove")
+        self.assertEqual(self.stopped.call_count, 2)
 
     def test_no_auto_enrollment_or_diagnostic_activation(self):
         with self.assertRaises(RuntimeError):

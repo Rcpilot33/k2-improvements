@@ -275,12 +275,44 @@ def check_listeners(tasks):
         owners.update(found)
 
 
-def reconcile(during):
-    """Retire only a verified idle duplicate observed while the device was unbound."""
+def boot_time():
+    return float(Path("/proc/uptime").read_text().split()[0])
+
+
+def late_duplicate(tasks, managed, since):
+    """Recognize a second stock launch in the camera hotplug startup window."""
+    cam, rtc = managed
+    stock = int(rtc.name)
+    require(len(tasks) == 2 and stock in tasks, "Cannot identify the stock listener")
+    extra, = set(tasks) - {stock}
+    for pid in tasks:
+        task = Path("/proc") / str(pid)
+        fields = (task / "stat").read_text().rsplit(")", 1)[1].split()
+        require(fields[1] == "1" and int(fields[19]) == tasks[pid] and
+                (task / "cmdline").read_bytes() == os.fsencode(p.RTC) + b"\0",
+                "Unexpected WebRTC process or arguments")
+    hz = os.sysconf("SC_CLK_TCK")
+    started = int((cam / "stat").read_text().rsplit(")", 1)[1].split()[19])
+    # The known hotplug script starts cam_app, waits one second, then
+    # launches the PID-file listener. Never infer ownership from PID order.
+    require(since - .1 <= started/hz <= since + 15 and
+            started < tasks[extra] < tasks[stock] <= started + 3*hz,
+            "Listener timing does not match camera recovery")
+    return {extra: tasks[extra]}
+
+
+def reconcile(during, since=None):
+    """Keep the managed listener. Only a proven idle duplicate may exit."""
     current = rtc_processes()
-    stock = int(p.stock()[1].name)
+    managed = p.stock()
+    stock = int(managed[1].name)
     if set(current) == {stock}:
         return
+    if not during and since is not None:
+        import service
+        service.firmware()
+        p.camera_compatibility()
+        during = late_duplicate(current, managed, since)
     require(len(during) == 1 and set(current) == set(during) | {stock} and stock not in during,
             "Unexpected WebRTC ownership after rebind")
     pid, start = next(iter(during.items()))
@@ -291,8 +323,9 @@ def reconcile(during):
         check_listeners(current)
         require((Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
                 == os.fsencode(p.RTC), "Unexpected WebRTC arguments")
-        require(rtc_processes() == current and int(p.stock()[1].name) == stock,
+        require(rtc_processes() == current and p.stock() == managed,
                 "WebRTC changed during recovery")
+        check_listeners(current)
         signal.pidfd_send_signal(fd, signal.SIGTERM)
         require(select.select([fd], [], [], 4)[0], "Extra WebRTC listener did not exit")
         print("Retired the idle duplicate WebRTC listener created during the trial.")
@@ -303,6 +336,7 @@ def reconcile(during):
 @contextlib.contextmanager
 def tracked_release(device):
     during = {}
+    since = None
     verified = []
     # Keep a boot-local receipt only while the stock binding needs verification.
     with PENDING.open("x") as receipt:
@@ -313,18 +347,22 @@ def tracked_release(device):
                 yield
             finally:
                 if not (p.CONTROL / "driver").exists():
+                    since = boot_time()
                     during = rtc_processes()
-                    if len(during) == 1:
+                    if len(during) <= 1:
                         # Keep just the pre-rebind identity for a later idle retry
                         # when a viewer or active print prevents reconciliation.
                         tmp = PENDING.with_suffix(".recovery")
                         with tmp.open("x") as file:
-                            json.dump([device, *next(iter(during.items()))], file)
+                            if during:
+                                json.dump([device, *next(iter(during.items()))], file)
+                            else:
+                                json.dump({"device": device, "rebind": since}, file)
                         os.replace(tmp, PENDING)
     finally:
         try:
             require(verified == [device], "Stock frame recovery unverified")
-            reconcile(during)
+            reconcile(during, since)
             unique_stock()
             PENDING.unlink()
         except Exception:
@@ -380,6 +418,21 @@ def preflight():
     return device, tasks, size, choices
 
 
+def verify_stock():
+    unique_stock()
+    device = p.identify()
+    listeners = rtc_processes()
+    require(len(listeners) == 1, "Expected a single managed listener")
+    check_listeners(listeners)
+    first = p.uvc_counts(device)
+    time.sleep(2)
+    require(p.identify() == device and p.uvc_counts(device)[0] > first[0], "No stock frames")
+    unique_stock()
+    require(rtc_processes() == listeners, "WebRTC restarted during verification")
+    check_listeners(listeners)
+    print("Verified one stock WebRTC listener and advancing camera frames.")
+
+
 def performance():
     p.check_model()
     device = p.identify()
@@ -404,6 +457,28 @@ def main():
     if args in (["run"], ["run", "boot"], ["live"], ["safe-stop"], ["validate"], ["eligible"], ["verify-stock"]):
         import service
         return service.action(args[0], sys.modules[__name__])
+    if args == ["diagnose"]:
+        p.check_model()
+        tasks = rtc_processes()
+        print("WebRTC processes", sorted(tasks))
+        try:
+            cam, rtc = p.stock()
+            print("Stock camera PID", cam.name, "managed WebRTC PID", rtc.name)
+            if len(tasks) > 1:
+                print("Multiple listeners detected. Restore will check their identities.")
+            device = p.identify()
+            before = p.uvc_counts(device)
+            time.sleep(1)
+            print("Stock frames in one second", p.uvc_counts(device)[0] - before[0])
+        except (OSError, RuntimeError, KeyError, ValueError) as exc:
+            print("Stock camera unavailable while pacing or disconnected.", exc)
+        try:
+            guard()
+            check_listeners(tasks)
+            print("Idle and viewer checks passed.")
+        except (RuntimeError, OSError, KeyError, ValueError) as exc:
+            print("Recovery blocked.", exc)
+        return
     if args == ["compatible"]:
         p.check(require_idle=False)
         return
@@ -420,16 +495,27 @@ def main():
             require(not PENDING.is_symlink(), "Unexpected recovery link")
             receipt = json.loads(PENDING.read_text())
             during = {}
-            if isinstance(receipt, list):
+            since = None
+            if isinstance(receipt, dict):
+                receipt, since = receipt["device"], receipt["rebind"]
+                require(type(since) in (int, float) and since > 0, "Invalid recovery time")
+            elif isinstance(receipt, list):
                 receipt, pid, start = receipt
                 require(type(pid) is int and pid > 1 and type(start) is int and start > 0,
                         "Invalid WebRTC recovery identity")
                 during[pid] = start
-            require(receipt == device, "Camera changed since the test. Check the camera manually.")
+            require(type(receipt) is int and receipt == device,
+                    "Camera changed since the test. Check the camera manually.")
+            # A v1 device-only receipt predates the rebind snapshot. Its
+            # boot-local creation time bounds the original short failed start.
             p.restore(device)
             if during:
                 reconcile(during)
-            unique_stock()
+            elif len(rtc_processes()) > 1:
+                if since is None:
+                    since = boot_time() - (time.time() - PENDING.stat().st_mtime)
+                reconcile({}, since)
+            verify_stock()
             PENDING.unlink()
         else:
             unique_stock()
@@ -460,4 +546,7 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        raise SystemExit("Chamber camera test stopped. %s" % exc)
+        if sys.argv[1:2] == ["run"] and not p.STOP:
+            import service
+            service.log_failure(exc)
+        raise SystemExit("Chamber camera stopped. %s" % exc)

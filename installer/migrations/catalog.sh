@@ -205,6 +205,7 @@ EOF
     if [ "${K2_PRINTER_MODEL:-}" = F008 ]; then
         cat <<'EOF'
 stock-chamber-camera-continuous-v1|stock-chamber-camera|is_stock_chamber_camera|Refresh the installed chamber pacing package and preserve continuous mode selection
+stock-chamber-camera-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recover late WebRTC duplicates and retain chamber camera startup errors
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

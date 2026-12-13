@@ -1,6 +1,7 @@
 """Install only the explicitly selected, continuous chamber camera extra."""
 import hashlib
 import io
+import json
 import time
 import service
 import os
@@ -123,9 +124,52 @@ def current():
     return not PENDING.exists() and not service.health()
 
 
+def registered():
+    result = json.loads(subprocess.check_output(
+        ["ubus", "call", "service", "list", '{"name":"k2-chamber-pacing"}'], timeout=5))
+    if result == {}:
+        return False
+    instances = result[INIT.name]["instances"]
+    if not instances:
+        return False
+    expected = ["/usr/bin/python3", "-B", TARGET.as_posix(), "run"]
+    if set(instances) != {"chamber"} or instances["chamber"].get("command") not in (
+            expected, expected + ["boot"]):
+        raise RuntimeError("Unrecognized chamber service. No service stopped.")
+    return True
+
+
+def show_errors():
+    if service.FAILURE.is_file():
+        print("Last pacing attempt this boot")
+        for line in service.FAILURE.read_text(encoding="ascii", errors="replace").splitlines()[:5]:
+            print("  " + ascii(line)[1:-1][:700])
+
+
+def diagnostics():
+    print("Package", state(TARGET))
+    print("Automatic startup", "enabled" if enabled() else "disabled")
+    print("Recovery", "pending" if PENDING.exists() else "clear")
+    show_errors()
+    try:
+        print("Pacing service", "registered" if registered() else "absent")
+    except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print("Cannot verify pacing service", exc)
+    probe("diagnose")
+    if PENDING.exists() and not service.health():
+        print("Leave the printer idle with heaters off. Close viewers and choose 3 to restore stock.")
+    elif not service.health():
+        print("Choose 1 to enable pacing only when stock video is working.")
+
+
 def control(command):
     if not owns_init():
         raise RuntimeError("Camera service changed")
+    if command == "stop" and not registered():
+        if service.health():
+            raise RuntimeError("Pacing still active outside the managed service")
+        print("Pacing service already stopped. Checking stock video.")
+        return
     subprocess.run([str(INIT), command], check=True, timeout=60)
 
 
@@ -142,9 +186,10 @@ def stopped():
                 if time.monotonic() >= until:
                     raise RuntimeError("Wait for camera recovery and retry")
                 time.sleep(.5)
-        if PENDING.exists() and probe("restore"):
-            raise RuntimeError("Stock recovery still pending")
-        if probe("verify-stock"):
+        if PENDING.exists():
+            if probe("restore"):
+                raise RuntimeError("Stock recovery still pending")
+        elif probe("verify-stock"):
             raise RuntimeError("Stock frames or process ownership not verified")
         service.HEALTH.unlink(missing_ok=True)
 
@@ -178,12 +223,15 @@ def change(action):
     existing = managed(TARGET)
     boot = enabled()
     if action == "remove":
+        if not (existing or owns_init() or PENDING.exists()):
+            print("No managed pacing installation or pending recovery.")
+            return
+        if probe("safe-stop"):
+            raise RuntimeError("Close viewers and leave the printer idle")
         if owns_init():
-            if probe("safe-stop"):
-                raise RuntimeError("Close viewers and leave the printer idle")
             control("stop")
-        if existing or owns_init() or PENDING.exists():
-            stopped()
+        stopped()
+        check_paths()
         if boot:
             BOOT.unlink()
         if owns_init():
@@ -195,6 +243,8 @@ def change(action):
         raise ValueError("Unknown camera action")
     if action == "update" and not existing:
         raise RuntimeError("Camera extra was not selected")
+    if PENDING.exists() and not service.health():
+        raise RuntimeError("Recovery pending. Choose 3 to restore stock before installing.")
     if probe("validate"):
         raise RuntimeError("Camera or idle checks failed")
     payload = bundle()
@@ -217,7 +267,9 @@ def change(action):
         install(TARGET, payload)
         create_init()
         start()
-    except BaseException:
+    except BaseException as exc:
+        print("Activation failed.", exc, file=sys.stderr)
+        show_errors()
         if owns_init():
             control("stop")
             stopped()
@@ -238,7 +290,6 @@ def main(action):
         print(state(TARGET))
         return 0
     if action == "details":
-        import json
         try:
             cam = json.loads(Path("/tmp/.cam_version").read_text())["main_cam"]
         except (ValueError, OSError, TypeError, KeyError):
@@ -257,6 +308,9 @@ def main(action):
             return 1
         check_paths()
         return probe("eligible")
+    if action == "diagnostics":
+        diagnostics()
+        return 0
     if action == "performance":
         return probe("live")
     import fcntl
@@ -269,5 +323,5 @@ def main(action):
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1] if len(sys.argv) == 2 else ""))
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         sys.exit("Chamber camera installer stopped. %s" % exc)

@@ -12,7 +12,16 @@ The normal Fluidd camera registration and WebRTC endpoint stay in place. The ext
 2. Select **Install or update optimization**. Chamber video, AI and timelapse are briefly interrupted. Activation requires a single WebRTC listener and at least 60 frame transfers to the stock camera application. The installer enables startup only after this check. Expect **Continuous pacing**.
 3. Select **View camera performance** again. This reads counters without changing the stream. Compare frame rate, USB requests, interrupts, host CPU, available memory and Klipper and Moonraker CPU with the same viewers and display screen.
 4. Check live motion in Fluidd and Orca, disconnect and reconnect, then verify unattended idle stability and startup after a power cycle with viewers closed. Check the menu again after startup. Test a supervised print only after confirming video and recovery. Check the actual recording and AI behavior separately.
-5. To disable and uninstall, close viewers and leave the printer idle. Select **Restore stock camera operation**. Wait for verified stock frames and open the live picture again. If recovery is pending, keep the printer idle, close viewers and retry restore. Do not start a print while recovery is uncertain.
+5. To disable and uninstall, use option 3 as described below.
+
+## Recover from the menu
+
+1. Leave the printer idle with heater targets off. Close all dashboards and camera viewers. Leave the installer open.
+2. Under **Optional extras > 12**, select **4. Camera diagnostics and last error**. This checks service and listener state without changing anything. Startup and recovery errors from this version are kept separately until the next start or reboot. Previous versions may have lost the original error.
+3. Select **3. Recover stock video and remove pacing**. Confirm once. An absent pacing service is normal after a failed start. The installer can still restore the stock driver and remove a verified idle duplicate listener. It checks that one managed listener remains stable and stock frames advance before clearing pending recovery and removing the managed package.
+4. Reopen Fluidd and check for live motion. If recovery remains pending, use option 4 to check the reason. For a busy printer or connected viewer, clear that condition and retry option 3. If the camera identity or listener ownership cannot be verified, leave pacing off and save the diagnostics for review. Do not guess which process to stop or start a print while recovery is uncertain.
+
+The installer recognizes a duplicate recorded during capture and a second launch between the stock camera and its managed WebRTC listener during a verified restart. Device-only recovery records from the first test build are accepted only for a closely timed handoff. A changed device, unexpected process, active viewer or ambiguous timing blocks duplicate removal.
 
 ## How it works
 
@@ -26,7 +35,7 @@ The service reuses a single automatically restarted WebRTC listener or starts a 
 
 ## Updates
 
-**Update installer / apply updates** refreshes only an existing compatible managed package. The migration preserves whether continuous operation was enabled. A diagnostic-only installation requires explicit activation in Optional extras. A camera-only refresh does not request a printer restart. The service, when enabled, may briefly interrupt video. Incomplete verification leaves the update pending. Modified or unrelated files are preserved.
+**Update installer / apply updates** delivers the recovery menu even if an earlier installation failed. Reopen the installer after the update. If recovery is pending, use option 3 before attempting a new installation. Automatic package refresh waits for recovery to finish and only applies to compatible managed installations. The migration preserves whether continuous operation was enabled. A diagnostic-only installation requires explicit activation in Optional extras. A camera-only refresh does not request a printer restart. The service, when enabled, may briefly interrupt video. Incomplete verification leaves the update pending. Modified or unrelated files are preserved.
 
 ## Development
 
