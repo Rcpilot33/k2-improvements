@@ -1,0 +1,463 @@
+"""K2 chamber camera service and offline development diagnostics."""
+from array import array
+from collections import deque
+import contextlib
+import json
+import os
+from pathlib import Path
+import select
+import signal
+import socket
+import struct
+import sys
+import threading
+import time
+
+import chamber_usb as p
+
+require = p.require
+HEADER = struct.Struct("!4sIIIdd")  # tag, sequence, raw PTS, bytes, start, EOF
+LIMIT = 1024 * 1024
+SECONDS = 120
+PENDING = Path("/var/run/k2-chamber-pacing.pending")
+
+
+class Stream:
+    """Mirror the prototype's payload boundaries and preserve its read deadlines."""
+    def __init__(self, maximum, period, sink):
+        self.counts = p.Payloads(maximum, period, True)
+        self.frame = bytearray()
+        self.sink = sink
+        self.last_pts = self.first_time = None
+        self.anchor = None
+        self.elapsed_pts = self.peak_lag = self.peak_lead = 0
+        self.queued = self.peak_queue = 0
+        self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
+        self.delivered = 0
+
+    def feed(self, buf, n, now):
+        c = self.counts
+        require(0 <= n <= len(buf) and c.length + n <= c.maximum, "USB overrun")
+        offset = 0
+        if not c.length and n:
+            offset = buf[0]
+            require(2 <= offset <= n and (not buf[1] & 4 or offset >= 6),
+                    "Truncated header")
+        require(len(self.frame) + n - offset <= LIMIT, "Frame too large")
+        self.frame.extend(memoryview(buf)[offset:n])
+        before, checking = c.frames, c.check_queue
+        old_fid, partial = c.fid, c.size
+        delay = c.feed(buf, n, now)
+        self.recent.append((round(now, 6), n, c.flags, getattr(c, "timestamp", None),
+                            old_fid, partial, int(checking)))
+        if c.invalid or c.errors or c.missing:
+            raise RuntimeError("UVC stop " + json.dumps(dict(
+                delivered=self.delivered, reads=c.reads, empty=c.empty,
+                invalid_header=c.invalid, device_error=c.errors,
+                fid_change_before_eof=c.missing, last_pts=self.last_pts,
+                extra_queued=c.extra_frames, recent=list(self.recent))))
+        if c.frames != before:
+            pts = c.pts[-1]
+            require(pts is not None and self.frame, "Missing timestamp or data")
+            if checking:
+                self.queued += 1
+                self.peak_queue = max(self.queued, self.peak_queue)
+                require(self.queued <= 1, "More than one extra queued frame")
+            if self.last_pts is None:
+                self.first_time = c.last_start
+            else:
+                step = (pts - self.last_pts) & 0xffffffff
+                require(65000 <= step <= 68000 and c.fids[-1] != c.fids[-2],
+                        "Timestamp gap or repeated FID")
+                self.elapsed_pts += step
+                require(c.max_gap < c.period * 1.7, "Frame gap")
+            self.last_pts = pts
+            # The tested camera firmware produced a 66666-tick interval at 15 fps.
+            # Anchor on a rolling window so oscillator error cannot accumulate
+            # over a long print. Queue and per-frame gap limits stay active.
+            if self.anchor is None:
+                self.anchor = self.first_time
+            skew = c.last_start - self.anchor - self.elapsed_pts / 1e6
+            if self.elapsed_pts >= 30_000_000:
+                self.anchor, self.elapsed_pts = c.last_start, 0
+            self.peak_lag = max(self.peak_lag, skew)
+            self.peak_lead = max(self.peak_lead, -skew)
+            require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")
+            self.sink(HEADER.pack(b"K2CF", c.frames, pts, len(self.frame),
+                                  c.last_start, now) + self.frame)
+            self.delivered += 1
+            self.frame.clear()
+        if not c.check_queue:
+            self.queued = 0
+        return delay
+
+
+def send(fd, data):
+    remaining = memoryview(data)
+    until = time.monotonic() + .25
+    while remaining:
+        wait = until - time.monotonic()
+        require(not p.STOP and wait > 0 and select.select([], [fd], [], wait)[1],
+                "Decoder connection blocked")
+        try:
+            n = os.write(fd, remaining)
+        except BlockingIOError:
+            continue
+        require(n > 0, "Decoder connection closed")
+        remaining = remaining[n:]
+
+
+def guard(recovering=False):
+    require(recovering or not p.STOP, "Cancelled")
+    p.idle()
+    with p.urlopen("http://127.0.0.1:7125/server/info", timeout=2) as response:
+        info = json.load(response)["result"]
+    require(info["klippy_state"] == "ready" and info["websocket_count"] == 0
+            and not info["warnings"] and not info["failed_components"],
+            "Close dashboards and verify health before trial")
+
+
+def monitor(done):
+    try:
+        while not done.wait(3):
+            guard()
+    except Exception:
+        p.cancel()
+
+
+def sample(fd, period, maximum, sink, continuous=False):
+    import fcntl
+    require(maximum == 5120, "Payload negotiation changed")
+    buf = array("B", bytes(16384))
+    msg = bytearray(struct.pack("@IIIP", 0x83, len(buf), 450, buf.buffer_info()[0]))
+    request = 0xc0005502 | len(msg) << 16
+
+    def read():
+        require(not p.STOP, "Cancelled or idle guard failed")
+        return fcntl.ioctl(fd, request, msg, True)
+
+    stream = Stream(maximum, period, sink)
+    c = stream.counts
+    before = None if continuous else p.system()
+    startup = p.drain(read, buf, period, maximum)
+    reported = 0
+    align = time.monotonic()
+    while True:
+        n = read()
+        now = time.monotonic()
+        pause = stream.feed(buf, n, now)
+        if continuous:
+            require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
+            if c.frames == 0:
+                pause = min(pause, .0005)
+        elif c.frames:
+            if not c.start and not c.length and c.frames % 300 == 0 and c.frames != reported:
+                print("Paced frames delivered: %d" % c.frames, flush=True)
+                reported = c.frames
+            age = now - stream.first_time
+            require(age < SECONDS + 1 and now - c.last_start < .22,
+                    "Stalled stream")
+            if age >= SECONDS and not c.start and not c.length:
+                break
+        else:
+            require(now - align < .3, "No initial frame")
+            pause = min(pause, .0005)
+        if pause:
+            time.sleep(max(0, now + pause - time.monotonic()))
+    queued = p.drain(read, buf, period, maximum)
+    after = p.system()
+    print("Paced %.2f fps, %.1f empty responses/s" % (c.frames/age, c.empty/age))
+    print(json.dumps(dict(frames=c.frames, elapsed=age, bytes=c.data, max_size=c.max_size,
+          gap_ms=c.max_gap*1000, lag_ms=stream.peak_lag*1000, lead_ms=stream.peak_lead*1000,
+          checks=c.checks, extra_frames=c.extra_frames, peak_extra=stream.peak_queue,
+          startup=startup, final_queue=queued, reads=c.reads, empty=c.empty, zero=c.zero)),
+          flush=True)
+    p.resources(before, after)
+    require(c.valid(age) and queued <= 1 and not stream.frame and not p.STOP,
+            "Invalid final queue, timing or frame")
+    return c.frames
+
+
+def recovery_peer(channel, device):
+    """EOF before confirmation means the owner died or failed its own restoration."""
+    channel.sendall(b"R")
+    if channel.recv(1) != b"V":
+        p.restore(device)
+
+
+@contextlib.contextmanager
+def protected_release(device):
+    # Fork before starting any threads and before opening usbfs. The child inherits
+    # the advisory lock but cannot keep a camera handle or SSH channel open.
+    parent, child = socket.socketpair()
+    pid = os.fork()
+    if not pid:
+        result = 1
+        try:
+            parent.close()
+            os.setsid()
+            with open(os.devnull, "r+b", buffering=0) as null:
+                for fd in (0, 1, 2):
+                    os.dup2(null.fileno(), fd)
+            recovery_peer(child, device)
+            result = 0
+        finally:
+            os._exit(result)
+    child.close()
+    verified = []
+    try:
+        parent.settimeout(3)
+        require(parent.recv(1) == b"R", "Recovery helper not ready")
+        try:
+            yield verified
+        finally:
+            p.restore(device)
+            verified.append(device)
+            parent.sendall(b"V")
+    finally:
+        parent.close()
+        _, status = os.waitpid(pid, 0)
+        require(status == 0, "Recovery helper failed, verify stock manually")
+
+
+def verify_unique(stock, processes):
+    for exe, task in zip((p.CAM, p.RTC), stock):
+        found = sorted(pid for pid, program in processes.items() if program == exe)
+        require(found == [int(task.name)], "Check %s process ownership: %s" % (exe, found))
+
+
+def unique_stock():
+    stock = p.stock()
+    processes = {}
+    for task in Path("/proc").iterdir():
+        if task.name.isdigit():
+            try:
+                processes[int(task.name)] = os.readlink(task/"exe")
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    verify_unique(stock, processes)
+
+
+def rtc_processes():
+    result = {}
+    for task in Path("/proc").iterdir():
+        if task.name.isdigit():
+            try:
+                if os.readlink(task / "exe") == p.RTC:
+                    fields = (task / "stat").read_text().rsplit(")", 1)[1].split()
+                    result[int(task.name)] = int(fields[19])
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+    return result
+
+
+def check_listeners(tasks):
+    # Refuse viewers even if the slicer doesn't have a Moonraker WebSocket.
+    owners = set()
+    for pid in tasks:
+        fds = Path("/proc") / str(pid) / "fd"
+        try:
+            ids = {os.readlink(f) for f in fds.iterdir()}
+        except OSError as exc:
+            raise RuntimeError("WebRTC changed during the check") from exc
+        found = set()
+        for proto in ("tcp", "tcp6", "udp", "udp6"):
+            table = Path("/proc/net") / proto
+            if not table.exists():
+                continue
+            for line in table.read_text().splitlines()[1:]:
+                fields = line.split()
+                if "socket:[%s]" % fields[9] in ids:
+                    require(fields[3] == "0A" and int(fields[1].split(":")[1], 16) == 8000,
+                            "Close all camera viewers and wait for WebRTC to disconnect")
+                    found.add(fields[9])
+        require(len(found) == 1 and not owners.intersection(found), "Unexpected WebRTC listener")
+        owners.update(found)
+
+
+def reconcile(during):
+    """Retire only a verified idle duplicate observed while the device was unbound."""
+    current = rtc_processes()
+    stock = int(p.stock()[1].name)
+    if set(current) == {stock}:
+        return
+    require(len(during) == 1 and set(current) == set(during) | {stock} and stock not in during,
+            "Unexpected WebRTC ownership after rebind")
+    pid, start = next(iter(during.items()))
+    require(current[pid] == start < current[stock], "WebRTC identity changed")
+    fd = os.pidfd_open(pid)
+    try:
+        guard(recovering=True)
+        check_listeners(current)
+        require((Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
+                == os.fsencode(p.RTC), "Unexpected WebRTC arguments")
+        require(rtc_processes() == current and int(p.stock()[1].name) == stock,
+                "WebRTC changed during recovery")
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+        require(select.select([fd], [], [], 4)[0], "Extra WebRTC listener did not exit")
+        print("Retired the idle duplicate WebRTC listener created during the trial.")
+    finally:
+        os.close(fd)
+
+
+@contextlib.contextmanager
+def tracked_release(device):
+    during = {}
+    verified = []
+    # Keep a boot-local receipt only while the stock binding needs verification.
+    with PENDING.open("x") as receipt:
+        receipt.write(str(device))
+    try:
+        with protected_release(device) as verified:
+            try:
+                yield
+            finally:
+                if not (p.CONTROL / "driver").exists():
+                    during = rtc_processes()
+                    if len(during) == 1:
+                        # Keep just the pre-rebind identity for a later idle retry
+                        # when a viewer or active print prevents reconciliation.
+                        tmp = PENDING.with_suffix(".recovery")
+                        with tmp.open("x") as file:
+                            json.dump([device, *next(iter(during.items()))], file)
+                        os.replace(tmp, PENDING)
+    finally:
+        try:
+            require(verified == [device], "Stock frame recovery unverified")
+            reconcile(during)
+            unique_stock()
+            PENDING.unlink()
+        except Exception:
+            print("Stock recovery needs inspection. Check camera services before printing.",
+                  file=sys.stderr)
+            raise
+
+
+def trial(sink):
+    device, pids, size, choices = preflight()
+    first = p.uvc_counts(device)
+    time.sleep(1)
+    last = p.uvc_counts(device)
+    require(last[0] > first[0] and last[1] - first[1] > 10000, "Check current stock stream")
+    guard()
+    require(p.identify() == device and p.stock() == pids and not p.STOP, "Camera changed")
+    check_listeners([int(pids[1].name)])
+    with tracked_release(device):
+        done = threading.Event()
+        watcher = threading.Thread(target=monitor, args=(done,), daemon=True)
+        watcher.start()
+        try:
+            require(not p.STOP, "Cancelled before release")
+            (p.UVC / "unbind").write_text(p.BIND_ID)
+            p.wait_removed(pids)
+            guard()
+            require(p.identify() == device, "Camera changed during release")
+            with open("/dev/bus/usb/003/%03d" % device, "r+b", buffering=0) as usb:
+                period, maximum = p.negotiate(usb.fileno(), size, choices)
+                count = sample(usb.fileno(), period, maximum, sink)
+        finally:
+            done.set()
+            watcher.join(5)
+            require(not watcher.is_alive(), "Idle guard still busy")
+    guard()
+    print("Verified stock camera recovery after %d frames." % count)
+    return count
+
+
+def preflight():
+    require(not PENDING.exists(), "Restore stock camera operation before another trial")
+    device, tasks, size, choices = p.check()
+    guard()
+    unique_stock()
+    check_listeners([int(tasks[1].name)])
+    require(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
+            "Python with process descriptor support required for safe recovery")
+    fd = os.pidfd_open(os.getpid())
+    try:
+        signal.pidfd_send_signal(fd, 0)
+    finally:
+        os.close(fd)
+    return device, tasks, size, choices
+
+
+def performance():
+    p.check_model()
+    device = p.identify()
+    unique_stock()
+    print("Measuring stock chamber camera for five seconds...", flush=True)
+    before = p.system()
+    start = time.monotonic()
+    first = p.uvc_counts(device)
+    time.sleep(5)
+    last = p.uvc_counts(device)
+    elapsed = time.monotonic() - start
+    after = p.system()
+    require(p.identify() == device and last[0] > first[0] and last[1] >= first[1],
+            "Stock counters stalled or reset")
+    print("Stock %.2f fps, %.1f empty responses/s" %
+          ((last[0]-first[0])/elapsed, (last[1]-first[1])/elapsed))
+    p.resources(before, after)
+
+
+def main():
+    args = sys.argv[1:]
+    if args in (["run"], ["run", "boot"], ["live"], ["safe-stop"], ["validate"], ["eligible"], ["verify-stock"]):
+        import service
+        return service.action(args[0], sys.modules[__name__])
+    if args == ["compatible"]:
+        p.check(require_idle=False)
+        return
+    if args == ["performance"]:
+        performance()
+        return
+    if args == ["restore"]:
+        # Called under the manager's exclusive lock. Never bind an arbitrary
+        # disconnected camera when there was no trial during this boot.
+        p.check_model()
+        guard()
+        device = p.identify()
+        if PENDING.exists():
+            require(not PENDING.is_symlink(), "Unexpected recovery link")
+            receipt = json.loads(PENDING.read_text())
+            during = {}
+            if isinstance(receipt, list):
+                receipt, pid, start = receipt
+                require(type(pid) is int and pid > 1 and type(start) is int and start > 0,
+                        "Invalid WebRTC recovery identity")
+                during[pid] = start
+            require(receipt == device, "Camera changed since the test. Check the camera manually.")
+            p.restore(device)
+            if during:
+                reconcile(during)
+            unique_stock()
+            PENDING.unlink()
+        else:
+            unique_stock()
+        print("Stock camera services verified.")
+        return
+    if args == ["check"]:
+        preflight()
+        print("Camera checks passed. No camera changes.")
+        return
+    require(args in (["trial", "--idle-confirmed"], ["stream", "--idle-confirmed"]),
+            "Use the chamber camera extra menu to start a test")
+    import fcntl
+    stream = args[0] == "stream"
+    require(not stream or not sys.stdout.isatty(), "Stream requires a decoder pipe")
+    out = sys.stdout.fileno()
+    if stream:
+        os.set_blocking(out, False)
+    with open("/var/run/k2-chamber-pacing.lock", "a") as lock, contextlib.redirect_stdout(sys.stderr):
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, p.cancel)
+        count = trial((lambda data: send(out, data)) if stream else (lambda data: None))
+        if stream:
+            send(out, HEADER.pack(b"K2CE", count, 0, 0, 0, 0))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        raise SystemExit("Chamber camera test stopped. %s" % exc)

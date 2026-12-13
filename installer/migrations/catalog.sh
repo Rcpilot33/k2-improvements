@@ -202,6 +202,11 @@ nozzle-camera-jimmyv-removal-v1|nozzle-camera-mount-compatibility|is_nozzle_came
 nozzle-usb-cartographer-protection-v1|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Refresh opted-in nozzle-camera AI and USB power protection without changing the selected wiring mode
 nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Order nozzle USB power after factory GPIO initialization and block Klipper startup until Cartographer USB is detected
 EOF
+    if [ "${K2_PRINTER_MODEL:-}" = F008 ]; then
+        cat <<'EOF'
+stock-chamber-camera-continuous-v1|stock-chamber-camera|is_stock_chamber_camera|Refresh the installed chamber pacing package and preserve continuous mode selection
+EOF
+    fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
         cat <<'EOF'
 k2-pro-r3men-bed-beta-v1|r3men-bed|is_r3men_bed|Apply the Pro beta 4157.62 thermistor profile to an installed R3MEN bed

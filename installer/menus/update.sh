@@ -28,6 +28,7 @@ migration_component_label() {
         plate-aware-mesh) echo 'Plate-aware saved meshes' ;;
         nozzle-camera) echo 'Stock nozzle camera stream' ;;
         3do-camera) echo '3DO nozzle camera controls' ;;
+        stock-chamber-camera) echo 'Stock Chamber Camera Optimization' ;;
         nozzle-usb-cartographer) echo 'Nozzle-camera AI / USB protection' ;;
         nozzle-camera-mount-compatibility) echo 'Remove stock camera from JimmyV mount' ;;
         fluidd) echo 'Fluidd settings dialogs and K2 device cards' ;;
@@ -60,6 +61,7 @@ migration_component_installed() {
         plate-aware-mesh) is_plate_aware_mesh ;;
         nozzle-camera) is_nozzle_camera ;;
         3do-camera) is_3do_camera_controls ;;
+        stock-chamber-camera) is_stock_chamber_camera ;;
         nozzle-usb-cartographer) is_nozzle_usb_cartographer ;;
         nozzle-camera-mount-compatibility) is_nozzle_camera_mount_compatible ;;
         fluidd) is_fluidd ;;
@@ -73,6 +75,11 @@ migration_component_applicable() {
     # Uninstall is an explicit Extras choice, never a recommended repair.
     # Keep its catalog ID only to record successful, user-requested removal.
     [ "$1" != axis-twist-removal ] || return 1
+    # Never infer chamber-camera opt-in from old snapshots or other cameras.
+    if [ "$1" = stock-chamber-camera ]; then
+        chamber_camera_supported_model && chamber_camera_action eligible >/dev/null 2>&1
+        return
+    fi
     if [ "$1" = global-prtouch-offsets ] && is_cartographer; then
         return 1
     fi
@@ -271,7 +278,7 @@ migration_pending_components() {
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
                 "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
-                "start-print-fast-stop", components, " ")
+                "stock-chamber-camera start-print-fast-stop", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)
                     print components[i]
@@ -317,7 +324,7 @@ migration_mark_component_current() {
         [ -f "$MIGRATION_COMPLETED" ] && cat "$MIGRATION_COMPLETED"
         migration_catalog | awk -F'|' -v component="$component" '$2 == component { print $1 }'
     } | awk 'NF && !seen[$0]++' > "$temporary"
-    migration_write_atomic "$MIGRATION_COMPLETED" "$temporary"
+    migration_write_atomic "$MIGRATION_COMPLETED" "$temporary" || return 1
     # Cartographer installs these protections itself. Record their migrations
     # only after the parent install/restart succeeded and each detector passes.
     if [ "$component" = cartographer ]; then
@@ -503,6 +510,9 @@ migration_repair_component() {
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/installer/extras/plate-aware-mesh/install.sh" --no-restart
             ;;
+        stock-chamber-camera)
+            migration_component_applicable "$component" && chamber_camera_action update
+            ;;
         nozzle-camera|3do-camera)
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/installer/extras/$1/install.sh"
@@ -559,6 +569,7 @@ migration_repair_component() {
 
 migration_component_restart_kind() {
     case "$1" in
+        stock-chamber-camera) echo none ;;
         cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
             ;;
@@ -779,7 +790,9 @@ migration_apply_components() {
         fi
     fi
 
-    if [ "$restart_kind" = moonraker ]; then
+    if [ "$restart_kind" = none ]; then
+        info 'The selected update does not require a restart.'
+    elif [ "$restart_kind" = moonraker ]; then
         printf '\n--- Restarting Moonraker ---\n'
         restart_script=
     else
@@ -791,12 +804,13 @@ migration_apply_components() {
         restart_script="$INSTALLER_DIR/scripts/firmware_restart.sh"
     fi
 
-    if { [ "$restart_kind" = moonraker ] && migration_restart_moonraker; } || \
+    if [ "$restart_kind" = none ] || \
+       { [ "$restart_kind" = moonraker ] && migration_restart_moonraker; } || \
        { [ "$restart_kind" != moonraker ] && K2_DEFER_FIRMWARE_RESTART=0 sh "$restart_script"; }; then
         if [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ]; then
             rm -f "$MIGRATION_STATE_DIR/settings-restart-pending" || return 1
         fi
-        printf '\n--- Verifying post-restart component state ---\n'
+        printf '\n--- Verifying installed component state ---\n'
         while IFS= read -r component; do
             if migration_reconcile_fluidd_layout "$component"; then
                 printf '%s\n' "$component" >> "$activated"

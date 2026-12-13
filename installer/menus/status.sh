@@ -57,6 +57,9 @@ show_status() {
     status_line 'R3MEN bed thermistor profile' is_r3men_bed
     status_line 'Stock nozzle camera stream' is_nozzle_camera
     status_line '3DO nozzle camera controls' is_3do_camera_controls
+    if chamber_camera_supported_model; then
+        printf '  %-43s %s\n' 'Stock Chamber Camera Optimization' "$(chamber_camera_action state)"
+    fi
     status_line 'Nozzle-camera AI / USB protection' is_nozzle_usb_cartographer
     if [ -f "$INSTALLER_DIR/installer/extras/kamp-adaptive-purge/install.sh" ]; then
         status_line 'KAMP adaptive purge' is_kamp

@@ -1,0 +1,202 @@
+"""Offline tests of continuous operation, service ownership and rollback."""
+import contextlib
+import importlib.util
+import io
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+try:
+    import manage as manager
+    import service
+    spec = importlib.util.spec_from_file_location("reader", HERE/"__main__.py")
+    api = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(api)
+finally:
+    sys.path.pop(0)
+
+
+class ContinuousTests(unittest.TestCase):
+    def test_two_hours_of_pacing_with_pts_wrap_and_clock_skew(self):
+        stream = api.Stream(5120, 1/15, lambda data: None)
+        # Simulate a small sensor clock difference and a pending-header check.
+        for i in range(15*7200):
+            now = 10 + i/15
+            buf = struct.pack("<BBI", 6, 6 | i%2, (i*66666) & 0xffffffff) + b"\x00\x00\x01\x65"
+            delay = stream.feed(buf+b"\0", len(buf), now)
+            if stream.counts.check_queue:
+                delay = stream.feed(b"\x02\x00\0", 2, now)
+            self.assertGreater(delay, 0)
+        self.assertEqual(stream.delivered, 108000)
+        self.assertEqual(stream.counts.checks, 13500)
+        for history in (stream.counts.fids, stream.counts.pts, stream.counts.times):
+            self.assertLessEqual(len(history), 2)
+
+    def test_bounded_slots_and_acknowledgement(self):
+        a, b = socket.socketpair()
+        with a, b, patch.object(os, "pwrite", create=True, return_value=4) as write:
+            consumer = service.Consumer(a, 7)
+            for slot in [0, 1, 2, 0]:
+                b.sendall(service.WORD.pack(slot))
+                consumer.deliver(b"test")
+                write.assert_called_with(7, b"test", slot * service.SLOT)
+                self.assertEqual(b.recv(4), service.WORD.pack(4))
+            b.sendall(service.WORD.pack(3))
+            with self.assertRaisesRegex(RuntimeError, "slot"):
+                consumer.deliver(b"data")
+            self.assertEqual(consumer.count, 4)
+            b.close()
+            with self.assertRaisesRegex(RuntimeError, "disconnected"):
+                consumer.request()
+
+    def test_viewer_reuses_single_listener_and_rejects_duplicate(self):
+        with patch.object(service, "child") as create, patch.object(api, "check_listeners"), \
+                patch.object(api, "rtc_processes", return_value={30: 10}) as tasks:
+            with service.viewer(api) as active:
+                self.assertEqual(active, {30: 10})
+            tasks.return_value = {30: 10, 31: 11}
+            with self.assertRaisesRegex(RuntimeError, "Multiple"), service.viewer(api):
+                pass
+            create.assert_not_called()
+
+    def test_fault_closes_resources_before_restore(self):
+        events = []
+
+        @contextlib.contextmanager
+        def release(device):
+            try:
+                yield
+            finally:
+                events.append("restore")
+
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp)
+            tasks = (Path("12"), Path("15"))
+            stack.enter_context(patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}))
+            stack.enter_context(patch.multiple(api, preflight=Mock(return_value=(2, tasks, 26, {})),
+                                guard=Mock(), tracked_release=release, check_listeners=Mock()))
+            stack.enter_context(patch.multiple(service, LOCK=root/"lock", HEALTH=root/"health",
+                                firmware=Mock(), capture=Mock(side_effect=RuntimeError("lost frames"))))
+            stack.enter_context(patch.multiple(api.p, stock=lambda: tasks, identify=lambda: 2,
+                                UVC=root, wait_removed=lambda _: events.append("unbound")))
+            stack.enter_context(patch.object(service.signal, "SIGHUP", 1, create=True))
+            stack.enter_context(patch.object(service.signal, "signal"))
+            stack.enter_context(patch.object(service.subprocess, "run"))
+            stack.enter_context(patch.object(service.tempfile, "TemporaryDirectory",
+                                             return_value=contextlib.nullcontext(tmp)))
+            with self.assertRaisesRegex(RuntimeError, "lost frames"):
+                service.run(api, False)
+            self.assertEqual(events, ["unbound", "restore"])
+            self.assertFalse(service.HEALTH.exists())
+
+    def test_bundle_contains_verified_abi(self):
+        with zipfile.ZipFile(io.BytesIO(manager.bundle())) as z:
+            self.assertEqual(z.read("capture.so"), service.adapter())
+            self.assertEqual(z.read("capture.so")[:5], b"\x7fELF\x01")
+            self.assertIn("service.py", z.namelist())
+
+    def test_boot_and_no_respawn(self):
+        init = manager.SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("START=99", init)
+        self.assertIn("procd_append_param command boot", init)
+        self.assertNotIn("procd_set_param respawn", init)
+
+
+class InstallationTests(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.target = self.root/"test.pyz"
+        self.init = self.root/"init"
+        self.boot = self.root/"boot"
+        self.health = Mock(return_value=None)
+        self.probe = Mock(return_value=0)
+        self.control = Mock()
+        self.stopped = Mock()
+        stack.enter_context(patch.multiple(manager, TARGET=self.target, INIT=self.init, BOOT=self.boot,
+                            PENDING=self.root/"pending", probe=self.probe, control=self.control,
+                            stopped=self.stopped))
+        stack.enter_context(patch.object(service, "health", self.health))
+        stack.enter_context(patch.object(os, "fchmod", create=True))
+        self.links = {}
+        real_symlink = Path.is_symlink
+        real_exists = os.path.lexists
+        real_unlink = Path.unlink
+
+        def unlink(path):
+            if path in self.links:
+                del self.links[path]
+            else:
+                real_unlink(path)
+
+        # Windows user accounts may not have permission to create symlinks.
+        stack.enter_context(patch.object(Path, "symlink_to", lambda path, link: self.links.update({path:link})))
+        stack.enter_context(patch.object(Path, "is_symlink", lambda path: path in self.links or real_symlink(path)))
+        stack.enter_context(patch.object(os.path, "lexists", lambda path: path in self.links or real_exists(path)))
+        stack.enter_context(patch.object(os, "readlink", lambda path: self.links[path]))
+        stack.enter_context(patch.object(Path, "unlink", unlink))
+
+    def test_fresh_install_active_upgrade_and_restore(self):
+        def control(action):
+            self.health.return_value = {"frames": 75} if action == "start" else None
+        self.control.side_effect = control
+        manager.change("install")
+        self.assertTrue(manager.current())
+        self.assertTrue(manager.enabled())
+        manager.change("update")
+        self.control.assert_called_once_with("start")
+        old = manager.bundle()
+        with patch.object(manager, "bundle", return_value=self.alternate()):
+            manager.change("update")
+            self.assertTrue(manager.current())
+            self.assertNotEqual(self.target.read_bytes(), old)
+        manager.change("remove")
+        self.assertFalse(self.links or self.init.exists() or self.target.exists())
+
+    def alternate(self):
+        with patch.object(manager, "FILES", ("__main__.py",)):
+            return manager.bundle()
+
+    def test_no_auto_enrollment_or_diagnostic_activation(self):
+        with self.assertRaises(RuntimeError):
+            manager.change("update")
+        manager.install(self.target, self.alternate())
+        manager.change("update")
+        self.assertTrue(manager.current())
+        self.assertFalse(self.links or self.init.exists())
+        self.control.assert_not_called()
+
+    def test_install_fails_before_boot_and_restores_previous_package(self):
+        for prior in (False, True):
+            if prior:
+                manager.install(self.target, self.alternate())
+            with patch.object(manager.time, "monotonic", side_effect=[0, 40]), \
+                    self.assertRaisesRegex(RuntimeError, "frame delivery"):
+                manager.change("install")
+            self.assertFalse(self.links or self.init.exists())
+            self.assertEqual(self.target.exists(), prior)
+            if prior:
+                self.assertEqual(self.target.read_bytes(), self.alternate())
+            self.control.assert_called_with("stop")
+            self.stopped.assert_called()
+
+    def test_incompatible_hardware_and_foreign_service_preserved(self):
+        self.probe.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "checks failed"):
+            manager.change("install")
+        self.assertFalse(self.init.exists() or self.target.exists())
+        self.init.write_bytes(b"user script")
+        for action in ("remove", "install", "update"):
+            with self.assertRaises(RuntimeError):
+                manager.change(action)
+        self.assertEqual(self.init.read_bytes(), b"user script")
+        self.control.assert_not_called()

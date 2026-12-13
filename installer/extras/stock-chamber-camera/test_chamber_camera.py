@@ -1,0 +1,395 @@
+"""Offline checks for the chamber reader and host decoder. No device access."""
+import importlib.util
+from io import BytesIO
+from pathlib import Path
+import struct
+import socket
+import contextlib
+import unittest
+from unittest.mock import Mock, patch, MagicMock
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+try:
+    import av
+    import numpy as np
+except ImportError:
+    av = np = None
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location("test_module_"+name, Path(__file__).with_name(name+".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+sys.path.insert(0,str(HERE))
+try:
+    s = load("__main__")
+    manager = load("manage")
+    if av:
+        d = load("decode")
+finally:
+    sys.path.pop(0)
+PERIOD = 1/15
+
+
+def uvc(i, data=b"xyz", end=True, pts=None):
+    stamp = i*66666 if pts is None else pts
+    return struct.pack("<BBI", 6, 4 | (2 if end else 0) | i % 2, stamp & 0xffffffff) + data
+
+
+def feed(stream, payload, when):
+    return stream.feed(payload+bytes(16), len(payload), when)
+
+
+class StreamTest(unittest.TestCase):
+    def setUp(self):
+        self.output = BytesIO()
+        self.stream = s.Stream(5120, PERIOD, self.output.write)
+
+    def test_split_header_only_eof_and_pts_wrap(self):
+        b = uvc(0, b"ab", False, 0xfffffff0)
+        self.stream.feed(b, len(b), 9)
+        feed(self.stream, b"c", 9.001)
+        feed(self.stream, uvc(0, b"", True, 0xfffffff0), 9.002)
+        feed(self.stream, uvc(1, b"d", True, 0xfffffff0+66666), 9+PERIOD)
+        self.assertEqual(self.output.getvalue()[s.HEADER.size:][:3], b"abc")
+        self.assertEqual(self.stream.counts.frames, 2)
+
+    def test_online_faults(self):
+        for data in (b"\x0c\x04x", b"\x02\x02a", b"\x02\x42x",
+                     b"\x02\x06x", uvc(1, pts=0), uvc(0, pts=66666),
+                     uvc(1, pts=133332), uvc(1, bytes(5120))):
+            st = s.Stream(5120, PERIOD, lambda record: None)
+            feed(st, uvc(0), 10)
+            with self.subTest(data=data[:6]), self.assertRaises(RuntimeError):
+                feed(st, data, 10+PERIOD)
+
+    def test_queue_limit(self):
+        for i in range(8):
+            feed(self.stream, uvc(i), 10+i*PERIOD)
+        feed(self.stream, uvc(8), 10+8*PERIOD)
+        with self.assertRaisesRegex(RuntimeError, "queued"):
+            feed(self.stream, uvc(9), 10+9*PERIOD)
+
+    def test_gap_and_drift(self):
+        for step in (.125, .069):
+            st = s.Stream(5120, PERIOD, lambda data: None)
+            with self.assertRaisesRegex(RuntimeError, "gap|drift"):
+                for i in range(70):
+                    feed(st, uvc(i), 10+i*step)
+                    if st.counts.check_queue:
+                        feed(st, b"\x02\x00", 10+i*step+.0001)
+
+    def test_error_flag_is_distinct(self):
+        payload = bytearray(uvc(0, b"private"))
+        payload[1] |= 64
+        with self.assertRaisesRegex(RuntimeError, '"device_error": 1') as error:
+            feed(self.stream, payload, 1)
+        self.assertIn('"fid_change_before_eof": 0',str(error.exception))
+        self.assertNotIn("private", str(error.exception))
+        self.assertFalse(self.output.getvalue())
+
+    def test_midframe_fid_is_distinct(self):
+        feed(self.stream, uvc(0,b"partial",False),1)
+        with self.assertRaisesRegex(RuntimeError, '"fid_change_before_eof": 1') as error:
+            feed(self.stream,uvc(1),1.01)
+        self.assertIn('"device_error": 0', str(error.exception))
+        self.assertNotIn("partial", str(error.exception))
+        self.assertFalse(self.output.getvalue())
+
+    def test_duplicate_listener_blocks_success(self):
+        stock = [Path("200"),Path("201")]
+        table = {200:s.p.CAM,201:s.p.RTC}
+        s.verify_unique(stock,table)
+        with self.assertRaisesRegex(RuntimeError,"ownership"):
+            s.verify_unique(stock,{**table,199:s.p.RTC})
+
+    def test_stalled_sink(self):
+        with patch.object(s.select, "select", return_value=([], [], [])):
+            with self.assertRaisesRegex(RuntimeError, "blocked"):
+                s.send(3, b"data")
+
+    def test_recovery_peer(self):
+        for confirmed in (True, False):
+            with contextlib.ExitStack() as stack:
+                owner, peer = socket.socketpair()
+                stack.enter_context(owner)
+                stack.enter_context(peer)
+                if confirmed:
+                    owner.sendall(b"V")
+                else:
+                    owner.shutdown(socket.SHUT_WR)
+                with patch.object(s.p, "restore") as restore:
+                    s.recovery_peer(peer, 2)
+                    self.assertEqual(owner.recv(1), b"R")
+                    self.assertEqual(restore.call_count, 0 if confirmed else 1)
+
+    def test_restore_on_link_loss(self):
+        # Patch every system interface before exercising the cleanup path.
+        p = s.p
+        restore = Mock()
+        tasks = (Path("3"),Path("4"))
+        with patch.object(s, "preflight", return_value=(2,tasks,26,{})), \
+             patch.object(s,"reconcile"), patch.object(s,"check_listeners"), patch.object(s,"PENDING"), \
+             patch.object(s,"rtc_processes", return_value={}), \
+             patch.object(s.os,"fork",create=True,return_value=99), \
+             patch.object(s.os,"waitpid",create=True,return_value=(99,0)), \
+             patch.object(s.socket,"socketpair",return_value=(Mock(recv=Mock(return_value=b"R")),Mock())), \
+             patch.multiple(p, check=lambda: (2, (3,4), 26, {}), stock=lambda: tasks,
+                            uvc_counts=Mock(side_effect=[(0,0), (15,39900)]),
+                            identify=lambda: 2, UVC=MagicMock(), wait_removed=Mock(),
+                            negotiate=lambda *args: (PERIOD,5120), restore=restore), \
+             patch.object(s, "guard"), patch.object(s,"unique_stock"), patch.object(s.time, "sleep"), \
+             patch.object(s, "sample", side_effect=BrokenPipeError()), \
+             patch("builtins.open", MagicMock()):
+            with self.assertRaises(BrokenPipeError):
+                s.trial(Mock())
+            restore.assert_called_once_with(2)
+
+    @unittest.skipUnless(av, "PC decoder requires PyAV and NumPy")
+    def test_truncated_and_oversize(self):
+        for msg in (b"", s.HEADER.pack(b"K2CF",1,0,7,1,1)+b"xx",
+                    s.HEADER.pack(b"K2CF",1,0,s.LIMIT+1,1,1),
+                    s.HEADER.pack(b"K2CE",0,0,0,0,0)):
+            with self.assertRaises(ValueError):
+                d.decode(BytesIO(msg))
+
+    @unittest.skipUnless(av, "PC decoder requires PyAV and NumPy")
+    def test_corrupt_h264_rejected(self):
+        payload = b"\0\0\1\x67a\0\0\1\x68b\0\0\1\x65c"
+        wire = s.HEADER.pack(b"K2CF",1,0,len(payload),1,1) + payload
+        wire += s.HEADER.pack(b"K2CE",1,0,0,0,0)
+        with self.assertRaises((ValueError, av.error.FFmpegError)):
+            d.decode(BytesIO(wire))
+
+    @unittest.skipUnless(av, "PC decoder requires PyAV and NumPy")
+    def test_120_seconds_motion(self):
+        # Simulated monotonic time. Exercise UVC segmentation and actual H.264 decoding.
+        enc = av.CodecContext.create("libx264","w")
+        enc.width, enc.height, enc.pix_fmt = 1920, 1080, "yuv420p"
+        from fractions import Fraction
+        enc.time_base = Fraction(1,15)
+        enc.options = {"preset":"ultrafast", "tune":"zerolatency", "crf":"19",
+                       "x264-params":"keyint=30:repeat-headers=1"}
+        picture = np.full((1620,1920),128,dtype=np.uint8)
+        count = 1800
+        for i in range(count):
+            left = i*17 % 1600
+            picture[:1080] = 32
+            picture[200:700,left:left+300] = 220
+            frame = av.VideoFrame.from_ndarray(picture, format="yuv420p")
+            frame.pts = i
+            packets = enc.encode(frame)
+            self.assertEqual(len(packets), 1)
+            frame_bytes = bytes(packets[0])
+            now = 10 + i*PERIOD + (i%4)*.0002
+            for off in range(0,len(frame_bytes),5114):
+                payload = uvc(i,frame_bytes[off:off+5114],off+5114>=len(frame_bytes))
+                delay = feed(self.stream,payload,now)
+            if self.stream.counts.check_queue:
+                delay = feed(self.stream,b"\x02\x00",now)
+            self.assertGreater(delay,0)
+        self.assertFalse(enc.encode(None))
+        self.assertTrue(self.stream.counts.valid(120))
+        self.assertGreater(self.stream.counts.max_size,5114)
+        self.output.write(s.HEADER.pack(b"K2CE",count,0,0,0,0))
+        self.output.seek(0)
+        result = d.decode(self.output)
+        self.assertEqual(result["decoded"],count)
+        self.assertGreater(result["changed_thumbnails"],1700)
+        self.assertEqual(self.stream.counts.checks,225)
+
+
+
+class InstallerTests(unittest.TestCase):
+    def test_recovery_only_rebinds_the_same_device_with_a_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s,"guard"), \
+             patch.object(s.p,"check_model"), patch.object(s.p,"identify",return_value=2), \
+             patch.object(s.p,"restore") as restore, patch.object(s,"unique_stock"), \
+             patch.object(sys,"argv",["camera","restore"]), \
+             patch.object(s,"PENDING",Path(tmp)/"receipt"):
+            s.main()
+            restore.assert_not_called()
+            s.PENDING.write_text("3")
+            with self.assertRaisesRegex(RuntimeError,"Camera changed"):
+                s.main()
+            restore.assert_not_called()
+            self.assertTrue(s.PENDING.exists())
+            s.PENDING.write_text("2")
+            s.main()
+            restore.assert_called_once_with(2)
+            self.assertFalse(s.PENDING.exists())
+            s.PENDING.write_text("[2, 456, 1234]")
+            with patch.object(s, "reconcile") as reconcile:
+                s.main()
+                reconcile.assert_called_once_with({456: 1234})
+            self.assertFalse(s.PENDING.exists())
+
+    def test_busy_viewer_blocks_test(self):
+        with patch.object(s.p,"idle"), patch.object(s.p,"urlopen",return_value=BytesIO(
+                b'{"result":{"klippy_state":"ready","websocket_count":1}}')), \
+             self.assertRaisesRegex(RuntimeError,"Close dashboards"):
+            s.guard()
+
+    def test_different_camera_firmware_refused(self):
+        with patch.object(s.p,"LINK",Path("/dev/video0")), \
+             patch.object(Path,"resolve",lambda path,strict=False: path), \
+             patch.object(s.p,"USB",Path("/sys/class/video4linux")), \
+             patch.object(s.p,"CONTROL",Path("/stock")),patch.object(s.p,"STREAM",Path("/stock")), \
+             patch.object(s.p,"UVC",Path("/stock/driver")), \
+             patch.object(Path,"read_text",return_value='{"main_cam":{"manufactory":"STD-9613V2","cur_version":"other"}}'), \
+             self.assertRaisesRegex(RuntimeError,"firmware"):
+            s.p.stock()
+
+    def test_install_refresh_and_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)/"camera.pyz"
+            archive = manager.bundle()
+            self.assertEqual(manager.state(target), "Stock")
+            manager.install(target, archive)
+            self.assertTrue(manager.managed(target))
+            self.assertIn("Installed",manager.state(target))
+            with patch.object(manager,"bundle",return_value=b"changed"):
+                self.assertEqual(manager.state(target), "Update available")
+            with patch.object(manager.os,"replace",side_effect=OSError):
+                with self.assertRaises(OSError):
+                    manager.install(target, archive)
+            self.assertEqual(list(Path(tmp).iterdir()), [target])
+            self.assertEqual(target.read_bytes(), archive)
+            manager.install(target, archive)
+            # Executing a bundle without an explicit action must never start a trial.
+            proc = subprocess.run([sys.executable,"-B",str(target)], capture_output=True, timeout=8)
+            self.assertNotEqual(proc.returncode,0)
+            self.assertNotIn(b"Traceback",proc.stderr)
+            self.assertNotIn(b"chamber_usb",proc.stderr)
+            manager.remove(target)
+            manager.remove(target)
+            self.assertFalse(target.exists())
+
+    def test_unmanaged_or_modified_file_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)/"tool"
+            for content in (b"foreign",manager.bundle()+b"x"):
+                target.write_bytes(content)
+                self.assertEqual(manager.state(target),"File conflict")
+                with self.assertRaises(RuntimeError):
+                    manager.install(target,manager.bundle())
+                with self.assertRaises(RuntimeError):
+                    manager.remove(target)
+                self.assertEqual(target.read_bytes(),content)
+
+    def test_pro_and_unknown_model_blocked_before_usb(self):
+        for model in (b"F012", b""):
+            with patch.object(s.p.os,"geteuid",create=True,return_value=0), \
+                 patch.object(s.p.subprocess,"check_output",return_value=model), \
+                 self.assertRaisesRegex(RuntimeError,"F008"):
+                s.p.check_model()
+
+    def test_negotiation_only_commits_the_verified_payload(self):
+        for payload in (5120, 1024):
+            controls = []
+            def control(fd, data, selector, read):
+                controls.append((selector, read))
+                if read:
+                    data[2], data[3] = 3, 6
+                    struct.pack_into("<I",data,4,666667)
+                    struct.pack_into("<I",data,22,payload)
+            with patch.dict(sys.modules, {"fcntl":Mock()}), patch.object(s.p,"usb_control",control):
+                if payload == 5120:
+                    self.assertEqual(s.p.negotiate(5,26,{(3,6)})[1], 5120)
+                    self.assertEqual(controls[-1], (2, False))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "maximum payload"):
+                        s.p.negotiate(5,26,{(3,6)})
+                    self.assertNotIn((2,False),controls)
+
+    def test_print_or_heater_blocks_trial(self):
+        import json
+        status = dict(webhooks=dict(state="ready"), print_stats=dict(state="complete"),
+                      idle_timeout=dict(state="Ready"),motor_control=dict(motor_ready=True),
+                      pause_resume=dict(is_paused=False),virtual_sdcard=dict(is_active=False),
+                      extruder=dict(target=0), heater_bed=dict(target=0))
+        status["heater_generic chamber_heater"] = dict(target=0)
+        def fake(*args, **kwargs):
+            return BytesIO(json.dumps({"result":{"status":status}}).encode())
+        with patch.object(s.p,"urlopen",fake):
+            s.p.idle()
+            for obj,key,value in [("extruder","target",140),("print_stats","state","printing"),
+                                  ("virtual_sdcard","is_active",True),("pause_resume","is_paused",True)]:
+                with patch.dict(status[obj], {key:value}),self.assertRaises(RuntimeError):
+                    s.p.idle()
+
+    def test_recovery_rejects_changed_pid_and_unknown_process(self):
+        for during in ({}, {42:123}, {45:123}, {42:201}, {42:102,90:30}):
+            with patch.object(s,"rtc_processes",return_value={42:102,10:200}), \
+                 patch.object(s.p,"stock",return_value=(Path("3"),Path("10"))), \
+                 patch.object(s.os,"pidfd_open",create=True) as op, self.assertRaises(RuntimeError):
+                s.reconcile(during)
+            op.assert_not_called()
+
+    def test_only_confirmed_idle_duplicate_can_be_retired(self):
+        with patch.object(s,"rtc_processes",return_value={42:102,10:200}), \
+             patch.object(s.p,"stock",return_value=(Path("3"),Path("10"))), \
+             patch.object(s,"guard"), patch.object(s,"check_listeners") as check, \
+             patch.object(s.os,"pidfd_open",create=True,return_value=55) as op, \
+             patch.object(s.signal,"pidfd_send_signal",create=True) as stop, \
+             patch.object(s.select,"select",return_value=([55],[],[])), \
+             patch.object(s.os,"close"), patch.object(Path,"read_bytes",return_value=b"/usr/bin/webrtc_local\0"):
+            s.reconcile({42:102})
+            op.assert_called_once_with(42)
+            stop.assert_called_once_with(55,s.signal.SIGTERM)
+            check.side_effect = RuntimeError("viewer")
+            with self.assertRaises(RuntimeError):
+                s.reconcile({42:102})
+            self.assertEqual(stop.call_count,1)
+
+    def test_menu_routing(self):
+        bash = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
+        if not Path(bash).exists():
+            self.skipTest("bash required")
+        script = r"""
+. "$INSTALLER_DIR/installer/detect/features.sh"
+. "$INSTALLER_DIR/installer/menus/extras.sh"
+ui_heading() { echo "$1"; }
+ui_menu_item() { echo "$1 $2"; }
+is_cartographer() { test "$CARTO" = 1; }
+is_stock_probe() { test "$CARTO" = 0; }
+extra_state() { :; }
+has_legacy_axis_twist() { return 1; }
+carto_plate_workflow_state() { :; }
+is_nozzle_usb_cartographer() { return 1; }
+state_not_installed() { :; }
+clear() { :; }
+read_prompt() { read -r "$1" || exit 5; }
+press_enter() { :; }
+confirm() { read -r a && test "$a" = y; }
+chamber_camera_action() { echo "ACTION $1"; }
+migration_mark_component_current() { echo "MARK $1"; }
+menu_extras
+"""
+        for carto in ("0","1"):
+            for model in ("F008","F012",""):
+                plus = model == "F008"
+                proc = subprocess.run([bash,"-c",script],cwd=ROOT,
+                    input=b"12\n1\ny\n2\n2\n3\ny\n0\n0\n" if plus else b"12\n0\n",
+                    env=dict(os.environ, INSTALLER_DIR=ROOT.as_posix(), CARTO=carto, K2_PRINTER_MODEL=model),
+                    capture_output=True,timeout=12)
+                proc.stdout = proc.stdout.decode()
+                self.assertEqual(proc.returncode,0,(proc.stdout,proc.stderr))
+                self.assertEqual("12 Stock Chamber Camera Optimization" in proc.stdout,plus)
+                self.assertEqual(proc.stdout.count("ACTION trial"), 0)
+                self.assertEqual(proc.stdout.count("ACTION install"), int(plus))
+                self.assertEqual(proc.stdout.count("MARK stock-chamber-camera"), int(plus))
+                self.assertEqual(proc.stdout.count("ACTION remove"), int(plus))
+                self.assertEqual(proc.stdout.count("ACTION performance"), 2*int(plus))
+
+
+if __name__ == "__main__":
+    unittest.main()

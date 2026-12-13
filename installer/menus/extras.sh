@@ -357,7 +357,49 @@ menu_3do_camera() {
     done
 }
 
+menu_stock_chamber_camera() {
+    chamber_camera_supported_model || return 0
+    local choice
+    while :; do
+        clear
+        ui_heading 'STOCK CHAMBER CAMERA OPTIMIZATION'
+        printf '\n'
+        chamber_camera_action details || { press_enter; return 1; }
+        printf '\n  Experimental continuous pacing during viewing and printing.\n'
+        printf '  Starts at boot when idle. Restore stock operation to disable.\n\n'
+        ui_menu_item 1 'Install or update optimization'
+        ui_menu_item 2 'View camera performance'
+        ui_menu_item 3 'Restore stock camera operation'
+        printf '\n  0. Back\n\nSelect [0-3]: '
+        read_prompt choice
+        case "$choice" in
+            1)
+                printf '\n  Leave the printer idle, turn off heaters and close camera viewers.\n'
+                printf '  Video will restart. Live viewing, AI and timelapse need testing.\n'
+                confirm 'Enable or update continuous chamber camera pacing?' || continue
+                if chamber_camera_action install; then
+                    migration_mark_component_current stock-chamber-camera ||
+                        warn 'Chamber camera verification incomplete. Review pending updates.'
+                else
+                    warn 'Chamber camera installation failed.'
+                fi
+                ;;
+            2)
+                chamber_camera_action performance || warn 'Could not verify camera performance.'
+                ;;
+            3)
+                confirm 'Idle with viewers closed? Restore stock video and remove pacing?' || continue
+                chamber_camera_action remove || warn 'Stock recovery incomplete. Check camera services before printing.'
+                ;;
+            0|b|B|q|Q|'') return 0 ;;
+            *) continue ;;
+        esac
+        press_enter
+    done
+}
+
 menu_extras() {
+    local chamber_option
     while :; do
         clear
         ui_heading 'OPTIONAL EXTRAS'
@@ -366,6 +408,11 @@ menu_extras() {
         printf '\n Camera\n'
         ui_menu_item 2 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
         ui_menu_item 11 '3DO nozzle camera controls' "$(extra_state 3do-camera)"
+        chamber_option=''
+        if chamber_camera_supported_model; then
+            ui_menu_item 12 'Stock Chamber Camera Optimization' "$(chamber_camera_action state)"
+            chamber_option=',12'
+        fi
         printf '\n Print workflow\n'
         ui_menu_item 3 'KAMP adaptive purge' "$(extra_state kamp-adaptive-purge)"
         if has_legacy_axis_twist; then
@@ -381,7 +428,7 @@ menu_extras() {
             ui_menu_item 9 'JimmyV AI / nozzle USB power protection' "$(if is_nozzle_usb_cartographer; then state_installed; else state_not_installed; fi)"
             printf '\n Batch install\n'
             ui_menu_item 10 'Install multiple optional extras'
-            printf '\n  0. Back\n\nSelect [0-11]: '
+            printf '\n  0. Back\n\nSelect [0-11%s]: ' "$chamber_option"
         else
             ui_menu_item 5 'Plate-aware saved meshes' "$(extra_state plate-aware-mesh)"
             ui_menu_item 6 'Global No-Carto Z Offsets' "$(extra_state global-prtouch-offsets)"
@@ -390,12 +437,13 @@ menu_extras() {
             ui_menu_item 8 'Secure Auth' "$(extra_state secure-auth)"
             printf '\n Batch install\n'
             ui_menu_item 10 'Install multiple optional extras'
-            printf '\n  0. Back\n\nSelect [0-8,10,11]: '
+            printf '\n  0. Back\n\nSelect [0-8,10,11%s]: ' "$chamber_option"
         fi
         read_prompt c
         case "$c" in
             10) run_extras_batch ;;
             11) menu_3do_camera ;;
+            12) menu_stock_chamber_camera ;;
             1) run_extra_name r3men-bed ;;
             2) run_extra_name nozzle-camera ;;
             3) run_extra_name kamp-adaptive-purge ;;

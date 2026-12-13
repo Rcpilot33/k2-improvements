@@ -144,6 +144,20 @@ check_3do_camera_installable() {
     fi
     "${K2_PYTHON:-python3}" -B "$source/camera.py" device >/dev/null
 }
+chamber_camera_supported_model() {
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] &&
+        [ -f "$INSTALLER_DIR/installer/extras/stock-chamber-camera/manage.py" ]
+}
+
+chamber_camera_action() {
+    chamber_camera_supported_model || return 1
+    "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/installer/extras/stock-chamber-camera/manage.py" "$1"
+}
+
+is_stock_chamber_camera() {
+    chamber_camera_action current
+}
+
 is_3do_camera_controls() {
     local custom="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom"
     [ -f "$custom/nozzle_camera_3do.cfg" ] &&

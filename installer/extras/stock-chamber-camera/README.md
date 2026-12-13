@@ -1,0 +1,39 @@
+# Stock Chamber Camera Optimization
+
+Choose **Optional extras > 12. Stock Chamber Camera Optimization**. This experimental K2 Plus extra runs continuously through viewing and printing. It can start after a power cycle. There is no two-minute limit on the installed service.
+
+The normal Fluidd camera registration and WebRTC endpoint stay in place. The extra does not change Klipper, Moonraker, nozzle cameras or the printer configuration. It works independently of the stock probe or Cartographer selection. The menu is hidden on K2 Pro.
+
+**Hardware testing is pending.** Frame delivery to the camera application does not prove live playback, correct AI detection, saved timelapse or a production CPU improvement. Until those are checked, supervise prints directly and do not rely on the camera for monitoring.
+
+## Test procedure
+
+1. Leave the printer idle with all heater targets off. Close Fluidd, Orca and Creality Print. Keep SSH open. Select **View camera performance** for a five-second stock reference.
+2. Select **Install or update optimization**. Chamber video, AI and timelapse are briefly interrupted. Activation requires a single WebRTC listener and at least 60 frame transfers to the stock camera application. The installer enables startup only after this check. Expect **Continuous pacing**.
+3. Select **View camera performance** again. This reads counters without changing the stream. Compare frame rate, USB requests, interrupts, host CPU, available memory and Klipper and Moonraker CPU with the same viewers and display screen.
+4. Check live motion in Fluidd and Orca, disconnect and reconnect, then verify unattended idle stability and startup after a power cycle with viewers closed. Check the menu again after startup. Test a supervised print only after confirming video and recovery. Check the actual recording and AI behavior separately.
+5. To disable and uninstall, close viewers and leave the printer idle. Select **Restore stock camera operation**. Wait for verified stock frames and open the live picture again. If recovery is pending, keep the printer idle, close viewers and retry restore. Do not start a print while recovery is uncertain.
+
+## How it works
+
+The installer requires F008, the stock STD-9613V2 on USB 3-1 with firmware 20240727V003, known camera binaries and hotplug scripts, ARM hard-float support and the verified H.264 1080p15 bulk mode. A pending camera firmware change or unfamiliar setup blocks activation.
+
+The OpenWrt service waits up to 150 seconds at boot for an eligible idle printer with viewers closed. If these conditions are unavailable, it leaves stock capture in place. Use the install option when idle to retry. Active capture does not poll the printer or stop when a print starts.
+
+The reader releases the stock UVC binding only for this device, negotiates the stock mode and paces bulk reads. The unchanged cam_app runs with a private V4L2 adapter. Three 1 MiB buffers in a private RAM-backed directory are mapped by cam_app. It requests frames through a local socket. No video is written to persistent storage by the adapter. The regular camera application still handles its own outputs. The adapter is loaded only for this child process. No system loader settings, kernel files or vendor scripts are changed.
+
+The service reuses a single automatically restarted WebRTC listener or starts a supervised one if absent. A stream error, lost consumer or changed listener triggers stock rebind. A separate helper attempts rebind on unexpected worker exit. No automatic restart loop runs during a print. A busy viewer, ambiguous listener ownership, device replacement or a failed stock restart can require manual recovery. A verified duplicate is retired only when idle with viewers disconnected.
+
+## Updates
+
+**Update installer / apply updates** refreshes only an existing compatible managed package. The migration preserves whether continuous operation was enabled. A diagnostic-only installation requires explicit activation in Optional extras. A camera-only refresh does not request a printer restart. The service, when enabled, may briefly interrupt video. Incomplete verification leaves the update pending. Modified or unrelated files are preserved.
+
+## Development
+
+The installed package is /mnt/UDISK/bin/k2-chamber-pacing.pyz. The service uses /etc/init.d/k2-chamber-pacing and /etc/rc.d/S99k2-chamber-pacing. Runtime state is boot-local. The original bounded reader and PC decoder remain available for development independently of the menu.
+
+Build capture.so from this directory with Zig 0.13.0. The linker map exports only ioctl. Verify the SHA-256 in service.py before packaging.
+
+    zig cc -target arm-linux-gnueabihf.2.28 -mcpu=cortex_a7 -O2 -Wall -Werror -fPIC -shared -Wl,-z,now -Wl,-z,relro -Wl,--version-script=capture.map -s capture.c -o capture.so
+
+Run the offline tests with Python unittest discovery here. PyAV and NumPy enable synthetic H.264 decoding. Unicorn and pyelftools enable ARM emulation of the packaged adapter with simulated libc calls. Neither test uses a printer.

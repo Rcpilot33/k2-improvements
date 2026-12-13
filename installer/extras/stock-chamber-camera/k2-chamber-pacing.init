@@ -1,0 +1,15 @@
+#!/bin/sh /etc/rc.common
+# k2-improvements managed chamber capture v1
+START=99
+STOP=01
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance chamber
+    procd_set_param command /usr/bin/python3 -B /mnt/UDISK/bin/k2-chamber-pacing.pyz run
+    [ "$action" != boot ] || procd_append_param command boot
+    # Give the USB recovery helper time to verify stock hotplug. No restart loop.
+    procd_set_param term_timeout 50
+    procd_set_param stderr 1
+    procd_close_instance
+}
