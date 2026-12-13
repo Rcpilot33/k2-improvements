@@ -190,6 +190,7 @@ fluidd-test-updater-isolation-v8|fluidd|is_fluidd|Keep the stable Fluidd web upd
 fluidd-stable-consolidated-release-v9|fluidd|is_fluidd|Use stable consolidated Fluidd, refresh the K2 bridge and restore normal Fluidd web updates
 fluidd-stable-build-verification-v10|fluidd|is_fluidd|Replace remaining Fluidd test builds with stable releases, including printers that completed the earlier stable migration
 fluidd-filament-bridge-v11|fluidd|is_fluidd|Upgrade Fluidd and the K2 bridge for manual filament assignments, RFID scans and spool selection checks
+fluidd-bridge-notifications-v12|fluidd|is_fluidd|Reduce Moonraker CPU use by skipping fan and filament notifications when no WebSocket clients are connected
 chamber-fan-output-resync-v1|macros|is_macros|Resynchronize the chamber thermostat output after releasing Creality's direct case-fan request
 nozzle-camera-reactor-v1|nozzle-camera|is_nozzle_camera|Refresh the factory camera commands so streaming and automatic shutoff can run during printing
 nozzle-camera-shutoff-v2|nozzle-camera|is_nozzle_camera|Run the ten-minute factory camera shutoff even while print preparation is busy

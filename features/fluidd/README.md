@@ -24,6 +24,11 @@ the installer updater. It installs the combined Fluidd release if needed, update
 the bridge, and participates in the updater's Moonraker restart. Later UI-only
 updates continue through Fluidd's existing Moonraker web updater.
 
+The installer update `fluidd-bridge-notifications-v12` reduces Moonraker CPU
+use when no WebSocket clients are connected. The bridge keeps fan and filament
+readings current while skipping the work of preparing notifications. Fluidd
+requests the latest readings when it reconnects.
+
 ## Update Fluidd from the installer
 
 **A Fluidd web update replaces the dashboard files only.** On a v1.37.6

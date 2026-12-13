@@ -237,6 +237,60 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.server.register_notification.assert_called_once_with(
             'k2_device:status_changed', 'k2_device_status_changed')
 
+    async def test_no_viewers_skip_slot_work_but_keep_native_updates(self):
+        count = self.server.websocket_manager.get_count
+        count.return_value = 0
+        info = slot_info()
+        info['materialBoxs'][1]['materials'][0]['color'] = '#123456'
+        messages = iter([{'boxsInfo': info, 'modelFanPct': 30},
+                         {'printProgress': 45}, {'caseFanPct': 20}])
+        received = {}
+        polled = asyncio.Event()
+        self.ws.write_message.side_effect = lambda _: polled.set()
+
+        async def read_message():
+            await polled.wait()
+            message = next(messages, None)
+            if message is not None:
+                return json.dumps({'params': message})
+            received.update(self.device.raw)
+            self.device.closing = True
+            return None
+
+        self.ws.read_message = read_message
+        with patch.object(bridge, 'websocket_connect', AsyncMock(return_value=self.ws)), \
+                patch.object(bridge, 'revision', wraps=bridge.revision) as revision:
+            await asyncio.wait_for(self.device._connect(), timeout=2)
+            revision.assert_not_called()
+        self.assertEqual(received, {'boxsInfo': info, 'modelFanPct': 30, 'caseFanPct': 20})
+        self.server.send_event.assert_not_called()
+        self.ws.write_message.assert_awaited_with(json.dumps({'method': 'get', 'params': bridge.QUERY}))
+        self.assertEqual(self.device.raw, {})  # Native disconnect clears stale data.
+
+    async def test_status_and_notifications_follow_client_count(self):
+        count = self.server.websocket_manager.get_count
+        count.return_value = 0
+        self.device._notify()
+        self.server.send_event.assert_not_called()
+        self.assertEqual((await self.device._status_request(None))['fans']['model'], 0)
+
+        for clients, speed in ((1, 30), (2, 40), (0, 50), (1, 60)):
+            count.return_value = clients
+            self.device.raw['modelFanPct'] = speed
+            self.server.send_event.reset_mock()
+            self.device._notify()
+            if not clients:
+                self.server.send_event.assert_not_called()
+                continue
+            current = await self.device._status_request(None)
+            self.assertEqual(current['fans']['model'], speed)
+            self.server.send_event.assert_called_once_with('k2_device:status_changed', current)
+
+    def test_missing_client_count_keeps_notifications(self):
+        self.server.websocket_manager = types.SimpleNamespace()
+        self.device._notify()
+        self.server.send_event.assert_called_once_with('k2_device:status_changed', self.device.status())
+
     def test_native_deltas_keep_unchanged_zero_fans_and_idle_flags_valid(self):
         for key in ('state', 'feedState', 'modelFanPct', 'caseFanPct', 'auxiliaryFanPct'):
             self.device.seen[key] = time.monotonic() - 60
