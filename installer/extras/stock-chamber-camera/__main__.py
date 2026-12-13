@@ -461,6 +461,7 @@ def main():
         p.check_model()
         tasks = rtc_processes()
         print("WebRTC processes", sorted(tasks))
+        stock_ready = False
         try:
             cam, rtc = p.stock()
             print("Stock camera PID", cam.name, "managed WebRTC PID", rtc.name)
@@ -469,7 +470,9 @@ def main():
             device = p.identify()
             before = p.uvc_counts(device)
             time.sleep(1)
-            print("Stock frames in one second", p.uvc_counts(device)[0] - before[0])
+            frames = p.uvc_counts(device)[0] - before[0]
+            print("Stock frames in one second", frames)
+            stock_ready = frames > 0 and set(tasks) == {int(rtc.name)} and not PENDING.exists()
         except (OSError, RuntimeError, KeyError, ValueError) as exc:
             print("Stock camera unavailable while pacing or disconnected.", exc)
         try:
@@ -478,6 +481,13 @@ def main():
             print("Idle and viewer checks passed.")
         except (RuntimeError, OSError, KeyError, ValueError) as exc:
             print("Recovery blocked.", exc)
+            return
+        if stock_ready:
+            import service
+            try:
+                service.diagnose_adapter()
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise RuntimeError("Adapter self-test failed. Leave pacing off. %s" % exc) from exc
         return
     if args == ["compatible"]:
         p.check(require_idle=False)

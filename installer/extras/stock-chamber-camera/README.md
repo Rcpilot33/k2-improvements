@@ -9,10 +9,11 @@ The normal Fluidd camera registration and WebRTC endpoint stay in place. The ext
 ## Test procedure
 
 1. Leave the printer idle with all heater targets off. Close Fluidd, Orca and Creality Print. Keep SSH open. Select **View camera performance** for a five-second stock reference.
-2. Select **Install or update optimization**. Chamber video, AI and timelapse are briefly interrupted. Activation requires a single WebRTC listener and at least 60 frame transfers to the stock camera application. The installer enables startup only after this check. Expect **Continuous pacing**.
-3. Select **View camera performance** again. This reads counters without changing the stream. Compare frame rate, USB requests, interrupts, host CPU, available memory and Klipper and Moonraker CPU with the same viewers and display screen.
-4. Check live motion in Fluidd and Orca, disconnect and reconnect, then verify unattended idle stability and startup after a power cycle with viewers closed. Check the menu again after startup. Test a supervised print only after confirming video and recovery. Check the actual recording and AI behavior separately.
-5. To disable and uninstall, use option 3 as described below.
+2. Select **Camera diagnostics and last error**. Look for **Adapter self-test passed** before enabling pacing. With the stock camera healthy, printer idle and viewers closed, this checks the current installer adapter against the printer's own system library. A private RAM file and socket stand in for the camera. Stock video stays running. The previous error for this boot may still appear above the current result.
+3. Select **Install or update optimization**. The service repeats the adapter check before releasing the camera. If this check fails, it leaves stock capture running. A successful handoff briefly interrupts chamber video, AI and timelapse. Activation requires a single WebRTC listener and at least 60 frame transfers to the stock camera application. The installer enables startup only after this check. Expect **Continuous pacing**.
+4. Select **View camera performance** again. This reads counters without changing the stream. Compare frame rate, USB requests, interrupts, host CPU, available memory and Klipper and Moonraker CPU with the same viewers and display screen.
+5. Check live motion in Fluidd and Orca, disconnect and reconnect, then verify unattended idle stability and startup after a power cycle with viewers closed. Check the menu again after startup. Test a supervised print only after confirming video and recovery. Check the actual recording and AI behavior separately.
+6. To disable and uninstall, use option 3 as described below.
 
 ## Recover from the menu
 
@@ -38,6 +39,8 @@ The service reuses a single automatically restarted WebRTC listener or starts a 
 **Update installer / apply updates** delivers the recovery menu even if an earlier installation failed. Reopen the installer after the update. If recovery is pending, use option 3 before attempting a new installation. Automatic package refresh waits for recovery to finish and only applies to compatible managed installations. The migration preserves whether continuous operation was enabled. A diagnostic-only installation requires explicit activation in Optional extras. A camera-only refresh does not request a printer restart. The service, when enabled, may briefly interrupt video. Incomplete verification leaves the update pending. Modified or unrelated files are preserved.
 
 ## Development
+
+The verified K2 Plus ARM glibc 2.29 expects version 3 of the file status interface. The adapter checks both the inherited buffer file and the reopened handle. The self-test exercises initialization, format selection, buffer setup, a single simulated frame request and shutdown. It does not establish that cam_app or the WebRTC viewer can display video.
 
 The installed package is /mnt/UDISK/bin/k2-chamber-pacing.pyz. The service uses /etc/init.d/k2-chamber-pacing and /etc/rc.d/S99k2-chamber-pacing. Runtime state is boot-local. The original bounded reader and PC decoder remain available for development independently of the menu.
 

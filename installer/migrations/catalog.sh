@@ -206,6 +206,7 @@ EOF
         cat <<'EOF'
 stock-chamber-camera-continuous-v1|stock-chamber-camera|is_stock_chamber_camera|Refresh the installed chamber pacing package and preserve continuous mode selection
 stock-chamber-camera-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recover late WebRTC duplicates and retain chamber camera startup errors
+stock-chamber-camera-arm-stat-v1|stock-chamber-camera|is_stock_chamber_camera|Correct the ARM frame file check and test the adapter before releasing stock video
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

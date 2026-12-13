@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,18 @@ _Static_assert(VIDIOC_S_FMT == 0xc0cc5605 && VIDIOC_DQBUF == 0xc0445611 &&
                VIDIOC_REQBUFS == 0xc0145608 && VIDIOC_S_PARM == 0xc0cc5616,
                "Expected K2 32-bit ARM capture ABI");
 
+/* The K2 ARM glibc 2.29 runtime uses the Linux v3 stat layout. The cross
+ * compiler's fstat wrapper selects version 0, rejected with EINVAL by this
+ * firmware. Match the ABI used by the stock cam_app for both descriptors. */
+_Static_assert(sizeof(struct stat) == 88 && offsetof(struct stat, st_ino) == 12 &&
+               offsetof(struct stat, st_mode) == 16 && offsetof(struct stat, st_size) == 44,
+               "Expected K2 ARM Linux v3 stat layout");
+extern int __fxstat(int version, int fd, struct stat *info);
+
+static int camera_stat(int fd, struct stat *info) {
+    return __fxstat(3, fd, info);
+}
+
 static int channel = -1, camera = -1;
 static struct stat backing;
 static unsigned queued, cursor, running, sequence;
@@ -35,7 +48,7 @@ __attribute__((constructor)) static void setup(void) {
     unsetenv("LD_PRELOAD");
     unsetenv("K2_FRAME_FD");
     unsetenv("K2_REQUEST_FD");
-    if (fd < 3 || s < 3 || fstat(fd, &backing) || !S_ISREG(backing.st_mode) ||
+    if (fd < 3 || s < 3 || camera_stat(fd, &backing) || !S_ISREG(backing.st_mode) ||
         backing.st_size != COUNT * SLOT || fcntl(fd, F_SETFD, FD_CLOEXEC) ||
         fcntl(s, F_SETFD, FD_CLOEXEC)) _exit(112);
     channel = s;
@@ -117,7 +130,7 @@ int ioctl(int fd, unsigned long request, ...) {
     va_end(args);
     if (channel >= 0 && camera < 0 && request == VIDIOC_S_FMT) {
         struct stat target;
-        if (!fstat(fd, &target) && target.st_dev == backing.st_dev &&
+        if (!camera_stat(fd, &target) && target.st_dev == backing.st_dev &&
             target.st_ino == backing.st_ino) camera = fd;
     }
     if (fd >= 0 && fd == camera) return capture(request, arg);

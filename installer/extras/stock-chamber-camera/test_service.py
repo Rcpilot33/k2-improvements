@@ -89,7 +89,7 @@ class ContinuousTests(unittest.TestCase):
                                 UVC=root, wait_removed=lambda _: events.append("unbound")))
             stack.enter_context(patch.object(service.signal, "SIGHUP", 1, create=True))
             stack.enter_context(patch.object(service.signal, "signal"))
-            stack.enter_context(patch.object(service.subprocess, "run"))
+            stack.enter_context(patch.object(service, "adapter_check"))
             stack.enter_context(patch.object(service.tempfile, "TemporaryDirectory",
                                              return_value=contextlib.nullcontext(tmp)))
             with self.assertRaisesRegex(RuntimeError, "lost frames"):
@@ -97,6 +97,63 @@ class ContinuousTests(unittest.TestCase):
             self.assertEqual(events, ["unbound", "restore"])
             self.assertFalse(service.HEALTH.exists())
             self.assertIn("lost frames", service.FAILURE.read_text())
+
+    def test_native_check_isolated_and_reports_exit_reason(self):
+        compile(service.PROBE, "probe", "exec")
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(service.socket, AF_UNIX=1, SOCK_SEQPACKET=5, create=True), \
+                patch.object(service.socket, "socketpair") as pair, patch.object(service.subprocess, "run") as run:
+            from unittest.mock import MagicMock
+            parent, peer = MagicMock(), MagicMock()
+            pair.return_value = parent, peer
+            parent.recv.return_value = service.WORD.pack(0)
+            peer.fileno.return_value = 42
+            for i, (code, message) in enumerate([(0, None), (112, "frame file"), (-11, "exited -11"),
+                                                   (1, "bad format"), (0, "Missing adapter")]):
+                work = Path(tmp)/str(i)
+                work.mkdir()
+                run.return_value = Mock(returncode=code, stderr=b"bad format")
+                if i == 4:
+                    parent.recv.return_value = b""
+                with self.assertRaisesRegex(RuntimeError, message) if message else contextlib.nullcontext():
+                    service.adapter_check(work, work/"capture.so")
+                self.assertEqual(run.call_args.args[0][:3], [sys.executable, "-I", "-B"])
+                self.assertEqual(run.call_args.kwargs["pass_fds"][1], 42)
+                self.assertEqual((work/"probe").stat().st_size, 3*service.SLOT)
+
+    def test_failed_self_test_never_releases_stock_camera(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            root = Path(tmp)
+            stack.enter_context(patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}))
+            stack.enter_context(patch.multiple(service, LOCK=root/"lock", FAILURE=root/"error",
+                                firmware=Mock(), adapter_check=Mock(side_effect=RuntimeError("ABI mismatch"))))
+            stack.enter_context(patch.object(service.signal, "SIGHUP", 1, create=True))
+            stack.enter_context(patch.object(service.signal, "signal"))
+            stack.enter_context(patch.object(service.tempfile, "TemporaryDirectory",
+                                             return_value=contextlib.nullcontext(tmp)))
+            release = stack.enter_context(patch.object(api, "tracked_release"))
+            with self.assertRaisesRegex(RuntimeError, "ABI mismatch"):
+                service.run(api, False)
+            release.assert_not_called()
+
+    def test_menu_self_test_only_when_stock_ready(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(sys, "argv", ["camera", "diagnose"]))
+            stack.enter_context(patch.object(api.time, "sleep"))
+            stack.enter_context(patch.multiple(api.p, check_model=Mock(), identify=lambda: 2,
+                                 stock=lambda: (Path("12"), Path("15")),
+                                 uvc_counts=Mock(side_effect=[(0,0), (15,0)]*3)))
+            stack.enter_context(patch.multiple(api, PENDING=Path(tmp)/"pending", guard=Mock(),
+                                check_listeners=Mock(), rtc_processes=lambda: {15: 45}))
+            check = stack.enter_context(patch.object(service, "diagnose_adapter"))
+            api.PENDING.touch()
+            api.main()
+            check.assert_not_called()
+            api.PENDING.unlink()
+            api.main()
+            check.assert_called_once()
+            check.side_effect = RuntimeError("exit 112")
+            with self.assertRaisesRegex(RuntimeError, "Leave pacing off"):
+                api.main()
 
     def test_bundle_contains_verified_abi(self):
         with zipfile.ZipFile(io.BytesIO(manager.bundle())) as z:

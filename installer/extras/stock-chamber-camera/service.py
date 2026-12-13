@@ -21,7 +21,7 @@ HEALTH = Path("/var/run/k2-chamber-pacing.json")
 LOCK = Path("/var/run/k2-chamber-pacing.lock")
 CAM_HASH = "28273d14f09014116165984392123920703ebe42bfd9caaa44918c8be7b7203d"
 RTC_HASH = "1d0f55f03e8ef8ce1ba868a0a700a07dc195a2b5b473480cb53e3938c82de8b3"
-ADAPTER_HASH = "4ea85c86f53f2cd07a0b74e505994d4230f7428de3ce3d987e5b653b16c7e5e5"
+ADAPTER_HASH = "d28f1739c65b6c2fc1f49ff49d15e70ebe59c64580b888367ce24ba2e4cffea8"
 SLOT = 1024 * 1024
 WORD = struct.Struct("<I")
 
@@ -65,6 +65,67 @@ def adapter():
             binary = archive.read("capture.so")
     require(hashlib.sha256(binary).hexdigest() == ADAPTER_HASH, "Adapter checksum mismatch")
     return binary
+
+
+# Load the actual adapter in a separate process. Its constructor can call
+# _exit, so never load it in the installer or camera recovery process.
+# Only a private RAM file and socket are used. No USB or video device opens.
+PROBE = """
+import ctypes, struct, sys
+lib = ctypes.CDLL(sys.argv[1], use_errno=True)
+def control(code, *words):
+    data = ctypes.create_string_buffer(struct.pack('<%dI' % len(words), *words), 204)
+    if lib.ioctl(f.fileno(), ctypes.c_ulong(code), data) != 0:
+        raise OSError(ctypes.get_errno(), 'adapter request 0x%x' % code)
+    return struct.unpack_from('<17I', data)
+with open(sys.argv[2], 'r+b', buffering=0) as f:
+    control(0xc0cc5605, 1, 1920, 1080, 0x34363248)
+    control(0xc0145608, 3, 1, 1)
+    for slot in range(3):
+        buf = [slot, 1] + [0]*10 + [1]
+        control(0xc0445609, *buf)
+        control(0xc044560f, *buf)
+    control(0x40045612, 1)
+    frame = control(0xc0445611, 1)
+    control(0x40045613, 1)
+    if frame[0] != 0 or frame[2] != 1:
+        raise RuntimeError('Invalid test buffer')
+"""
+
+
+def adapter_check(directory, library):
+    with open(directory / "probe", "x+b", buffering=0) as frames:
+        frames.truncate(3*SLOT)
+        parent, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        with parent, peer:
+            parent.settimeout(1)
+            parent.sendall(WORD.pack(1))
+            env = dict(os.environ, K2_FRAME_FD=str(frames.fileno()), K2_REQUEST_FD=str(peer.fileno()))
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-I", "-B", "-c", PROBE, str(library), frames.name],
+                    env=env, pass_fds=(frames.fileno(), peer.fileno()), timeout=6,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("Adapter probe timed out") from None
+            if result.returncode == 112:
+                raise RuntimeError("Adapter rejected the frame file or socket (exit 112)")
+            if result.returncode:
+                lines = result.stderr.decode(errors="replace").splitlines()
+                detail = ascii(lines[-1][:180]) if lines else "no error text"
+                raise RuntimeError("Adapter probe exited %d. %s" % (result.returncode, detail))
+            peer.close()
+            require(parent.recv(8) == WORD.pack(0), "Missing adapter test request")
+
+
+def diagnose_adapter():
+    firmware()
+    with tempfile.TemporaryDirectory(prefix="k2-camera-check-", dir="/tmp") as tmp:
+        directory = Path(tmp)
+        library = directory / "capture.so"
+        library.write_bytes(adapter())
+        adapter_check(directory, library)
+    print("Adapter self-test passed. Stock capture was left running.")
 
 
 def health():
@@ -143,7 +204,15 @@ def camera(directory, library):
                         "-f", "15"], env=env, pass_fds=(frames.fileno(), peer.fileno())) as cam:
                 peer.close()
                 consumer = Consumer(parent, frames.fileno())
-                consumer.request()
+                try:
+                    consumer.request()
+                except (RuntimeError, OSError) as exc:
+                    try:
+                        status = cam.wait(timeout=.25)
+                    except subprocess.TimeoutExpired:
+                        raise RuntimeError("No initial frame request. %s" % exc) from exc
+                    raise RuntimeError("cam_app exited %d before the first frame request. %s" %
+                                       (status, exc)) from exc
                 parent.settimeout(.4)
                 yield cam, consumer
 
@@ -214,9 +283,9 @@ def run(api, boot):
         library = directory / "capture.so"
         library.write_bytes(adapter())
         firmware()
-        # Check the loader first, before interrupting video.
-        subprocess.run(["/lib/ld-linux-armhf.so.3", "--list", str(library)],
-                       check=True, timeout=5, stdout=subprocess.DEVNULL)
+        stage = "adapter self-test before camera release"
+        adapter_check(directory, library)
+        stage = "stock camera checks"
         until = time.monotonic() + (150 if boot else 0)
         while True:
             try:

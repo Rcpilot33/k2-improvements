@@ -34,6 +34,9 @@ class ArmAdapter(unittest.TestCase):
             elif name == "strtol":
                 result = 3 if a == 0x50000 else 4
             elif name == "__fxstat":
+                # The archived ARM glibc rejects v0. Only v3 supplies this
+                # struct layout, both at startup and on the reopened file.
+                self.assertEqual(a, 3, "K2 ARM stat ABI mismatch")
                 vm.mem_write(c, pack(1, 0, 0, b != 9, 0o100600, 1, 0, 0, 0, 0, 0, 3*1024**2))
             elif name == "send":
                 requests.append(struct.unpack("<I", vm.mem_read(b, 4))[0])

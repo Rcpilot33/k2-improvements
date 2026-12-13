@@ -155,7 +155,8 @@ def diagnostics():
         print("Pacing service", "registered" if registered() else "absent")
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print("Cannot verify pacing service", exc)
-    probe("diagnose")
+    if probe("diagnose"):
+        return 1
     if PENDING.exists() and not service.health():
         print("Leave the printer idle with heaters off. Close viewers and choose 3 to restore stock.")
     elif not service.health():
@@ -309,8 +310,7 @@ def main(action):
         check_paths()
         return probe("eligible")
     if action == "diagnostics":
-        diagnostics()
-        return 0
+        return diagnostics() or 0
     if action == "performance":
         return probe("live")
     import fcntl
