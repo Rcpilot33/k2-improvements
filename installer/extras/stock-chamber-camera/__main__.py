@@ -340,29 +340,43 @@ def verify_unique(stock, processes):
         require(found == [int(task.name)], "Check %s process ownership: %s" % (exe, found))
 
 
-def unique_stock():
-    stock = p.stock()
+def _camera_snapshot():
     processes = {}
+    listeners = {}
     for task in Path("/proc").iterdir():
         if task.name.isdigit():
             try:
-                processes[int(task.name)] = os.readlink(task/"exe")
+                program = os.readlink(task / "exe")
+                if program == p.RTC:
+                    fields = (task / "stat").read_text().rsplit(")", 1)[1].split()
+                    listeners[int(task.name)] = int(fields[19])
+                if program == p.CAM or program == p.RTC:
+                    processes[int(task.name)] = program
             except (FileNotFoundError, ProcessLookupError):
                 continue
+    return processes, listeners
+
+
+def camera_snapshot():
+    # A denied PID may itself be a listener. Retry the entire scan so we
+    # never combine stale identities or treat a partial result as empty.
+    for delay in (.02, .08):
+        try:
+            return _camera_snapshot()
+        except PermissionError:
+            time.sleep(delay)
+    return _camera_snapshot()
+
+
+def unique_stock():
+    stock = p.stock()
+    processes, _ = camera_snapshot()
     verify_unique(stock, processes)
 
 
 def rtc_processes():
-    result = {}
-    for task in Path("/proc").iterdir():
-        if task.name.isdigit():
-            try:
-                if os.readlink(task / "exe") == p.RTC:
-                    fields = (task / "stat").read_text().rsplit(")", 1)[1].split()
-                    result[int(task.name)] = int(fields[19])
-            except (FileNotFoundError, ProcessLookupError):
-                continue
-    return result
+    _, listeners = camera_snapshot()
+    return listeners
 
 
 def check_listeners(tasks):

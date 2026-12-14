@@ -17,6 +17,8 @@ The normal Fluidd camera registration and WebRTC endpoint stay in place. The ext
 
 ## Recover from the menu
 
+If diagnostics report a permission error reading `/proc/<pid>/exe`, pacing stopped during a process identity check. The service retries the full scan after 20 ms and again after 80 ms. If access remains denied it stops and attempts stock recovery. Check the recovery state and stock frame count before retrying. Existing installations receive this change through **Update installer / apply updates**.
+
 1. Leave the printer idle with heater targets off. Close all dashboards and camera viewers. Leave the installer open.
 2. Under **Optional extras > 12**, select **4. Camera diagnostics and last error**. This checks service and listener state without changing anything. Look for a running process and its PID, or a stopped service with its exit code. During startup, keep viewers closed and check again after the storage and printer checks finish. Startup and recovery errors from this version are kept separately until the next start or reboot. Previous versions may have lost the original error.
 3. Select **3. Recover stock video and remove pacing**. Confirm once. An absent pacing service is normal after a failed start. The installer can still restore the stock driver and remove a verified idle duplicate listener. It checks that one managed listener remains stable and stock frames advance before clearing pending recovery and removing the managed package.

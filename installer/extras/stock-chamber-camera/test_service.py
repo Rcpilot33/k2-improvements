@@ -115,6 +115,58 @@ exit "$status"
                     self.assertNotIn("run boot", result.stdout)
 
 
+class ProcessScanTests(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.tasks = stack.enter_context(patch.object(Path, "iterdir"))
+        self.link = stack.enter_context(patch.object(os, "readlink"))
+        self.sleep = stack.enter_context(patch.object(api.time, "sleep"))
+        self.stat = stack.enter_context(patch.object(
+            Path, "read_text", return_value="10 (rtc) S " + "0 "*18 + "101"))
+        self.cam, self.rtc, self.other = [Path("/proc")/pid for pid in ("9", "10", "11")]
+
+    def test_transient_denial_discards_partial_scan_and_rechecks_listener(self):
+        self.tasks.side_effect = [[self.rtc, self.other], [self.rtc]]
+        self.link.side_effect = [api.p.RTC, PermissionError(13, "Permission denied", "/proc/11/exe"),
+                                 api.p.RTC]
+        self.stat.side_effect = ["10 (rtc) S " + "0 "*18 + str(t) for t in (101, 202)]
+        self.assertEqual(api.rtc_processes(), {10: 202})
+        self.sleep.assert_called_once()
+
+    def test_denied_pid_can_be_a_duplicate(self):
+        self.tasks.return_value = [self.rtc, self.other]
+        self.link.side_effect = [api.p.RTC, PermissionError(), api.p.RTC, api.p.RTC]
+        self.assertEqual(api.rtc_processes(), {10: 101, 11: 101})
+
+    def test_persistent_denial_never_proves_empty_or_unique(self):
+        self.tasks.return_value = [self.other]
+        self.link.side_effect = PermissionError(13, "Permission denied", "/proc/11/exe")
+        with self.assertRaisesRegex(PermissionError, "/proc/11/exe"):
+            api.rtc_processes()
+        self.tasks.return_value = [self.cam, self.rtc, self.other]
+        self.link.side_effect = [api.p.CAM, api.p.RTC, PermissionError()] * 3
+        with patch.object(api.p, "stock", return_value=(self.cam, self.rtc)), \
+                self.assertRaises(PermissionError):
+            api.unique_stock()
+        self.assertEqual(self.tasks.call_count, 6)
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [.02, .08]*2)
+
+    def test_stock_retry_checks_camera_ownership_again(self):
+        self.tasks.return_value = [self.cam, self.rtc, self.other]
+        self.link.side_effect = [api.p.CAM, api.p.RTC, PermissionError(),
+                                 api.p.CAM, api.p.RTC, api.p.CAM]
+        with patch.object(api.p, "stock", return_value=(self.cam, self.rtc)), \
+                self.assertRaisesRegex(RuntimeError, "process ownership"):
+            api.unique_stock()
+
+    def test_no_wait_on_normal_scan_or_vanished_pid(self):
+        self.tasks.return_value = [self.cam, self.rtc, self.other]
+        self.link.side_effect = [api.p.CAM, api.p.RTC, ProcessLookupError()]
+        self.assertEqual(api.rtc_processes(), {10: 101})
+        self.sleep.assert_not_called()
+
+
 class ContinuousTests(unittest.TestCase):
     def test_two_hours_of_pacing_with_pts_wrap_and_clock_skew(self):
         stream = api.Stream(5120, 1/15, lambda data: None, continuous=True)
