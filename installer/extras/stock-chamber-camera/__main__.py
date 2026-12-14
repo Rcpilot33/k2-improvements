@@ -39,6 +39,9 @@ class Stream:
         self.catch_up_by = None
         self.late = 0
         self.sink_ms = self.max_sink_ms = 0
+        self.full_blocks = False
+        self.pending_boundary = False
+        self.confirmed_boundaries = 0
 
     def timing(self, now, pts_step):
         """Only continuous capture can recover an isolated host scheduling delay."""
@@ -67,6 +70,53 @@ class Stream:
             self.catch_up_by = None
         return False
 
+    def check_boundary(self, buf, n, now):
+        """Resolve the STD-9613V2 header-only FID toggle after full payloads."""
+        c = self.counts
+        flags = buf[1]
+        fid = flags & 1
+        stamp = struct.unpack_from("<I", buf, 2)[0] if buf[0] == 12 else None
+        if self.pending_boundary:
+            require(now - c.start < 1.7*c.period, "Timed out confirming empty FID toggle")
+        if c.start is None:
+            self.full_blocks = True
+        elif (self.full_blocks and n == 12 and n < len(buf) and buf[0] == 12
+              and flags == (0x8c | (1-c.fid)) and stamp == c.frame_pts):
+            # No EOF bit. Do not emit, discard or append to the frame yet.
+            self.pending_boundary = True
+            c.reads += 1
+            c.empty += 1
+            self.recent.append((round(now, 6), n, flags, stamp, c.fid, c.size, int(c.check_queue)))
+            return True
+        elif self.pending_boundary:
+            require(stamp is not None and flags & 0xfc == 0x8c,
+                    "Unexpected header after empty FID toggle")
+            if fid == c.fid:
+                # The old frame continued or supplied its explicit EOF.
+                require(stamp == c.frame_pts, "Timestamp changed within pending frame")
+                if n > 12 or flags & 2:
+                    self.pending_boundary = False
+            else:
+                # A new data-bearing payload must confirm the switch. Keep
+                # this payload out of the old frame and parse it exactly once.
+                step = (stamp - c.frame_pts) & 0xffffffff
+                require(n > 12 and 65000 <= step <= 68000,
+                        "Unconfirmed frame boundary after empty FID toggle")
+                checking = c.check_queue
+                delay = c.finish(now)
+                self.deliver(now, checking, delay)
+                self.confirmed_boundaries += 1
+                self.pending_boundary = False
+                # The empty header already established an idle queue boundary.
+                c.check_queue = False
+                self.queued = 0
+                self.full_blocks = True
+        if n > buf[0]:
+            self.full_blocks = (self.full_blocks and n == c.maximum == 5120 and
+                                stamp is not None and flags == (0x8c | fid) and
+                                (c.start is None or stamp == c.frame_pts))
+        return False
+
     def feed(self, buf, n, now):
         c = self.counts
         require(0 <= n <= len(buf) and c.length + n <= c.maximum, "USB overrun")
@@ -75,6 +125,8 @@ class Stream:
             offset = buf[0]
             require(2 <= offset <= n and (not buf[1] & 4 or offset >= 6),
                     "Truncated header")
+            if self.continuous and self.check_boundary(buf, n, now):
+                return .001
         require(len(self.frame) + n - offset <= LIMIT, "Frame too large")
         self.frame.extend(memoryview(buf)[offset:n])
         before, checking = c.frames, c.check_queue
@@ -89,46 +141,51 @@ class Stream:
                 fid_change_before_eof=c.missing, last_pts=self.last_pts,
                 extra_queued=c.extra_frames, recent=list(self.recent))))
         if c.frames != before:
-            pts = c.pts[-1]
-            require(pts is not None and self.frame, "Missing timestamp or data")
-            if checking:
-                self.queued += 1
-                self.peak_queue = max(self.queued, self.peak_queue)
-                require(self.queued <= 1, "More than one extra queued frame")
-            if self.last_pts is None:
-                self.first_time = c.last_start
-            else:
-                step = (pts - self.last_pts) & 0xffffffff
-                require(65000 <= step <= 68000 and c.fids[-1] != c.fids[-2],
-                        "Timestamp gap or repeated FID")
-                self.elapsed_pts += step
-                if self.timing(now, step):
-                    delay = 0
-            self.last_pts = pts
-            # The tested camera firmware produced a 66666-tick interval at 15 fps.
-            # Anchor on a rolling window so oscillator error cannot accumulate
-            # over a long print. Queue and per-frame gap limits stay active.
-            if self.anchor is None:
-                self.anchor = self.first_time
-            skew = c.last_start - self.anchor - self.elapsed_pts / 1e6
-            if self.elapsed_pts >= 30_000_000:
-                self.anchor, self.elapsed_pts = c.last_start, 0
-            self.peak_lag = max(self.peak_lag, skew)
-            self.peak_lead = max(self.peak_lead, -skew)
-            require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")
-            record = HEADER.pack(b"K2CF", c.frames, pts, len(self.frame),
-                                 c.last_start, now) + self.frame
-            if self.continuous:
-                start = time.monotonic()
-                self.sink(record)
-                self.sink_ms = (time.monotonic() - start)*1000
-                self.max_sink_ms = max(self.max_sink_ms, self.sink_ms)
-            else:
-                self.sink(record)
-            self.delivered += 1
-            self.frame.clear()
+            delay = self.deliver(now, checking, delay)
         if not c.check_queue:
             self.queued = 0
+        return delay
+
+    def deliver(self, now, checking, delay):
+        c = self.counts
+        pts = c.pts[-1]
+        require(pts is not None and self.frame, "Missing timestamp or data")
+        if checking:
+            self.queued += 1
+            self.peak_queue = max(self.queued, self.peak_queue)
+            require(self.queued <= 1, "More than one extra queued frame")
+        if self.last_pts is None:
+            self.first_time = c.last_start
+        else:
+            step = (pts - self.last_pts) & 0xffffffff
+            require(65000 <= step <= 68000 and c.fids[-1] != c.fids[-2],
+                    "Timestamp gap or repeated FID")
+            self.elapsed_pts += step
+            if self.timing(now, step):
+                delay = 0
+        self.last_pts = pts
+        # The tested camera firmware produced a 66666-tick interval at 15 fps.
+        # Anchor on a rolling window so oscillator error cannot accumulate
+        # over a long print. Queue and per-frame gap limits stay active.
+        if self.anchor is None:
+            self.anchor = self.first_time
+        skew = c.last_start - self.anchor - self.elapsed_pts / 1e6
+        if self.elapsed_pts >= 30_000_000:
+            self.anchor, self.elapsed_pts = c.last_start, 0
+        self.peak_lag = max(self.peak_lag, skew)
+        self.peak_lead = max(self.peak_lead, -skew)
+        require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")
+        record = HEADER.pack(b"K2CF", c.frames, pts, len(self.frame),
+                             c.last_start, now) + self.frame
+        if self.continuous:
+            start = time.monotonic()
+            self.sink(record)
+            self.sink_ms = (time.monotonic() - start)*1000
+            self.max_sink_ms = max(self.max_sink_ms, self.sink_ms)
+        else:
+            self.sink(record)
+        self.delivered += 1
+        self.frame.clear()
         return delay
 
 

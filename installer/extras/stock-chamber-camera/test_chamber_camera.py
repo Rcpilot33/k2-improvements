@@ -44,6 +44,10 @@ def uvc(i, data=b"xyz", end=True, pts=None):
     return struct.pack("<BBI", 6, 4 | (2 if end else 0) | i % 2, stamp & 0xffffffff) + data
 
 
+def stock_packet(flags, stamp, data=b""):
+    return struct.pack("<BBI6x", 12, flags, stamp & 0xffffffff) + data
+
+
 def feed(stream, payload, when):
     return stream.feed(payload+bytes(16), len(payload), when)
 
@@ -118,6 +122,69 @@ class StreamTest(unittest.TestCase):
                         feed(st, uvc(idx), 10+seconds)
                         if st.counts.check_queue and reason != "queued":
                             feed(st, b"\x02\x00", 10+seconds+.0001)
+
+    def test_rc1_exact_multiple_waits_for_confirmation(self):
+        # Replay the observed final payloads. The following frame is synthetic.
+        frames = []
+        st = s.Stream(5120, PERIOD, frames.append, continuous=True)
+        for i in range(1279):
+            now = 11393.321 - (1279-i)*PERIOD
+            pts = 2797998993 - (1279-i)*66666
+            feed(st, stock_packet(142 | i%2, pts, b"prev"), now)
+            if st.counts.check_queue:
+                feed(st, b"\x02\x00", now+.0001)
+        pts = 2797998993
+        blocks = [bytes([i])*5108 for i in range(10)]
+        for i, block in enumerate(blocks):
+            feed(st, stock_packet(141, pts, block), 11393.321+i*.0005)
+        for when in [11393.325946, 11393.327, 11393.350]:
+            feed(st, stock_packet(140, pts), when)
+            self.assertEqual(len(frames), 1279)
+        self.assertEqual(st.counts.size, 51080)
+        feed(st, stock_packet(142, pts+66666, b"next"), 11393.321+PERIOD)
+        self.assertEqual(len(frames), 1281)
+        self.assertEqual(st.confirmed_boundaries, 1)
+        self.assertEqual(frames[-2][s.HEADER.size:], b"".join(blocks))
+        self.assertEqual(frames[-1][s.HEADER.size:], b"next")
+        self.assertEqual(st.counts.missing, 0)
+        self.assertFalse(st.pending_boundary or st.counts.check_queue)
+
+    def test_empty_toggle_can_be_followed_by_actual_eof_or_more_data(self):
+        for tail in (b"", b"tail"):
+            frames = []
+            st = s.Stream(5120, PERIOD, frames.append, continuous=True)
+            feed(st, stock_packet(140, 100, bytes(5108)), 1)
+            feed(st, stock_packet(141, 100), 1.001)
+            self.assertFalse(frames)
+            feed(st, stock_packet(142, 100, tail), 1.002)
+            self.assertEqual(frames[0][s.HEADER.size:], bytes(5108)+tail)
+            self.assertFalse(st.pending_boundary or st.confirmed_boundaries)
+
+    def test_unconfirmed_toggle_never_delivers_partial_video(self):
+        for flags, pts, data, elapsed in [
+                (143, 100, b"same", PERIOD), (143, 133432, b"lost", PERIOD),
+                (143, 66766, b"", PERIOD), (142, 101, b"changed", PERIOD),
+                (207, 66766, b"error", PERIOD), (143, 66766, b"late", .2)]:
+            with self.subTest(flags=flags, pts=pts, elapsed=elapsed):
+                sink = Mock()
+                st = s.Stream(5120, PERIOD, sink, continuous=True)
+                feed(st, stock_packet(140, 100, bytes(5108)), 1)
+                feed(st, stock_packet(141, 100), 1.001)
+                with self.assertRaises(RuntimeError):
+                    feed(st, stock_packet(flags, pts, data), 1+elapsed)
+                sink.assert_not_called()
+
+    def test_only_exact_full_payloads_allow_empty_toggle(self):
+        for continuous, size, flags, stamp, data in [
+                (True, 5107, 141, 100, b""), (True, 5108, 141, 101, b""),
+                (True, 5108, 141, 100, b"unexpected"), (True, 5108, 205, 100, b""),
+                (False, 5108, 141, 100, b"")]:
+            sink = Mock()
+            st = s.Stream(5120, PERIOD, sink, continuous=continuous)
+            feed(st, stock_packet(140, 100, bytes(size)), 1)
+            with self.assertRaisesRegex(RuntimeError, "UVC stop"):
+                feed(st, stock_packet(flags, stamp, data), 1.001)
+            sink.assert_not_called()
 
     def test_error_flag_is_distinct(self):
         payload = bytearray(uvc(0, b"private"))
@@ -212,6 +279,7 @@ class StreamTest(unittest.TestCase):
                        "x264-params":"keyint=30:repeat-headers=1"}
         picture = np.full((1620,1920),128,dtype=np.uint8)
         count = 1800
+        self.stream = s.Stream(5120, PERIOD, self.output.write, continuous=True)
         for i in range(count):
             left = i*17 % 1600
             picture[:1080] = 32
@@ -222,8 +290,18 @@ class StreamTest(unittest.TestCase):
             self.assertEqual(len(packets), 1)
             frame_bytes = bytes(packets[0])
             now = 10 + i*PERIOD + (i%4)*.0002
-            for off in range(0,len(frame_bytes),5114):
-                payload = uvc(i,frame_bytes[off:off+5114],off+5114>=len(frame_bytes))
+            if i == 1279:
+                # Pad an encoded frame to the observed size with an H.264 filler NAL.
+                filler = b"\x00\x00\x00\x01\x0c" + b"\xff"*(51080-len(frame_bytes)-6) + b"\x80"
+                frame_bytes += filler
+                self.assertEqual(len(frame_bytes), 51080)
+                for off in range(0, 51080, 5108):
+                    feed(self.stream, stock_packet(141, i*66666, frame_bytes[off:off+5108]), now)
+                feed(self.stream, stock_packet(140, i*66666), now+.004)
+                continue
+            for off in range(0,len(frame_bytes),5108):
+                flags = 140 | i%2 | (2 if off+5108 >= len(frame_bytes) else 0)
+                payload = stock_packet(flags, i*66666, frame_bytes[off:off+5108])
                 delay = feed(self.stream,payload,now)
             if self.stream.counts.check_queue:
                 delay = feed(self.stream,b"\x02\x00",now)
@@ -237,6 +315,7 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(result["decoded"],count)
         self.assertGreater(result["changed_thumbnails"],1700)
         self.assertEqual(self.stream.counts.checks,225)
+        self.assertEqual(self.stream.confirmed_boundaries,1)
 
 
 

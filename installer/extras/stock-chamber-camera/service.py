@@ -268,6 +268,7 @@ def health_worker(check):
         try:
             updates.put_nowait(dict(at=time.monotonic(), frames=stream.delivered,
                                     max_gap_ms=round(stream.counts.max_gap*1000, 1),
+                                    confirmed_boundaries=stream.confirmed_boundaries,
                                     late=stream.late, max_delivery_ms=round(stream.max_sink_ms, 1)))
         except queue.Full:
             raise RuntimeError("Camera health check stalled") from None
@@ -375,6 +376,9 @@ def action(name, api):
         if "late" in last:
             print("Since startup: %d late frames, longest gap %.1f ms, slowest delivery %.1f ms" %
                   (last["late"], last["max_gap_ms"], last["max_delivery_ms"]))
+        if "confirmed_boundaries" in last:
+            print("Frame boundaries confirmed after empty headers: %d" %
+                  last["confirmed_boundaries"])
         p.resources(before, after)
         return
     if name == "verify-stock":

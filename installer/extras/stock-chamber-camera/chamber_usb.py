@@ -232,37 +232,41 @@ class Payloads:
         else:
             self.empty += 1
         if self.flags & 2 and self.start is not None:
-            self.frames += 1
-            self.pts.append(self.frame_pts)
-            self.fids.append(self.fid)
-            self.times.append(self.start)
-            self.max_size = max(self.max_size, self.size)
-            if self.last_start is not None:
-                self.max_gap = max(self.max_gap, self.start - self.last_start)
-            self.last_start = self.start
-            self.start, self.size = None, 0
-            if self.paced:
-                if self.check_queue:
-                    self.extra_frames += 1
-                    return 0
-                # Anchor to the measured stream period, not the end of each read.
-                # Re-anchor if a slow frame would otherwise make us fall behind.
-                if self.deadline is None or self.last_start > self.deadline + .004:
-                    self.deadline = self.last_start + .0008
-                self.deadline += self.period
-                # Every eight frames, look once for a pending frame. Drain
-                # contiguous data until the camera first returns a bare header.
-                # These checks count toward the reported empty traffic.
-                if self.frames % 8 == 0:
-                    self.check_queue = True
-                    self.checks += 1
-                    return 0
-                return max(0, self.deadline - now)
+            return self.finish(now)
         if self.paced and not size:
             if self.check_queue and self.start is None:
                 self.check_queue = False
                 return max(0, self.deadline - now)
             return .001 if self.start is None else .00025
+        return 0
+
+    def finish(self, now):
+        self.frames += 1
+        self.pts.append(self.frame_pts)
+        self.fids.append(self.fid)
+        self.times.append(self.start)
+        self.max_size = max(self.max_size, self.size)
+        if self.last_start is not None:
+            self.max_gap = max(self.max_gap, self.start - self.last_start)
+        self.last_start = self.start
+        self.start, self.size = None, 0
+        if self.paced:
+            if self.check_queue:
+                self.extra_frames += 1
+                return 0
+            # Anchor to the measured stream period, not the end of each read.
+            # Re-anchor if a slow frame would otherwise make us fall behind.
+            if self.deadline is None or self.last_start > self.deadline + .004:
+                self.deadline = self.last_start + .0008
+            self.deadline += self.period
+            # Every eight frames, look once for a pending frame. Drain
+            # contiguous data until the camera first returns a bare header.
+            # These checks count toward the reported empty traffic.
+            if self.frames % 8 == 0:
+                self.check_queue = True
+                self.checks += 1
+                return 0
+            return max(0, self.deadline - now)
         return 0
 
     def valid(self, duration):

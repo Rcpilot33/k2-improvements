@@ -34,6 +34,8 @@ The reader releases the stock UVC binding only for this device, negotiates the s
 
 The USB reader keeps camera timestamps, frame IDs and queue depth under continuous checks. At 15 fps, a host gap of about 113 to 180 ms triggers an immediate queue check. The reader must catch up within the next two frames. It stops for a longer gap, repeated delays within 15 frames, missing camera timestamps, lost frames or excessive backlog. Process checks and status updates run separately from frame delivery. **View camera performance** reports the running late-frame count, longest host gap and slowest delivery to cam_app.
 
+On the verified STD-9613V2, an empty 12-byte header can toggle the frame ID after a run of full 5120-byte USB payloads with the same camera timestamp. Continuous capture holds that frame until the original frame resumes or a data packet confirms the new ID and the next timestamp. It stops on ambiguous or late confirmation. **View camera performance** counts boundaries confirmed this way. A smooth picture alone cannot confirm pacing because stock video can resume after a service failure. If the menu shows recovery pending, check option 4 before retrying.
+
 The service reuses a single automatically restarted WebRTC listener or starts a supervised one if absent. A stream error, lost consumer or changed listener triggers stock rebind. A separate helper attempts rebind on unexpected worker exit. No automatic restart loop runs during a print. A busy viewer, ambiguous listener ownership, device replacement or a failed stock restart can require manual recovery. A verified duplicate is retired only when idle with viewers disconnected.
 
 ## Updates
