@@ -224,23 +224,47 @@ def viewer(api):
     # Stock firmware can launch its own listener during the handoff. Reuse it.
     # Never take ownership of, or send a signal to, an unknown process here.
     with contextlib.ExitStack() as stack:
+        fallback = None
         until = time.monotonic() + 5
         while not api.rtc_processes() and time.monotonic() < until:
             require(not p.STOP, "Cancelled")
             time.sleep(.2)
+        require(not p.STOP, "Cancelled")
         if not api.rtc_processes():
-            stack.enter_context(child([p.RTC]))
+            fallback = stack.enter_context(child([p.RTC]))
         until = time.monotonic() + 5
+        survivor = previous = None
         while True:
+            require(not p.STOP, "Cancelled")
             tasks = api.rtc_processes()
-            require(len(tasks) <= 1, "Multiple WebRTC processes")
+            require(survivor is None or tasks == survivor, "WebRTC changed after handoff")
+            if len(tasks) > 1:
+                require(len(tasks) == 2 and fallback is not None and
+                        fallback.pid in tasks and fallback.poll() is None,
+                        "Multiple WebRTC processes without a verified fallback: %s" % sorted(tasks))
             if tasks:
                 try:
                     api.check_listeners(tasks)
-                    break
                 except RuntimeError:
-                    pass
-            require(time.monotonic() < until and not p.STOP, "No idle WebRTC listener")
+                    previous = None
+                else:
+                    if len(tasks) == 2:
+                        # Firmware raced our launch. Recheck both idle sockets and
+                        # start ticks before releasing only our own Popen child.
+                        api.guard()
+                        require(api.rtc_processes() == tasks and fallback.poll() is None,
+                                "WebRTC changed during startup handoff")
+                        api.check_listeners(tasks)
+                        survivor = {pid: tick for pid, tick in tasks.items() if pid != fallback.pid}
+                        stack.close()
+                        fallback = previous = None
+                    elif previous == tasks:
+                        break
+                    else:
+                        previous = tasks
+            else:
+                previous = None
+            require(time.monotonic() < until, "No stable idle WebRTC listener")
             time.sleep(.2)
         yield tasks
 

@@ -17,6 +17,8 @@ The normal Fluidd camera registration and WebRTC endpoint stay in place. The ext
 
 ## Recover from the menu
 
+During startup the service waits for a firmware WebRTC listener before launching a fallback. If both start together, the service checks that the printer and both listeners are idle, closes only the fallback it launched, and verifies the remaining listener twice. If ownership is unclear or the remaining process changes, activation stops and the service attempts stock recovery. Leave viewers closed while updating. A pending update can be retried through **Update installer / apply updates** once stock recovery is clear.
+
 If diagnostics report a permission error reading `/proc/<pid>/exe`, pacing stopped during a process identity check. The service retries the full scan after 20 ms and again after 80 ms. If access remains denied it stops and attempts stock recovery. Check the recovery state and stock frame count before retrying. Existing installations receive this change through **Update installer / apply updates**.
 
 1. Leave the printer idle with heater targets off. Close all dashboards and camera viewers. Leave the installer open.

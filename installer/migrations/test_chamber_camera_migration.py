@@ -16,7 +16,9 @@ TIMING = "stock-chamber-camera-timing-v1"
 BOUNDARY = "stock-chamber-camera-boundary-v1"
 QUEUE = "stock-chamber-camera-queue-v1"
 BOOT = "stock-chamber-camera-boot-v1"
-ID = "stock-chamber-camera-process-scan-v1"
+PROCESS_SCAN = "stock-chamber-camera-process-scan-v1"
+ID = "stock-chamber-camera-webrtc-start-v1"
+ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN, ID]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -87,11 +89,11 @@ migration_mark_component_current stock-chamber-camera
 cat "$MIGRATION_COMPLETED"
 test -z "$(migration_pending_components)"
 ''')
-        self.assertEqual(out.splitlines(), [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, ID])
+        self.assertEqual(out.splitlines(), ALL_IDS)
 
     def test_existing_install_retry_and_completed_migration(self):
-        for carto in ("0","1"):
-            with self.subTest(carto=carto):
+        for carto, scan_done in (("0","0"), ("0","1"), ("1","0"), ("1","1")):
+            with self.subTest(carto=carto, scan_done=scan_done):
                 out = self.run_case(r'''
 echo stock-chamber-camera-continuous-v1 > "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-recovery-v1 >> "$MIGRATION_COMPLETED"
@@ -100,6 +102,9 @@ echo stock-chamber-camera-timing-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-boundary-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-queue-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-boot-v1 >> "$MIGRATION_COMPLETED"
+if test "$SCAN_DONE" = 1; then
+    echo stock-chamber-camera-process-scan-v1 >> "$MIGRATION_COMPLETED"
+fi
 test "$(migration_pending_components)" = stock-chamber-camera
 FAIL=1
 if migration_apply_components "$MIGRATION_STATE_DIR/plan"; then exit 8; fi
@@ -112,16 +117,10 @@ VERIFY=1
 migration_apply_components "$MIGRATION_STATE_DIR/plan"
 test -z "$(migration_pending_components)"
 cat "$MIGRATION_COMPLETED"
-''', CARTO=carto)
-                self.assertIn("\n".join([FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, ID]), out)
-                self.assertEqual(out.count(BOOT), 1)
-                self.assertEqual(out.count(QUEUE), 1)
-                self.assertEqual(out.count(BOUNDARY), 1)
-                self.assertEqual(out.count(TIMING), 1)
-                self.assertEqual(out.count(ARM), 1)
-                self.assertEqual(out.count(RECOVERY), 1)
-                self.assertEqual(out.count(FIRST), 1)
-                self.assertEqual(out.count(ID),1)
+''', CARTO=carto, SCAN_DONE=scan_done)
+                self.assertIn("\n".join(ALL_IDS), out)
+                for migration in ALL_IDS:
+                    self.assertEqual(out.count(migration), 1)
                 self.assertEqual(out.count("refresh"),3)
 
     def test_already_completed_skips_hardware_checks(self):
@@ -134,6 +133,7 @@ echo stock-chamber-camera-boundary-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-queue-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-boot-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-process-scan-v1 >> "$MIGRATION_COMPLETED"
+echo stock-chamber-camera-webrtc-start-v1 >> "$MIGRATION_COMPLETED"
 chamber_camera_action() { touch "$MIGRATION_STATE_DIR/probed"; return 0; }
 test -z "$(migration_pending_components)"
 test ! -e "$MIGRATION_STATE_DIR/probed"

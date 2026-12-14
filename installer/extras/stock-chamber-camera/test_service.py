@@ -167,6 +167,88 @@ class ProcessScanTests(unittest.TestCase):
         self.sleep.assert_not_called()
 
 
+class ViewerStartupTests(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.now = 0
+        self.launched = self.closed = 0
+        self.proc = Mock(pid=31)
+        self.proc.poll.return_value = None
+        self.stock = {30: 100}
+        self.both = {30: 100, 31: 101}
+        self.api = Mock()
+        self.api.rtc_processes.side_effect = self.scan
+        self.after_launch = lambda: self.stock if self.closed else self.both
+        stack.enter_context(patch.object(service, "child", self.child))
+        stack.enter_context(patch.object(service, "time", monotonic=lambda: self.now,
+                                         sleep=self.sleep))
+        stack.enter_context(patch.object(service.p, "STOP", False))
+
+    def sleep(self, delay):
+        self.now += delay
+        self.assertLess(self.now, 11, "startup must be bounded")
+
+    @contextlib.contextmanager
+    def child(self, argv):
+        self.assertEqual(argv, [service.p.RTC])
+        self.launched += 1
+        try:
+            yield self.proc
+        finally:
+            self.closed += 1
+
+    def scan(self):
+        return self.after_launch() if self.launched else {}
+
+    def test_late_firmware_listener_replaces_only_our_fallback(self):
+        with service.viewer(self.api) as active:
+            self.assertEqual(active, self.stock)
+            self.assertEqual((self.launched, self.closed), (1, 1))
+            self.api.guard.assert_called()
+            self.api.check_listeners.assert_any_call(self.both)
+            self.api.check_listeners.assert_called_with(self.stock)
+        self.assertEqual(self.closed, 1)
+
+    def test_fallback_alone_stays_open_until_capture_finishes(self):
+        self.after_launch = lambda: {31: 101}
+        with service.viewer(self.api) as active:
+            self.assertEqual(active, {31: 101})
+            self.assertEqual(self.closed, 0)
+        self.assertEqual(self.closed, 1)
+
+    def test_late_duplicate_after_first_single_scan(self):
+        snapshots = iter([{31: 101}, self.both])
+        self.after_launch = lambda: self.stock if self.closed else next(snapshots, self.both)
+        with service.viewer(self.api) as active:
+            self.assertEqual(active, self.stock)
+            self.assertEqual(self.closed, 1)
+
+    def test_two_foreign_processes_are_never_adopted(self):
+        self.api.rtc_processes.side_effect = lambda: self.both
+        with self.assertRaisesRegex(RuntimeError, "Multiple WebRTC"), service.viewer(self.api):
+            self.fail("adopted an ambiguous listener")
+        self.assertEqual(self.launched, 0)
+
+    def test_reject_changed_survivor_even_if_pid_matches(self):
+        self.after_launch = lambda: {30: 105} if self.closed else self.both
+        with self.assertRaisesRegex(RuntimeError, "changed"), service.viewer(self.api):
+            self.fail("adopted a replacement listener")
+
+    def test_refuse_exited_child_busy_viewer_or_changed_identity(self):
+        for case in ("exited", "busy", "changed", "not idle"):
+            with self.subTest(case=case):
+                self.now = self.launched = self.closed = 0
+                self.proc.poll.return_value = 1 if case == "exited" else None
+                self.api.check_listeners.side_effect = RuntimeError("busy") if case == "busy" else None
+                self.api.guard.side_effect = RuntimeError("not idle") if case == "not idle" else None
+                snapshots = iter([self.both])
+                self.after_launch = lambda: next(snapshots, {30: 102, 31: 101}) if case == "changed" else self.both
+                with self.assertRaises(RuntimeError), service.viewer(self.api):
+                    self.fail("accepted an unverified listener")
+                self.assertEqual((self.launched, self.closed), (1, 1))
+
+
 class ContinuousTests(unittest.TestCase):
     def test_two_hours_of_pacing_with_pts_wrap_and_clock_skew(self):
         stream = api.Stream(5120, 1/15, lambda data: None, continuous=True)
