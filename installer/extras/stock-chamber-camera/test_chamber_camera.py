@@ -87,6 +87,38 @@ class StreamTest(unittest.TestCase):
                     if st.counts.check_queue:
                         feed(st, b"\x02\x00", 10+i*step+.0001)
 
+    def test_continuous_recovers_one_late_host_read_without_loss(self):
+        frames = []
+        st = s.Stream(5120, PERIOD, frames.append, continuous=True)
+        feed(st, uvc(0), 10)
+        self.assertEqual(feed(st, uvc(1), 10.125), 0)
+        self.assertTrue(st.counts.check_queue)
+        feed(st, uvc(2), 10.134)
+        feed(st, b"\x02\x00", 10.135)
+        feed(st, uvc(3), 10.2)
+        self.assertIsNone(st.catch_up_by)
+        self.assertEqual(st.late, 1)
+        self.assertEqual([s.HEADER.unpack_from(item)[1] for item in frames], [1, 2, 3, 4])
+        self.assertAlmostEqual(st.counts.max_gap, .125)
+        feed(st, uvc(4), 10.2667)
+        self.assertEqual(st.delivered, 5)
+
+    def test_continuous_rejects_lost_or_persistently_late_frames(self):
+        for sequence, reason in [
+                ([(1, .19)], "Frame gap"),
+                ([(1, .125), (2, .19), (3, .26)], "did not recover"),
+                ([(1, .125), (2, .134), (3, .20), (4, .32)], "Frame gap"),
+                ([(2, .125)], "Timestamp gap"),
+                ([(1, .125), (2, .134), (3, .135)], "queued")]:
+            with self.subTest(reason=reason):
+                st = s.Stream(5120, PERIOD, lambda record: None, continuous=True)
+                feed(st, uvc(0), 10)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    for idx, seconds in sequence:
+                        feed(st, uvc(idx), 10+seconds)
+                        if st.counts.check_queue and reason != "queued":
+                            feed(st, b"\x02\x00", 10+seconds+.0001)
+
     def test_error_flag_is_distinct(self):
         payload = bytearray(uvc(0, b"private"))
         payload[1] |= 64

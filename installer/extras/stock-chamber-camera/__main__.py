@@ -24,7 +24,7 @@ PENDING = Path("/var/run/k2-chamber-pacing.pending")
 
 class Stream:
     """Mirror the prototype's payload boundaries and preserve its read deadlines."""
-    def __init__(self, maximum, period, sink):
+    def __init__(self, maximum, period, sink, continuous=False):
         self.counts = p.Payloads(maximum, period, True)
         self.frame = bytearray()
         self.sink = sink
@@ -34,6 +34,38 @@ class Stream:
         self.queued = self.peak_queue = 0
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
         self.delivered = 0
+        self.continuous = continuous
+        self.last_delay_frame = None
+        self.catch_up_by = None
+        self.late = 0
+        self.sink_ms = self.max_sink_ms = 0
+
+    def timing(self, now, pts_step):
+        """Only continuous capture can recover an isolated host scheduling delay."""
+        c = self.counts
+        gap = c.times[-1] - c.times[-2]
+        if gap >= c.period * 1.7:
+            detail = ("Frame gap %.1f ms at frame %d, camera step %d us, "
+                      "previous delivery %.1f ms, late frames %d" %
+                      (gap*1000, c.frames, pts_step, self.sink_ms, self.late))
+            require(self.continuous and gap < c.period * 2.7 and
+                    (self.last_delay_frame is None or c.frames - self.last_delay_frame >= 15),
+                    detail)
+            self.late += 1
+            self.last_delay_frame = c.frames
+            self.catch_up_by = c.times[-2] + 3.7*c.period
+            # Drain immediately instead of sleeping another full period
+            # after a late arrival. The one-extra-frame limit still applies.
+            if not c.check_queue:
+                c.check_queue = True
+                c.checks += 1
+            c.deadline = now
+            return True
+        if self.catch_up_by is not None and c.frames >= self.last_delay_frame + 2:
+            require(c.last_start < self.catch_up_by,
+                    "Frame gap did not recover within two frames at frame %d" % c.frames)
+            self.catch_up_by = None
+        return False
 
     def feed(self, buf, n, now):
         c = self.counts
@@ -70,7 +102,8 @@ class Stream:
                 require(65000 <= step <= 68000 and c.fids[-1] != c.fids[-2],
                         "Timestamp gap or repeated FID")
                 self.elapsed_pts += step
-                require(c.max_gap < c.period * 1.7, "Frame gap")
+                if self.timing(now, step):
+                    delay = 0
             self.last_pts = pts
             # The tested camera firmware produced a 66666-tick interval at 15 fps.
             # Anchor on a rolling window so oscillator error cannot accumulate
@@ -83,8 +116,15 @@ class Stream:
             self.peak_lag = max(self.peak_lag, skew)
             self.peak_lead = max(self.peak_lead, -skew)
             require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")
-            self.sink(HEADER.pack(b"K2CF", c.frames, pts, len(self.frame),
-                                  c.last_start, now) + self.frame)
+            record = HEADER.pack(b"K2CF", c.frames, pts, len(self.frame),
+                                 c.last_start, now) + self.frame
+            if self.continuous:
+                start = time.monotonic()
+                self.sink(record)
+                self.sink_ms = (time.monotonic() - start)*1000
+                self.max_sink_ms = max(self.max_sink_ms, self.sink_ms)
+            else:
+                self.sink(record)
             self.delivered += 1
             self.frame.clear()
         if not c.check_queue:
@@ -125,7 +165,7 @@ def monitor(done):
         p.cancel()
 
 
-def sample(fd, period, maximum, sink, continuous=False):
+def sample(fd, period, maximum, sink, continuous=False, report=None):
     import fcntl
     require(maximum == 5120, "Payload negotiation changed")
     buf = array("B", bytes(16384))
@@ -136,7 +176,7 @@ def sample(fd, period, maximum, sink, continuous=False):
         require(not p.STOP, "Cancelled or idle guard failed")
         return fcntl.ioctl(fd, request, msg, True)
 
-    stream = Stream(maximum, period, sink)
+    stream = Stream(maximum, period, sink, continuous=continuous)
     c = stream.counts
     before = None if continuous else p.system()
     startup = p.drain(read, buf, period, maximum)
@@ -148,6 +188,9 @@ def sample(fd, period, maximum, sink, continuous=False):
         pause = stream.feed(buf, n, now)
         if continuous:
             require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
+            if report and stream.delivered >= reported + 15 and stream.catch_up_by is None:
+                report(stream)
+                reported = stream.delivered
             if c.frames == 0:
                 pause = min(pause, .0005)
         elif c.frames:
@@ -279,7 +322,7 @@ def boot_time():
     return float(Path("/proc/uptime").read_text().split()[0])
 
 
-def late_duplicate(tasks, managed, since):
+def late_duplicate(tasks, managed, since, empty_snapshot=False):
     """Recognize a second stock launch in the camera hotplug startup window."""
     cam, rtc = managed
     stock = int(rtc.name)
@@ -293,15 +336,23 @@ def late_duplicate(tasks, managed, since):
                 "Unexpected WebRTC process or arguments")
     hz = os.sysconf("SC_CLK_TCK")
     started = int((cam / "stat").read_text().rsplit(")", 1)[1].split()[19])
-    # The known hotplug script starts cam_app, waits one second, then
-    # launches the PID-file listener. Never infer ownership from PID order.
-    require(since - .1 <= started/hz <= since + 15 and
-            started < tasks[extra] < tasks[stock] <= started + 3*hz,
-            "Listener timing does not match camera recovery")
+    # A recorded empty listener set immediately before rebind allows the
+    # independent launcher to race cam_app. A legacy device-only receipt
+    # cannot prove that, so it still requires the stricter original order.
+    first_tick = round(since * hz)
+    lower = first_tick if empty_snapshot else started + 1
+    require((not empty_snapshot or started >= first_tick) and
+            since - .1 <= started/hz <= since + 15 and
+            started < tasks[stock] <= started + 3*hz and
+            lower <= tasks[extra] < tasks[stock],
+            "Cannot verify listener timing (ticks from rebind: camera %+d, "
+            "extra %+d, managed %+d, prior empty check %s)" %
+            (started-first_tick, tasks[extra]-first_tick, tasks[stock]-first_tick,
+             "yes" if empty_snapshot else "no"))
     return {extra: tasks[extra]}
 
 
-def reconcile(during, since=None):
+def reconcile(during, since=None, empty_snapshot=False):
     """Keep the managed listener. Only a proven idle duplicate may exit."""
     current = rtc_processes()
     managed = p.stock()
@@ -312,7 +363,7 @@ def reconcile(during, since=None):
         import service
         service.firmware()
         p.camera_compatibility()
-        during = late_duplicate(current, managed, since)
+        during = late_duplicate(current, managed, since, empty_snapshot)
     require(len(during) == 1 and set(current) == set(during) | {stock} and stock not in during,
             "Unexpected WebRTC ownership after rebind")
     pid, start = next(iter(during.items()))
@@ -347,8 +398,8 @@ def tracked_release(device):
                 yield
             finally:
                 if not (p.CONTROL / "driver").exists():
-                    since = boot_time()
-                    during = rtc_processes()
+                    # Commit the timestamp only if the process scan succeeds.
+                    since, during = boot_time(), rtc_processes()
                     if len(during) <= 1:
                         # Keep just the pre-rebind identity for a later idle retry
                         # when a viewer or active print prevents reconciliation.
@@ -362,7 +413,7 @@ def tracked_release(device):
     finally:
         try:
             require(verified == [device], "Stock frame recovery unverified")
-            reconcile(during, since)
+            reconcile(during, since, empty_snapshot=not during and since is not None)
             unique_stock()
             PENDING.unlink()
         except Exception:
@@ -506,7 +557,8 @@ def main():
             receipt = json.loads(PENDING.read_text())
             during = {}
             since = None
-            if isinstance(receipt, dict):
+            empty_snapshot = isinstance(receipt, dict)
+            if empty_snapshot:
                 receipt, since = receipt["device"], receipt["rebind"]
                 require(type(since) in (int, float) and since > 0, "Invalid recovery time")
             elif isinstance(receipt, list):
@@ -524,7 +576,7 @@ def main():
             elif len(rtc_processes()) > 1:
                 if since is None:
                     since = boot_time() - (time.time() - PENDING.stat().st_mtime)
-                reconcile({}, since)
+                reconcile({}, since, empty_snapshot=empty_snapshot)
             verify_stock()
             PENDING.unlink()
         else:

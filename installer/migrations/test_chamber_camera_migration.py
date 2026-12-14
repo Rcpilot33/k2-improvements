@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 BASH = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
 FIRST = "stock-chamber-camera-continuous-v1"
 RECOVERY = "stock-chamber-camera-recovery-v1"
-ID = "stock-chamber-camera-arm-stat-v1"
+ARM = "stock-chamber-camera-arm-stat-v1"
+ID = "stock-chamber-camera-timing-v1"
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -82,7 +83,7 @@ migration_mark_component_current stock-chamber-camera
 cat "$MIGRATION_COMPLETED"
 test -z "$(migration_pending_components)"
 ''')
-        self.assertEqual(out.splitlines(), [FIRST, RECOVERY, ID])
+        self.assertEqual(out.splitlines(), [FIRST, RECOVERY, ARM, ID])
 
     def test_existing_install_retry_and_completed_migration(self):
         for carto in ("0","1"):
@@ -90,6 +91,7 @@ test -z "$(migration_pending_components)"
                 out = self.run_case(r'''
 echo stock-chamber-camera-continuous-v1 > "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-recovery-v1 >> "$MIGRATION_COMPLETED"
+echo stock-chamber-camera-arm-stat-v1 >> "$MIGRATION_COMPLETED"
 test "$(migration_pending_components)" = stock-chamber-camera
 FAIL=1
 if migration_apply_components "$MIGRATION_STATE_DIR/plan"; then exit 8; fi
@@ -103,7 +105,8 @@ migration_apply_components "$MIGRATION_STATE_DIR/plan"
 test -z "$(migration_pending_components)"
 cat "$MIGRATION_COMPLETED"
 ''', CARTO=carto)
-                self.assertIn("\n".join([FIRST, RECOVERY, ID]), out)
+                self.assertIn("\n".join([FIRST, RECOVERY, ARM, ID]), out)
+                self.assertEqual(out.count(ARM), 1)
                 self.assertEqual(out.count(RECOVERY), 1)
                 self.assertEqual(out.count(FIRST), 1)
                 self.assertEqual(out.count(ID),1)
@@ -114,6 +117,7 @@ cat "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-continuous-v1 > "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-recovery-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-arm-stat-v1 >> "$MIGRATION_COMPLETED"
+echo stock-chamber-camera-timing-v1 >> "$MIGRATION_COMPLETED"
 chamber_camera_action() { touch "$MIGRATION_STATE_DIR/probed"; return 0; }
 test -z "$(migration_pending_components)"
 test ! -e "$MIGRATION_STATE_DIR/probed"

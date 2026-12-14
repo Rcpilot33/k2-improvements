@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import queue
 import signal
+import threading
 import socket
 import struct
 import subprocess
@@ -243,6 +245,45 @@ def viewer(api):
         yield tasks
 
 
+@contextlib.contextmanager
+def health_worker(check):
+    """Keep /proc scans and health-file writes out of the USB read loop."""
+    updates = queue.Queue(maxsize=1)
+    failed = []
+    stop = threading.Event()
+
+    def monitor():
+        try:
+            while not stop.is_set():
+                event = updates.get()
+                if event is None:
+                    return
+                check(event)
+        except Exception as exc:
+            failed.append(exc)
+
+    def report(stream):
+        if failed:
+            raise failed[0]
+        try:
+            updates.put_nowait(dict(at=time.monotonic(), frames=stream.delivered,
+                                    max_gap_ms=round(stream.counts.max_gap*1000, 1),
+                                    late=stream.late, max_delivery_ms=round(stream.max_sink_ms, 1)))
+        except queue.Full:
+            raise RuntimeError("Camera health check stalled") from None
+
+    thread = threading.Thread(target=monitor, daemon=True)
+    thread.start()
+    try:
+        yield report
+    finally:
+        stop.set()
+        with contextlib.suppress(queue.Full):
+            updates.put_nowait(None)
+        thread.join(3)
+        require(not thread.is_alive(), "Camera health worker did not stop")
+
+
 def capture(api, device, size, choices, directory, library):
     global stage
     stage = "cam_app adapter startup"
@@ -260,15 +301,15 @@ def capture(api, device, size, choices, directory, library):
 
             def deliver(record):
                 consumer.deliver(memoryview(record)[api.HEADER.size:])
-                count = consumer.count
-                if count % 15 == 0:
-                    now = time.monotonic()
-                    require(cam.poll() is None and api.rtc_processes() == listeners and
-                            p.identify() == device, "Camera or WebRTC changed")
-                    publish(dict(at=now, since=started, device=device, owner=os.getpid(),
-                                 camera=cam.pid, rtc=next(iter(listeners)), frames=count))
 
-            api.sample(usb.fileno(), period, maximum, deliver, continuous=True)
+            def check(event):
+                require(cam.poll() is None and api.rtc_processes() == listeners and
+                        p.identify() == device, "Camera or WebRTC changed")
+                publish(dict(event, since=started, device=device, owner=os.getpid(),
+                             camera=cam.pid, rtc=next(iter(listeners))))
+
+            with health_worker(check) as report:
+                api.sample(usb.fileno(), period, maximum, deliver, continuous=True, report=report)
 
 
 def run(api, boot):
@@ -331,6 +372,9 @@ def action(name, api):
         print("Paced %.2f fps, %d frames over %.1f min" %
               ((last["frames"] - first["frames"]) / (last["at"] - first["at"]),
                last["frames"], (last["at"] - last["since"])/60))
+        if "late" in last:
+            print("Since startup: %d late frames, longest gap %.1f ms, slowest delivery %.1f ms" %
+                  (last["late"], last["max_gap_ms"], last["max_delivery_ms"]))
         p.resources(before, after)
         return
     if name == "verify-stock":

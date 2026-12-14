@@ -8,6 +8,7 @@ import socket
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
@@ -26,7 +27,7 @@ finally:
 
 class ContinuousTests(unittest.TestCase):
     def test_two_hours_of_pacing_with_pts_wrap_and_clock_skew(self):
-        stream = api.Stream(5120, 1/15, lambda data: None)
+        stream = api.Stream(5120, 1/15, lambda data: None, continuous=True)
         # Simulate a small sensor clock difference and a pending-header check.
         for i in range(15*7200):
             now = 10 + i/15
@@ -56,6 +57,34 @@ class ContinuousTests(unittest.TestCase):
             b.close()
             with self.assertRaisesRegex(RuntimeError, "disconnected"):
                 consumer.request()
+
+    def test_status_scan_does_not_block_capture_and_is_bounded(self):
+        started = threading.Event()
+        finish = threading.Event()
+        exited = threading.Event()
+        events = []
+        def check(event):
+            events.append(event)
+            started.set()
+            finish.wait(2)
+            exited.set()
+        stream = api.Stream(5120, 1/15, lambda record: None, continuous=True)
+        with service.health_worker(check) as report:
+            try:
+                stream.delivered = 15
+                report(stream)
+                self.assertTrue(started.wait(1))
+                stream.delivered = 30
+                report(stream)
+                self.assertFalse(exited.is_set())
+                with self.assertRaisesRegex(RuntimeError, "stalled"):
+                    report(stream)
+            finally:
+                finish.set()
+        self.assertTrue(exited.is_set())
+        self.assertEqual(events[0]["frames"], 15)
+        self.assertIn("max_gap_ms", events[0])
+        self.assertNotIn("frame", events[0])
 
     def test_viewer_reuses_single_listener_and_rejects_duplicate(self):
         with patch.object(service, "child") as create, patch.object(api, "check_listeners"), \
@@ -225,10 +254,34 @@ class RecoveryTests(unittest.TestCase):
             for unexpected in [{**tasks, 901: 882090}, {873: 882045}, {**tasks, 856: 882015}]:
                 with self.assertRaises(RuntimeError):
                     api.late_duplicate(unexpected, managed, 8817.1)
+            # Another launcher can win the race even before cam_app starts.
+            starts[856] = 881815
+            earlier = {**tasks, 856: starts[856]}
+            self.assertEqual(api.late_duplicate(earlier, managed, 8818, True), {856: 881815})
+            with self.assertRaisesRegex(RuntimeError, "prior empty check no"):
+                api.late_duplicate(earlier, managed, 8818)
             for start in [881000, 882045, 882050]:
                 starts[856] = start
                 with self.assertRaises(RuntimeError):
                     api.late_duplicate({**tasks, 856: start}, managed, 8817.1)
+                with self.assertRaises(RuntimeError):
+                    api.late_duplicate({**tasks, 856: start}, managed, 8817.1, True)
+
+    def test_failed_process_scan_cannot_establish_empty_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
+            receipt = Path(tmp)/"pending"
+            reconcile = Mock(side_effect=RuntimeError("unverified listeners"))
+            stack.enter_context(patch.multiple(api, PENDING=receipt, boot_time=lambda: 8818,
+                                protected_release=lambda device: contextlib.nullcontext([device]),
+                                rtc_processes=Mock(side_effect=OSError("scan failed")),
+                                reconcile=reconcile))
+            stack.enter_context(patch.object(api.p, "CONTROL", Path(tmp)))
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(
+                    RuntimeError, "unverified listeners"):
+                with api.tracked_release(2):
+                    pass
+            reconcile.assert_called_once_with({}, None, empty_snapshot=False)
+            self.assertEqual(receipt.read_text(), "2")
 
     def test_v1_and_new_recovery_records_require_verified_single_listener(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
@@ -247,6 +300,7 @@ class RecoveryTests(unittest.TestCase):
                     api.main()
                 self.assertTrue(receipt.exists())
                 self.assertEqual(reconcile.call_args.args[0], {})
+                self.assertEqual(reconcile.call_args.kwargs["empty_snapshot"], data != "2")
                 self.assertAlmostEqual(reconcile.call_args.args[1], 8820 if data=="2" else 8818, delta=1)
                 verify.side_effect = None
                 api.main()
