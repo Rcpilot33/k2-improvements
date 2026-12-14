@@ -77,9 +77,31 @@ LINK = "../init.d/k2-chamber-pacing"
 SCRIPT = HERE / "k2-chamber-pacing.init"
 
 
+# Exact LF-normalized launcher shipped through 807be1d. Never replace edits.
+LEGACY_INIT_SHA256 = "e4fca4035d51a675569c55ddec44be06edd688b3576ee08bad2b0db8aee0817f"
+BOOT_COMMAND = ["/bin/sh", INIT.as_posix(), "wait-for-storage"]
+
+
+def launcher():
+    return SCRIPT.read_bytes().replace(b"\r\n", b"\n")
+
+
+def owned_launcher():
+    if INIT.is_symlink() or not INIT.is_file():
+        return None
+    data = INIT.read_bytes()
+    if data == launcher() or hashlib.sha256(data).hexdigest() == LEGACY_INIT_SHA256:
+        return data
+    return None
+
+
 def owns_init():
-    return (not INIT.is_symlink() and INIT.is_file() and
-            INIT.read_bytes() == SCRIPT.read_bytes().replace(b"\r\n", b"\n"))
+    return owned_launcher() is not None
+
+
+def legacy_launcher():
+    data = owned_launcher()
+    return data is not None and data != launcher()
 
 
 def enabled():
@@ -102,6 +124,8 @@ def probe(action):
 def state(path):
     if os.path.lexists(path) and not managed(path):
         return "File conflict"
+    if legacy_launcher():
+        return "Update available" if not PENDING.exists() or service.health() else "Recovery pending"
     if service.health():
         return "Continuous pacing" if enabled() else "Pacing (boot disabled)"
     if PENDING.exists():
@@ -119,24 +143,57 @@ def current():
     if not managed(TARGET) or TARGET.read_bytes() != bundle():
         return False
     check_paths()
+    if INIT.exists() and owned_launcher() != launcher():
+        return False
     if enabled():
         return bool(service.health())
     return not PENDING.exists() and not service.health()
 
 
-def registered():
+def service_instance():
+    """A registered procd instance can remain listed after its worker exits."""
     result = json.loads(subprocess.check_output(
         ["ubus", "call", "service", "list", '{"name":"k2-chamber-pacing"}'], timeout=5))
     if result == {}:
-        return False
+        return None
     instances = result[INIT.name]["instances"]
     if not instances:
-        return False
+        return None
     expected = ["/usr/bin/python3", "-B", TARGET.as_posix(), "run"]
-    if set(instances) != {"chamber"} or instances["chamber"].get("command") not in (
-            expected, expected + ["boot"]):
+    if (set(instances) != {"chamber"} or not isinstance(instances["chamber"], dict)
+            or instances["chamber"].get("command") not in (
+                expected, expected + ["boot"], BOOT_COMMAND)):
         raise RuntimeError("Unrecognized chamber service. No service stopped.")
-    return True
+    return instances["chamber"]
+
+
+def report_instance(instance):
+    if instance is None:
+        print("Pacing service absent")
+        return
+    mode = "manual" if instance["command"][-1] == "run" else "boot"
+    running = instance.get("running")
+    if running is True:
+        pid = instance.get("pid")
+        print("Pacing service running (%s)" % mode, "PID %d" % pid if type(pid) is int else "")
+    elif running is False:
+        code = instance.get("exit_code")
+        print("Pacing service stopped (%s)" % mode,
+              "exit code %d" % code if type(code) is int else "exit code unavailable")
+    else:
+        print("Pacing service registered (%s), running state unknown" % mode)
+
+
+def waiting_for_storage(instance):
+    # procd keeps the original command even after the shell execs Python.
+    pid = instance.get("pid")
+    if instance["command"] != BOOT_COMMAND or type(pid) is not int or pid <= 1:
+        return False
+    try:
+        args = Path("/proc/%d/cmdline" % pid).read_bytes().rstrip(b"\0").split(b"\0")
+    except OSError:
+        return False
+    return args == [os.fsencode(arg) for arg in BOOT_COMMAND]
 
 
 def show_errors():
@@ -149,12 +206,26 @@ def show_errors():
 def diagnostics():
     print("Package", state(TARGET))
     print("Automatic startup", "enabled" if enabled() else "disabled")
-    print("Recovery", "pending" if PENDING.exists() else "clear")
+    if service.health():
+        print("Stock recovery armed while pacing is active")
+    else:
+        print("Recovery", "pending" if PENDING.exists() else "clear")
+    if legacy_launcher():
+        print("Older startup script. Use Update installer / apply updates to wait for UDISK at boot.")
     show_errors()
     try:
-        print("Pacing service", "registered" if registered() else "absent")
+        instance = service_instance()
+        report_instance(instance)
     except (ValueError, KeyError, TypeError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
         print("Cannot verify pacing service", exc)
+        return 1
+    if instance and instance.get("running") is True and not service.health():
+        if waiting_for_storage(instance):
+            print("Waiting up to 60s for UDISK and the camera package.")
+        else:
+            print("Frame delivery not yet verified.")
+        print("Keep viewers closed and check option 4 again.")
+        return 0
     if probe("diagnose"):
         return 1
     if PENDING.exists() and not service.health():
@@ -166,7 +237,7 @@ def diagnostics():
 def control(command):
     if not owns_init():
         raise RuntimeError("Camera service changed")
-    if command == "stop" and not registered():
+    if command == "stop" and service_instance() is None:
         if service.health():
             raise RuntimeError("Pacing still active outside the managed service")
         print("Pacing service already stopped. Checking stock video.")
@@ -196,12 +267,41 @@ def stopped():
 
 
 def create_init():
-    if not owns_init():
+    data = launcher()
+    previous = owned_launcher()
+    if previous == data:
+        return
+    if previous is not None:
+        replace_launcher(previous, data)
+    else:
         with INIT.open("xb") as out:
-            out.write(SCRIPT.read_bytes().replace(b"\r\n", b"\n"))
+            out.write(data)
             os.fchmod(out.fileno(), 0o755)
             out.flush()
             os.fsync(out.fileno())
+    if owned_launcher() != data:
+        raise RuntimeError("Camera launcher verification failed")
+
+
+def replace_launcher(previous, data):
+    with tempfile.NamedTemporaryFile(dir=INIT.parent, prefix=".k2-chamber-", delete=False) as out:
+        temp = Path(out.name)
+        try:
+            out.write(data)
+            os.fchmod(out.fileno(), 0o755)
+            out.flush()
+            os.fsync(out.fileno())
+        except BaseException:
+            out.close()
+            temp.unlink()
+            raise
+    try:
+        if owned_launcher() != previous:
+            raise RuntimeError("Camera launcher changed during update")
+        os.replace(temp, INIT)
+    finally:
+        if temp.exists():
+            temp.unlink()
 
 
 def start():
@@ -252,6 +352,8 @@ def change(action):
     if action == "update" and not boot:
         # An older diagnostic installation never opted into a boot service.
         install(TARGET, payload)
+        if owns_init():
+            create_init()
         if not current():
             raise RuntimeError("Camera package verification failed")
         print("Package updated. Continuous operation remains disabled.")
@@ -260,8 +362,8 @@ def change(action):
         print("Continuous pacing is already active and current.")
         return
     previous = TARGET.read_bytes() if existing else None
-    had_init = owns_init()
-    if had_init:
+    previous_init = owned_launcher()
+    if previous_init is not None:
         control("stop")
         stopped()
     try:
@@ -276,8 +378,10 @@ def change(action):
             stopped()
         if not boot and enabled():
             BOOT.unlink()
-        if not had_init and owns_init():
+        if previous_init is None and owns_init():
             INIT.unlink()
+        elif previous_init is not None and previous_init != launcher() and owned_launcher() == launcher():
+            replace_launcher(launcher(), previous_init)
         if previous is not None:
             install(TARGET, previous)
         else:

@@ -2,9 +2,12 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
 import struct
 import sys
 import tempfile
@@ -23,6 +26,93 @@ try:
     spec.loader.exec_module(api)
 finally:
     sys.path.pop(0)
+
+
+LEGACY_LAUNCHER = b"""#!/bin/sh /etc/rc.common
+# k2-improvements managed chamber capture v1
+START=99
+STOP=01
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance chamber
+    procd_set_param command /usr/bin/python3 -B /mnt/UDISK/bin/k2-chamber-pacing.pyz run
+    [ "$action" != boot ] || procd_append_param command boot
+    # Give the USB recovery helper time to verify stock hotplug. No restart loop.
+    procd_set_param term_timeout 50
+    procd_set_param stderr 1
+    procd_close_instance
+}
+"""
+BASH = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
+
+
+@unittest.skipUnless(Path(BASH).is_file(), "bash required")
+class LauncherTests(unittest.TestCase):
+    def shell(self, script, launcher, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"launcher").write_bytes(launcher.encode())
+            (root/"worker").write_bytes(b'printf "%s\\n" "$*"\n')
+            return subprocess.run([BASH, "-c", script], cwd=tmp, timeout=15,
+                                  capture_output=True, text=True,
+                                  env=dict(os.environ, MSYS2_ARG_CONV_EXCL="*", **env))
+
+    def test_procd_launches_storage_wait_only_at_boot(self):
+        result = self.shell(r'''
+set -eu
+procd_open_instance() { :; }
+procd_close_instance() { :; }
+procd_set_param() {
+    if [ "$1" = command ]; then shift; echo "$*"; fi
+}
+. ./launcher
+action=boot
+start_service
+action=start
+start_service
+''', manager.launcher().decode())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            " ".join(manager.BOOT_COMMAND),
+            "/usr/bin/python3 -B /mnt/UDISK/bin/k2-chamber-pacing.pyz run"])
+
+    def test_storage_wait_and_timeout(self):
+        launcher = (manager.launcher().decode().replace("/proc/mounts", "./mounts")
+                    .replace(manager.TARGET.as_posix(), "./package.pyz")
+                    .replace("/usr/bin/python3", "/bin/sh ./worker")
+                    .replace(service.FAILURE.as_posix(), "./failure"))
+        for mount, package in [(0, 0), (5, 5), (5, 0), (5, 7), (60, 0), (61, 0), (0, 61)]:
+            with self.subTest(mount=mount, package=package):
+                result = self.shell(r'''
+tick=0
+advance() {
+    if [ "$tick" = "$MOUNT_AT" ]; then echo 'dev /mnt/UDISK ext4 rw 0 0' > mounts; fi
+    if [ "$tick" = "$FILE_AT" ]; then : > package.pyz; fi
+}
+sleep() {
+    [ "$1" = 1 ] || exit 9
+    tick=$((tick + 1))
+    echo tick
+    advance
+}
+echo 'dev /mnt/UDISK2 ext4 rw 0 0' > mounts
+advance
+set -- wait-for-storage
+( . ./launcher )
+status=$?
+if [ -e failure ]; then cat failure; fi
+exit "$status"
+''', launcher, MOUNT_AT=str(mount), FILE_AT=str(package))
+                delay = max(mount, package)
+                self.assertEqual(result.stdout.count("tick"), min(delay, 60), result.stderr)
+                if delay <= 60:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines()[delay:], ["-B ./package.pyz run boot"])
+                else:
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("60s waiting for UDISK", result.stdout)
+                    self.assertNotIn("run boot", result.stdout)
 
 
 class ContinuousTests(unittest.TestCase):
@@ -204,7 +294,6 @@ class ContinuousTests(unittest.TestCase):
     def test_boot_and_no_respawn(self):
         init = manager.SCRIPT.read_text(encoding="utf-8")
         self.assertIn("START=99", init)
-        self.assertIn("procd_append_param command boot", init)
         self.assertNotIn("procd_set_param respawn", init)
 
 
@@ -224,6 +313,43 @@ class RecoveryTests(unittest.TestCase):
                                   b'["/usr/bin/python3","-B","/mnt/UDISK/bin/k2-chamber-pacing.pyz","run"]}}}}')
             manager.control("stop")
             run.assert_called_once()
+            query.return_value = json.dumps({manager.INIT.name: {
+                "instances": {"chamber": {"command": manager.BOOT_COMMAND}}}}).encode()
+            manager.control("stop")
+            self.assertEqual(run.call_count, 2)
+
+    def test_boot_phase_uses_live_process_after_exec(self):
+        instance = dict(command=manager.BOOT_COMMAND, pid=455)
+        with patch.object(Path, "read_bytes", return_value=b"\0".join(
+                os.fsencode(arg) for arg in manager.BOOT_COMMAND)) as cmdline:
+            self.assertTrue(manager.waiting_for_storage(instance))
+            cmdline.return_value = b"/usr/bin/python3\0-B\0"
+            self.assertFalse(manager.waiting_for_storage(instance))
+            cmdline.side_effect = FileNotFoundError()
+            self.assertFalse(manager.waiting_for_storage(instance))
+
+    def test_menu_distinguishes_stopped_and_starting_boot_instances(self):
+        cmd = ["/usr/bin/python3", "-B", manager.TARGET.as_posix(), "run", "boot"]
+        for running, expected in [(False, "stopped (boot) exit code 2"),
+                                  (True, "running (boot) PID 455")]:
+            instance = dict(command=cmd, running=running, pid=455, exit_code=2)
+            with self.subTest(running=running), contextlib.ExitStack() as stack:
+                out = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                probe = Mock(return_value=0)
+                stack.enter_context(patch.multiple(manager, enabled=lambda: True,
+                                    state=lambda _: "Enabled, pacing inactive",
+                                    probe=probe, show_errors=Mock()))
+                stack.enter_context(patch.object(service, "health", return_value=None))
+                stack.enter_context(patch.object(manager.subprocess, "check_output",
+                                    return_value=json.dumps({manager.INIT.name: {
+                                        "instances": {"chamber": instance}}}).encode()))
+                manager.diagnostics()
+                self.assertIn(expected, out.getvalue())
+                if running:
+                    probe.assert_not_called()
+                    self.assertNotIn("Choose 1", out.getvalue())
+                else:
+                    probe.assert_called_once_with("diagnose")
 
     def test_stock_verification_requires_stable_listener_and_frames(self):
         with patch.object(api, "unique_stock"), patch.object(api, "check_listeners"), \
@@ -341,6 +467,58 @@ class InstallationTests(unittest.TestCase):
         stack.enter_context(patch.object(os.path, "lexists", lambda path: path in self.links or real_exists(path)))
         stack.enter_context(patch.object(os, "readlink", lambda path: self.links[path]))
         stack.enter_context(patch.object(Path, "unlink", unlink))
+
+    def legacy_install(self, enabled=True):
+        manager.install(self.target, manager.bundle())
+        self.init.write_bytes(LEGACY_LAUNCHER)
+        if enabled:
+            self.boot.symlink_to(manager.LINK)
+        self.assertEqual(manager.enabled(), enabled)
+        self.assertFalse(manager.current())
+
+    def test_upgrade_launcher_with_unchanged_package(self):
+        self.legacy_install()
+        self.assertEqual(manager.main("eligible"), 0)
+        self.health.return_value = {"frames": 75}
+        self.assertFalse(manager.current())
+        self.assertEqual(manager.state(self.target), "Update available")
+        self.health.return_value = None
+
+        def control(action):
+            self.health.return_value = {"frames": 75} if action == "start" else None
+        self.control.side_effect = control
+        manager.change("update")
+        self.assertEqual(self.init.read_bytes(), manager.launcher())
+        self.assertTrue(manager.enabled() and manager.current())
+        manager.change("update")
+        self.assertEqual([c.args[0] for c in self.control.call_args_list], ["stop", "start"])
+
+    def test_failed_launcher_upgrade_preserves_prior_service_for_retry(self):
+        self.legacy_install()
+        with patch.object(manager, "start", side_effect=RuntimeError("failed")), \
+                self.assertRaisesRegex(RuntimeError, "failed"):
+            manager.change("update")
+        self.assertEqual(self.init.read_bytes(), LEGACY_LAUNCHER)
+        self.assertTrue(manager.enabled())
+        self.assertFalse(manager.current())
+        self.assertEqual(manager.main("eligible"), 0)
+
+    def test_disabled_launcher_stays_disabled(self):
+        self.legacy_install(enabled=False)
+        manager.change("update")
+        self.assertEqual(self.init.read_bytes(), manager.launcher())
+        self.assertTrue(manager.current())
+        self.assertFalse(manager.enabled())
+        self.control.assert_not_called()
+
+    def test_preserve_customized_launcher(self):
+        self.legacy_install()
+        custom = LEGACY_LAUNCHER + b"# customized\n"
+        self.init.write_bytes(custom)
+        with self.assertRaisesRegex(RuntimeError, "modified camera service"):
+            manager.change("update")
+        self.assertEqual(self.init.read_bytes(), custom)
+        self.control.assert_not_called()
 
     def test_fresh_install_active_upgrade_and_restore(self):
         def control(action):

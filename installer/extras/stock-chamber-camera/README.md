@@ -18,7 +18,7 @@ The normal Fluidd camera registration and WebRTC endpoint stay in place. The ext
 ## Recover from the menu
 
 1. Leave the printer idle with heater targets off. Close all dashboards and camera viewers. Leave the installer open.
-2. Under **Optional extras > 12**, select **4. Camera diagnostics and last error**. This checks service and listener state without changing anything. Startup and recovery errors from this version are kept separately until the next start or reboot. Previous versions may have lost the original error.
+2. Under **Optional extras > 12**, select **4. Camera diagnostics and last error**. This checks service and listener state without changing anything. Look for a running process and its PID, or a stopped service with its exit code. During startup, keep viewers closed and check again after the storage and printer checks finish. Startup and recovery errors from this version are kept separately until the next start or reboot. Previous versions may have lost the original error.
 3. Select **3. Recover stock video and remove pacing**. Confirm once. An absent pacing service is normal after a failed start. The installer can still restore the stock driver and remove a verified idle duplicate listener. It checks that one managed listener remains stable and stock frames advance before clearing pending recovery and removing the managed package.
 4. Reopen Fluidd and check for live motion. If recovery remains pending, use option 4 to check the reason. For a busy printer or connected viewer, clear that condition and retry option 3. If the camera identity or listener ownership cannot be verified, leave pacing off and save the diagnostics for review. Do not guess which process to stop or start a print while recovery is uncertain.
 
@@ -28,7 +28,7 @@ The installer recognizes a duplicate recorded during capture. If the recovery re
 
 The installer requires F008, the stock STD-9613V2 on USB 3-1 with firmware 20240727V003, known camera binaries and hotplug scripts, ARM hard-float support and the verified H.264 1080p15 bulk mode. A pending camera firmware change or unfamiliar setup blocks activation.
 
-The OpenWrt service waits up to 150 seconds at boot for an eligible idle printer with viewers closed. If these conditions are unavailable, it leaves stock capture in place. Use the install option when idle to retry. Active capture does not poll the printer or stop when a print starts.
+At boot, OpenWrt starts a separate process that waits up to 60 seconds for `/mnt/UDISK` to mount and the camera package to become readable. Other startup tasks continue during the wait. A timeout leaves stock capture alone and records the reason for option 4. Once storage is ready, the camera service waits up to 150 seconds for an eligible idle printer with viewers closed. If these conditions are unavailable, it leaves stock capture in place. Use the install option when idle to retry. Active capture does not poll the printer or stop when a print starts.
 
 The reader releases the stock UVC binding only for this device, negotiates the stock mode and paces bulk reads. The unchanged cam_app runs with a private V4L2 adapter. Three 1 MiB buffers in a private RAM-backed directory are mapped by cam_app. It requests frames through a local socket. No video is written to persistent storage by the adapter. The regular camera application still handles its own outputs. The adapter is loaded only for this child process. No system loader settings, kernel files or vendor scripts are changed.
 
@@ -42,7 +42,7 @@ The service reuses a single automatically restarted WebRTC listener or starts a 
 
 ## Updates
 
-**Update installer / apply updates** delivers the recovery menu even if an earlier installation failed. Reopen the installer after the update. If recovery is pending, use option 3 before attempting a new installation. Automatic package refresh waits for recovery to finish and only applies to compatible managed installations. The migration preserves whether continuous operation was enabled. A diagnostic-only installation requires explicit activation in Optional extras. A camera-only refresh does not request a printer restart. The service, when enabled, may briefly interrupt video. Incomplete verification leaves the update pending. Modified or unrelated files are preserved.
+**Update installer / apply updates** delivers the recovery menu even if an earlier installation failed. Reopen the installer after the update. If recovery is pending, use option 3 before attempting a new installation. Automatic package refresh waits for recovery to finish and only applies to compatible managed installations. The boot update replaces the previous managed startup script even if the camera package is already current. It preserves whether continuous operation was enabled. A diagnostic-only installation requires explicit activation in Optional extras. A camera-only refresh does not request a printer restart. The service, when enabled, may briefly interrupt video. Incomplete verification leaves the update pending. Modified or unrelated files are preserved.
 
 ## Development
 

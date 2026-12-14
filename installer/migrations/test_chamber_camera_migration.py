@@ -14,7 +14,8 @@ RECOVERY = "stock-chamber-camera-recovery-v1"
 ARM = "stock-chamber-camera-arm-stat-v1"
 TIMING = "stock-chamber-camera-timing-v1"
 BOUNDARY = "stock-chamber-camera-boundary-v1"
-ID = "stock-chamber-camera-queue-v1"
+QUEUE = "stock-chamber-camera-queue-v1"
+ID = "stock-chamber-camera-boot-v1"
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -85,7 +86,7 @@ migration_mark_component_current stock-chamber-camera
 cat "$MIGRATION_COMPLETED"
 test -z "$(migration_pending_components)"
 ''')
-        self.assertEqual(out.splitlines(), [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, ID])
+        self.assertEqual(out.splitlines(), [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, ID])
 
     def test_existing_install_retry_and_completed_migration(self):
         for carto in ("0","1"):
@@ -96,6 +97,7 @@ echo stock-chamber-camera-recovery-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-arm-stat-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-timing-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-boundary-v1 >> "$MIGRATION_COMPLETED"
+echo stock-chamber-camera-queue-v1 >> "$MIGRATION_COMPLETED"
 test "$(migration_pending_components)" = stock-chamber-camera
 FAIL=1
 if migration_apply_components "$MIGRATION_STATE_DIR/plan"; then exit 8; fi
@@ -109,7 +111,8 @@ migration_apply_components "$MIGRATION_STATE_DIR/plan"
 test -z "$(migration_pending_components)"
 cat "$MIGRATION_COMPLETED"
 ''', CARTO=carto)
-                self.assertIn("\n".join([FIRST, RECOVERY, ARM, TIMING, BOUNDARY, ID]), out)
+                self.assertIn("\n".join([FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, ID]), out)
+                self.assertEqual(out.count(QUEUE), 1)
                 self.assertEqual(out.count(BOUNDARY), 1)
                 self.assertEqual(out.count(TIMING), 1)
                 self.assertEqual(out.count(ARM), 1)
@@ -126,6 +129,7 @@ echo stock-chamber-camera-arm-stat-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-timing-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-boundary-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-queue-v1 >> "$MIGRATION_COMPLETED"
+echo stock-chamber-camera-boot-v1 >> "$MIGRATION_COMPLETED"
 chamber_camera_action() { touch "$MIGRATION_STATE_DIR/probed"; return 0; }
 test -z "$(migration_pending_components)"
 test ! -e "$MIGRATION_STATE_DIR/probed"

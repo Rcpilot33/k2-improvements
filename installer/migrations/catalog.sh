@@ -210,6 +210,7 @@ stock-chamber-camera-arm-stat-v1|stock-chamber-camera|is_stock_chamber_camera|Co
 stock-chamber-camera-timing-v1|stock-chamber-camera|is_stock_chamber_camera|Handle isolated frame delays and verify listener ownership across stock camera startup
 stock-chamber-camera-boundary-v1|stock-chamber-camera|is_stock_chamber_camera|Confirm chamber frame boundaries after empty USB headers
 stock-chamber-camera-queue-v1|stock-chamber-camera|is_stock_chamber_camera|Account for elapsed frame time during chamber camera queue checks
+stock-chamber-camera-boot-v1|stock-chamber-camera|is_stock_chamber_camera|Wait for UDISK before starting the installed chamber camera service at boot
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
