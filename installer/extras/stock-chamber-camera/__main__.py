@@ -32,6 +32,8 @@ class Stream:
         self.anchor = None
         self.elapsed_pts = self.peak_lag = self.peak_lead = 0
         self.queued = self.peak_queue = 0
+        self.check_started = None
+        self.extended_checks = 0
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
         self.delivered = 0
         self.continuous = continuous
@@ -58,7 +60,7 @@ class Stream:
             self.last_delay_frame = c.frames
             self.catch_up_by = c.times[-2] + 3.7*c.period
             # Drain immediately instead of sleeping another full period
-            # after a late arrival. The one-extra-frame limit still applies.
+            # after a late arrival. Keep the same bounded queue check.
             if not c.check_queue:
                 c.check_queue = True
                 c.checks += 1
@@ -150,10 +152,6 @@ class Stream:
         c = self.counts
         pts = c.pts[-1]
         require(pts is not None and self.frame, "Missing timestamp or data")
-        if checking:
-            self.queued += 1
-            self.peak_queue = max(self.queued, self.peak_queue)
-            require(self.queued <= 1, "More than one extra queued frame")
         if self.last_pts is None:
             self.first_time = c.last_start
         else:
@@ -174,6 +172,21 @@ class Stream:
             self.anchor, self.elapsed_pts = c.last_start, 0
         self.peak_lag = max(self.peak_lag, skew)
         self.peak_lead = max(self.peak_lead, -skew)
+        if checking:
+            self.queued += 1
+            self.peak_queue = max(self.queued, self.peak_queue)
+            if self.queued > 1:
+                # The synchronous sink can take long enough for a fresh frame
+                # to arrive. Credit at most one full interval since the check
+                # opened, measured to the start of this frame, not its EOF.
+                elapsed = c.last_start - self.check_started
+                require(self.continuous and self.queued == 2 and elapsed >= c.period,
+                        "Excess queued frames at frame %d: count %d in %.1f ms, "
+                        "clock skew %.1f ms, previous delivery %.1f ms" %
+                        (c.frames, self.queued, elapsed*1000, skew*1000, self.sink_ms))
+                self.extended_checks += 1
+        elif c.check_queue:
+            self.check_started = now
         require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")
         record = HEADER.pack(b"K2CF", c.frames, pts, len(self.frame),
                              c.last_start, now) + self.frame
@@ -245,7 +258,8 @@ def sample(fd, period, maximum, sink, continuous=False, report=None):
         pause = stream.feed(buf, n, now)
         if continuous:
             require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
-            if report and stream.delivered >= reported + 15 and stream.catch_up_by is None:
+            if (report and stream.delivered >= reported + 15 and
+                    stream.catch_up_by is None and stream.queued < 2):
                 report(stream)
                 reported = stream.delivered
             if c.frames == 0:

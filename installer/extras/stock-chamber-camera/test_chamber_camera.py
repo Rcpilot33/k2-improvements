@@ -82,6 +82,53 @@ class StreamTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "queued"):
             feed(self.stream, uvc(9), 10+9*PERIOD)
 
+    def test_continuous_counts_elapsed_time_while_checking_queue(self):
+        frames = []
+        st = s.Stream(5120, PERIOD, frames.append, continuous=True)
+        # No empty read between these on-time frames. The check starts
+        # at frame 8 and another frame period passes during delivery.
+        for i in range(10):
+            feed(st, uvc(i), 10+i*PERIOD)
+        self.assertEqual(st.extended_checks, 1)
+        self.assertTrue(st.counts.check_queue)
+        feed(st, b"\x02\x00", 10+9*PERIOD+.001)
+        self.assertFalse(st.counts.check_queue)
+        self.assertEqual(st.queued, 0)
+        for i in range(10, 16):
+            feed(st, uvc(i), 10+i*PERIOD)
+        self.assertTrue(st.counts.check_queue)
+        self.assertEqual([s.HEADER.unpack_from(r)[1] for r in frames], list(range(1, 17)))
+        self.assertAlmostEqual(st.check_started, 10+15*PERIOD)
+
+    def test_queue_must_clear_after_one_new_interval(self):
+        st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+        for i in range(10):
+            feed(st, uvc(i), 10+i*PERIOD)
+        with self.assertRaisesRegex(RuntimeError, "queued frames at frame 11: count 3"):
+            feed(st, uvc(10), 10+10*PERIOD)
+        self.assertEqual(st.delivered, 10)
+
+    def test_slow_eof_cannot_hide_two_queued_frames(self):
+        st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+        for i in range(8):
+            feed(st, uvc(i), 10+i*PERIOD)
+        start = 10+7*PERIOD
+        feed(st, uvc(8), start+.044)
+        feed(st, uvc(9, end=False), start+.060)
+        with self.assertRaisesRegex(RuntimeError, "count 2 in 60.0 ms"):
+            feed(st, uvc(9), start+.085)
+        self.assertEqual(st.delivered, 9)
+
+    def test_delayed_frame_can_drain_across_one_interval(self):
+        st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+        for idx, offset in enumerate((0, .125, .134, .200)):
+            feed(st, uvc(idx), 10+offset)
+        self.assertIsNone(st.catch_up_by)
+        self.assertEqual(st.extended_checks, 1)
+        feed(st, b"\x02\x00", 10.201)
+        self.assertEqual(st.queued, 0)
+        self.assertEqual(st.delivered, 4)
+
     def test_gap_and_drift(self):
         for step in (.125, .069):
             st = s.Stream(5120, PERIOD, lambda data: None)

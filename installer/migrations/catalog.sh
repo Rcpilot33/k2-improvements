@@ -209,6 +209,7 @@ stock-chamber-camera-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Re
 stock-chamber-camera-arm-stat-v1|stock-chamber-camera|is_stock_chamber_camera|Correct the ARM frame file check and test the adapter before releasing stock video
 stock-chamber-camera-timing-v1|stock-chamber-camera|is_stock_chamber_camera|Handle isolated frame delays and verify listener ownership across stock camera startup
 stock-chamber-camera-boundary-v1|stock-chamber-camera|is_stock_chamber_camera|Confirm chamber frame boundaries after empty USB headers
+stock-chamber-camera-queue-v1|stock-chamber-camera|is_stock_chamber_camera|Account for elapsed frame time during chamber camera queue checks
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
