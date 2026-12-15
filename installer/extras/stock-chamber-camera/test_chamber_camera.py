@@ -152,6 +152,67 @@ class StreamTest(unittest.TestCase):
         self.assertAlmostEqual(pause, due + 2*st.counts.cadence.interval - 10.135)
         self.assertFalse(st.counts.check_queue)
 
+    def test_early_queue_read_before_frame_44(self):
+        # Seed on frame 39 and honor requested sleeps. With the old reader
+        # this produced two early reads (-55.6 and -65.0 ms) and a 133.5 ms
+        # gap at frame 44. Actual USB availability between reads was unknown.
+        for paired in (False, True):
+            with self.subTest(paired=paired):
+                now = 10.
+                def deliver(record):
+                    nonlocal now
+                    now += .0004
+
+                st = s.Stream(5120, .0666667, deliver, continuous=True)
+                st.counts.frames = 38
+                with patch.object(s, "time", monotonic=lambda: now):
+                    origin = now + feed(st, uvc(38), now)
+                    wake = origin
+                    jitter = {40: .0098, 41: .0008, 42: .00046, 43: .00086, 44: .00052}
+                    for _ in range(2000):
+                        i = st.counts.frames + 1
+                        extra = .0002
+                        if wake > now or i in (41, 43):
+                            extra = jitter.pop(i, .00034 if i in (42, 44) else .0002)
+                        now = max(now, wake) + extra
+                        if paired:
+                            ready = (.009, .0108, .1343, .1357, .2689)
+                            available = ready[i-40] if i <= 44 else ready[-1] + (i-44)*.066666
+                        else:
+                            available = .002 + (i-41)*.066666
+                        packet = uvc(i-1) if now >= origin+available else b"\x02\x00"
+                        wake = now + feed(st, packet, now)
+                        if st.counts.frames == 80:
+                            break
+                self.assertEqual(st.delivered, 42)
+                self.assertEqual(st.early_reads, 1)
+                self.assertEqual(st.paired_gaps, int(paired))
+                self.assertEqual(st.late, 0)
+                self.assertLess(st.counts.max_gap, .130 if paired else .085)
+                self.assertLess(st.counts.empty, 100)
+
+    def test_early_frame_cannot_mask_a_stall_or_unrelated_delay(self):
+        for recent_idle, arrival, late in ((False, .133, 1), (True, .133, 0),
+                                          (True, .159, 1)):
+            with self.subTest(recent_idle=recent_idle, arrival=arrival):
+                st = s.Stream(5120, PERIOD, lambda data: None, continuous=True)
+                for i in range(8):
+                    feed(st, uvc(i), 10 + i*PERIOD)
+                early = 10 + 7*PERIOD + .001
+                feed(st, uvc(8), early)
+                pause = feed(st, b"\x02\x00", early+.001)
+                self.assertAlmostEqual(pause, PERIOD-.001)
+                if recent_idle:
+                    feed(st, b"\x02\x00", early+arrival-.002)
+                feed(st, uvc(9), early+arrival)
+                self.assertEqual(st.late, late)
+                self.assertEqual(st.paired_gaps, 1-late)
+                self.assertEqual(st.queue_lead, 0)
+                if not late:
+                    # A second long interval cannot reuse the first early read.
+                    feed(st, uvc(10), early+arrival+.125)
+                    self.assertEqual(st.late, 1)
+
     def test_gap_stop_records_timing_without_video_in_diagnostics(self):
         # Simulate a USB read stall after two good frames. Exercise the
         # actual continuous loop, boot-local failure log and option 4 output.

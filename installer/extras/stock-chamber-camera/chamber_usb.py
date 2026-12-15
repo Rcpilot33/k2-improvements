@@ -194,11 +194,15 @@ class Cadence:
         self.empty_adjustments = self.lag_adjustments = 0
         self.offset = self.max_lag = 0.
 
-    def advance(self, due, start):
+    def advance(self, due, start, draining=False):
         if due is None:
             due = start + .0008
         self.offset = start - due
         self.max_lag = max(self.max_lag, self.offset)
+        # After a queue drain we can probe before the predicted deadline.
+        # Advance the schedule only if the next frame is actually available.
+        if not draining:
+            due = min(due, start + .0008)
         if self.empty_at is not None:
             # A header-only read can itself finish late. Bound its influence
             # and use only the last one, never the number of retries.
@@ -292,7 +296,7 @@ class Payloads:
             # Count every complete frame once, including frames drained
             # immediately. The first idle header resumes the updated deadline.
             if self.cadence:
-                self.deadline = self.cadence.advance(self.deadline, self.last_start)
+                self.deadline = self.cadence.advance(self.deadline, self.last_start, self.check_queue)
             if self.check_queue:
                 self.extra_frames += 1
                 return 0

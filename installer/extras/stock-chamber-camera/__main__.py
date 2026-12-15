@@ -35,6 +35,9 @@ class Stream:
         self.check_started = None
         self.extended_checks = 0
         self.rapid_recoveries = 0
+        self.early_reads = self.paired_gaps = 0
+        self.queue_lead = 0.
+        self.last_idle = None
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
         self.frame_times = deque(maxlen=8)
         self.previous_empty = 0
@@ -52,7 +55,18 @@ class Stream:
         """Only continuous capture can recover an isolated host scheduling delay."""
         c = self.counts
         gap = c.times[-1] - c.times[-2]
-        if gap >= c.period * 1.7:
+        lead, self.queue_lead = self.queue_lead, 0.
+        # A queued frame can arrive almost a period early. Only attribute
+        # the next gap to that early read if we actually polled an idle
+        # camera near the new frame and it arrived on the original schedule.
+        # PTS/FID validation precedes this and the catch-up deadline still applies.
+        paired = (lead > 0 and gap >= c.period * 1.7 and
+                  gap - lead < c.period * 1.7 and
+                  c.last_start - self.last_idle < c.period * .3 and
+                  abs(c.cadence.offset) < c.period * .3)
+        if paired:
+            self.paired_gaps += 1
+        elif gap >= c.period * 1.7:
             detail = ("Frame gap %.1f ms at frame %d, camera step %d us, "
                       "previous delivery %.1f ms, late frames %d" %
                       (gap*1000, c.frames, pts_step, self.sink_ms, self.late))
@@ -146,6 +160,16 @@ class Stream:
                 extra_queued=c.extra_frames, recent=list(self.recent))))
         if c.frames != before:
             delay = self.deliver(now, checking, delay)
+        elif self.continuous and c.start is None and not c.length and n and n == offset:
+            self.last_idle = now
+            if self.queued and not c.check_queue and c.cadence.offset < 0:
+                # The queue really drained. Probe again within one period of
+                # the early frame instead of sleeping through the next frame.
+                # Retain the predicted deadline until we see actual data.
+                delay = min(delay, max(0., c.last_start + c.period - now))
+                self.queue_lead = min(-c.cadence.offset,
+                                      max(0., c.period - (c.times[-1] - c.times[-2])))
+                self.early_reads += 1
         if not c.check_queue:
             self.queued = 0
         return delay

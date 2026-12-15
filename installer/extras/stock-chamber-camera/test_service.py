@@ -301,6 +301,8 @@ class ContinuousTests(unittest.TestCase):
                 stream.counts.cadence.lag_adjustments = 3
                 stream.counts.cadence.max_lag = .0174
                 stream.peak_queue = 1
+                stream.early_reads = 5
+                stream.paired_gaps = 2
                 report(stream)
                 self.assertTrue(started.wait(1))
                 stream.delivered = 30
@@ -317,6 +319,8 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(events[0]["cadence_lag"], 3)
         self.assertEqual(events[0]["max_read_lag_ms"], 17.4)
         self.assertEqual(events[0]["peak_queue"], 1)
+        self.assertEqual(events[0]["early_reads"], 5)
+        self.assertEqual(events[0]["paired_gaps"], 2)
         self.assertIn("max_gap_ms", events[0])
         self.assertNotIn("frame", events[0])
 
@@ -326,6 +330,7 @@ class ContinuousTests(unittest.TestCase):
         for updated in (False, True):
             if updated:
                 last.update(cadence_empty=7, cadence_lag=3, max_read_lag_ms=17.4, peak_queue=1)
+                last.update(early_reads=5, paired_gaps=2)
             output = io.StringIO()
             with patch.object(service, "health", side_effect=[first, last]), \
                     patch.object(service.p, "system"), patch.object(service.p, "resources"), \
@@ -336,6 +341,7 @@ class ContinuousTests(unittest.TestCase):
             if updated:
                 self.assertIn("7 after empty reads, 3 after sustained delay", output.getvalue())
                 self.assertIn("17.4 ms, peak extra frames queued 1", output.getvalue())
+                self.assertIn("Early queue reads: 5, paired gaps with idle responses: 2", output.getvalue())
 
     def test_viewer_reuses_single_listener_and_rejects_duplicate(self):
         with patch.object(service, "child") as create, patch.object(api, "check_listeners"), \
