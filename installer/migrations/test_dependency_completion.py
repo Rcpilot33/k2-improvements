@@ -12,6 +12,40 @@ BASH = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
 
 @unittest.skipUnless(Path(BASH).exists(), "bash required")
 class DependencyCompletionTests(unittest.TestCase):
+    def test_moonraker_setup_and_repeat_upgrade_only_record_verified_source(self):
+        for menu in ("install_all.sh", "install_no_carto.sh"):
+            source = (ROOT / "installer/menus" / menu).read_text()
+            self.assertIn("moonraker|better-init|fluidd|", source)
+        script = r'''
+. "$UPDATE_SCRIPT"
+. "$INSTALLER_DIR/installer/migrations/catalog.sh"
+warn() { return 0; }
+migration_component_installed() { [ "$1" = moonraker-source ] && [ "$VERIFIED" = yes ]; }
+migration_component_present() { [ "$1" = moonraker-source ]; }
+VERIFIED=no
+migration_mark_fresh_setup_component_current moonraker && exit 1
+[ ! -e "$MIGRATION_COMPLETED" ] || exit 2
+echo moonraker-maintained-fork-v1 > "$MIGRATION_COMPLETED"
+migration_pending_components
+VERIFIED=yes
+migration_mark_fresh_setup_component_current moonraker || exit 3
+migration_mark_component_current moonraker-source || exit 4
+migration_pending_components
+cat "$MIGRATION_COMPLETED"
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BASH, "-c", script], capture_output=True, text=True,
+                env=dict(os.environ, INSTALLER_DIR=ROOT.as_posix(),
+                         UPDATE_SCRIPT=(ROOT / "installer/menus/update.sh").as_posix(),
+                         MIGRATION_STATE_DIR=Path(directory).as_posix()),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), [
+                "moonraker-source", "moonraker-maintained-fork-v1",
+                "moonraker-dashboard-subscriptions-v1"
+            ])
+
     def test_verified_moonraker_fork_needs_no_receipt_but_future_updates_remain(self):
         for verified in (0, 1):
             with self.subTest(verified=verified), tempfile.TemporaryDirectory() as directory:

@@ -11,6 +11,7 @@ cartographer-scan-abort-planner-limits-v1|cartographer|is_cartographer|Restore a
 bed-assist-stc-drop-v1|macros|is_macros|Add the printer-limited STC Bed Drop setting to the Bed Assist editor
 cartographer-touchscreen-get-mesh-v1|cartographer|is_cartographer|Restore the Creality touchscreen mesh read used during self-check to prevent a missing get_mesh callback (2184)
 moonraker-maintained-fork-v1|moonraker-source|is_managed_moonraker|Switch existing managed Moonraker to Rcpilot33/moonraker k2, preserving printer configuration and virtualenv; restart Moonraker only
+moonraker-dashboard-subscriptions-v1|moonraker-source|is_managed_moonraker|Reuse Klipper configuration across dashboard connections, recover missing snapshots and release unused subscriptions when viewers disconnect. Restarts Moonraker only.
 virtual-sdcard-ignored-tool-position-v2|virtual-sdcard-guard|is_virtual_sdcard_guard|Count ignored tool-selection lines in the saved file offset so refill and pause resumes start at complete G-code lines
 resume-off-fan-defaults-v1|macros|is_macros|Restore zero-speed model and side fans without generating an empty M106 speed after refill or pause
 cartographer-stationary-probe-motion-wait-v1|cartographer|is_cartographer|Complete positioning before stationary Scan probe sampling so Z tilt and screws tilt can start from a lowered bed while retaining the sensor sample timeout; reload through the protected restart
