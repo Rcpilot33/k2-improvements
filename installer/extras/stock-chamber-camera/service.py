@@ -244,7 +244,7 @@ def viewer(api, *, boot=False, retry=False):
                         "Multiple WebRTC processes without a verified fallback: %s" % sorted(tasks))
             if tasks:
                 try:
-                    api.check_listeners(tasks, boot=boot)
+                    api.check_listeners(tasks, allow_viewers=boot)
                 except RuntimeError:
                     previous = None
                 else:
@@ -254,7 +254,7 @@ def viewer(api, *, boot=False, retry=False):
                         api.guard(require_idle=not retry)
                         require(api.rtc_processes() == tasks and fallback.poll() is None,
                                 "WebRTC changed during startup handoff")
-                        api.check_listeners(tasks, boot=boot)
+                        api.check_listeners(tasks, allow_viewers=boot)
                         survivor = {pid: tick for pid, tick in tasks.items() if pid != fallback.pid}
                         stack.close()
                         fallback = previous = None
@@ -345,7 +345,13 @@ def capture(api, device, size, choices, directory, library, *, boot=False, retry
                              camera=cam.pid, rtc=next(iter(listeners))))
 
             with health_worker(check) as report:
-                api.sample(usb.fileno(), period, maximum, deliver, continuous=True, report=report)
+                try:
+                    api.sample(usb.fileno(), period, maximum, deliver, continuous=True, report=report)
+                except api.TimingError as exc:
+                    # Keep the verified PID and start tick in memory for this
+                    # handoff only, including sessions started from the menu.
+                    exc.pacing_listener = listeners
+                    raise
 
 
 def run(api, boot):
@@ -394,7 +400,7 @@ def run_once(api, boot, *, retry=False):
                 time.sleep(3)
         api.guard(require_idle=not retry)
         require(p.stock() == tasks and p.identify() == device and not p.STOP, "Camera changed")
-        api.check_listeners([int(tasks[1].name)], boot=boot)
+        api.check_listeners([int(tasks[1].name)], allow_viewers=boot)
         with api.tracked_release(device):
             try:
                 stage = "stock camera release"

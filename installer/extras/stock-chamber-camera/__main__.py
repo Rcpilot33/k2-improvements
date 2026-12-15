@@ -24,6 +24,7 @@ PENDING = Path("/var/run/k2-chamber-pacing.pending")
 
 class TimingError(RuntimeError):
     """Host timing failure with continuous camera timestamps and frame IDs."""
+    pacing_listener = None
 
 
 def require_timing(ok, message):
@@ -56,13 +57,14 @@ class Stream:
         self.continuous = continuous
         self.last_delay_frame = None
         self.catch_up_by = None
+        self.recovery_lead = 0.
         self.late = 0
         self.sink_ms = self.max_sink_ms = 0
         self.full_blocks = False
         self.pending_boundary = False
         self.confirmed_boundaries = 0
 
-    def timing(self, pts_step):
+    def timing(self, pts_step, skew):
         """Only continuous capture can recover an isolated host scheduling delay."""
         c = self.counts
         gap = c.times[-1] - c.times[-2]
@@ -71,11 +73,10 @@ class Stream:
         # the next gap to that early read if we actually polled an idle
         # camera near the new frame and it arrived on the original schedule.
         # PTS/FID validation precedes this and the catch-up deadline still applies.
-        paired = (lead > 0 and gap >= c.period * 1.7 and
-                  gap - lead < c.period * 1.7 and
-                  c.last_start - self.last_idle < c.period * .3 and
-                  abs(c.cadence.offset) < c.period * .3)
-        if paired:
+        early_gap = (lead > 0 and gap >= c.period * 1.7 and
+                     gap - lead < c.period * 1.7 and
+                     abs(c.cadence.offset) < c.period * .3)
+        if early_gap and c.last_start - self.last_idle < c.period * .3:
             self.paired_gaps += 1
         elif gap >= c.period * 1.7:
             detail = ("Frame gap %.1f ms at frame %d, camera step %d us, "
@@ -87,16 +88,28 @@ class Stream:
             self.late += 1
             self.last_delay_frame = c.frames
             self.catch_up_by = c.times[-2] + 3.7*c.period
+            # A blocking read can outlast the idle evidence above. Count it
+            # as late, but remember how early the preceding queue read was.
+            self.recovery_lead = lead if early_gap and abs(skew) < .3*c.period else 0.
             # Drain immediately instead of sleeping another full period
             # after a late arrival. Keep the same bounded queue check.
             if not c.check_queue:
                 c.check_queue = True
                 c.checks += 1
             return True
-        if self.catch_up_by is not None and c.frames >= self.last_delay_frame + 2:
-            require_timing(c.last_start < self.catch_up_by,
-                           "Frame gap did not recover within two frames at frame %d" % c.frames)
-            self.catch_up_by = None
+        if self.catch_up_by is not None:
+            # Only credit that lead if BOTH subsequent frames follow idle
+            # headers at normal intervals and agree with both clocks. Keep
+            # the original deadline for every queued-frame check in deliver().
+            if self.recovery_lead and not (
+                    self.last_idle > c.times[-2] and
+                    max(abs(gap-c.period), abs(c.cadence.offset), abs(skew)) < .3*c.period):
+                self.recovery_lead = 0.
+            if c.frames >= self.last_delay_frame + 2:
+                require_timing(c.last_start < self.catch_up_by + self.recovery_lead,
+                               "Frame gap did not recover within two frames at frame %d" % c.frames)
+                self.catch_up_by = None
+                self.recovery_lead = 0.
         return False
 
     def check_boundary(self, buf, n, now):
@@ -229,7 +242,7 @@ class Stream:
                                      step, c.empty-self.previous_empty,
                                      self.queued + 1 if checking else 0))
             self.previous_empty = c.empty
-        if self.last_pts is not None and self.timing(step):
+        if self.last_pts is not None and self.timing(step, skew):
             delay = 0
         self.last_pts = pts
         if self.elapsed_pts >= 30_000_000:
@@ -481,8 +494,8 @@ def rtc_processes():
     return listeners
 
 
-def check_listeners(tasks, *, boot=False, retained=None):
-    # Boot can restart live video. Only the service socket counts as proof
+def check_listeners(tasks, *, allow_viewers=False, retained=None):
+    # Automatic handoffs can restart video. Only the service socket counts as proof
     # of ownership, even when the same process listens on additional ports.
     owners = set()
     for pid in tasks:
@@ -507,7 +520,8 @@ def check_listeners(tasks, *, boot=False, retained=None):
                     if port == 8000:
                         found.add(fields[9])
                         continue
-                require(boot or pid == retained, "Close all camera viewers and wait for WebRTC to disconnect")
+                require(allow_viewers or pid == retained,
+                        "Close all camera viewers and wait for WebRTC to disconnect")
         require(len(found) == 1 and not owners.intersection(found),
                 "Unexpected WebRTC listener for PID %d: expected one distinct TCP 8000 "
                 "socket, found %d, listening ports %s" % (pid, len(found), sorted(ports)))
@@ -548,13 +562,19 @@ def late_duplicate(tasks, managed, since, empty_snapshot=False):
     return {extra: tasks[extra]}
 
 
-def reconcile(during, since=None, empty_snapshot=False):
-    """Keep the managed listener. Only a proven idle duplicate may exit."""
+def reconcile(during, since=None, empty_snapshot=False, *, pacing_listener=None):
+    """Keep the managed listener and retire only a proven duplicate."""
     current = rtc_processes()
     managed = p.stock()
     stock = int(managed[1].name)
     if set(current) == {stock}:
         return
+    # Only a listener verified during capture AND seen just before rebind
+    # can interrupt viewers on a timing fault. Never extend that permission
+    # to a hotplug race, a saved recovery receipt or a replacement PID.
+    reconnect = bool(during and pacing_listener)
+    if reconnect:
+        require(during == pacing_listener, "WebRTC changed since paced capture")
     if not during and since is not None:
         import service
         service.firmware()
@@ -567,15 +587,15 @@ def reconcile(during, since=None, empty_snapshot=False):
     fd = os.pidfd_open(pid)
     try:
         guard(recovering=True, require_idle=False)
-        check_listeners(current, retained=stock)
+        check_listeners(current, retained=stock, allow_viewers=reconnect and not p.STOP)
         require((Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
                 == os.fsencode(p.RTC), "Unexpected WebRTC arguments")
         require(rtc_processes() == current and p.stock() == managed,
                 "WebRTC changed during recovery")
-        check_listeners(current, retained=stock)
+        check_listeners(current, retained=stock, allow_viewers=reconnect and not p.STOP)
         signal.pidfd_send_signal(fd, signal.SIGTERM)
         require(select.select([fd], [], [], 4)[0], "Extra WebRTC listener did not exit")
-        print("Retired the idle duplicate WebRTC listener created during the trial.")
+        print("Retired the verified duplicate WebRTC listener.")
     finally:
         os.close(fd)
 
@@ -583,6 +603,7 @@ def reconcile(during, since=None, empty_snapshot=False):
 @contextlib.contextmanager
 def tracked_release(device):
     during = {}
+    pacing_listener = None
     since = None
     verified = []
     # Keep a boot-local receipt only while the stock binding needs verification.
@@ -592,6 +613,9 @@ def tracked_release(device):
         with protected_release(device) as verified:
             try:
                 yield
+            except TimingError as exc:
+                pacing_listener = exc.pacing_listener
+                raise
             finally:
                 if not (p.CONTROL / "driver").exists():
                     # Commit the timestamp only if the process scan succeeds.
@@ -609,7 +633,8 @@ def tracked_release(device):
     finally:
         try:
             require(verified == [device], "Stock frame recovery unverified")
-            reconcile(during, since, empty_snapshot=not during and since is not None)
+            reconcile(during, since, empty_snapshot=not during and since is not None,
+                      pacing_listener=pacing_listener)
             unique_stock()
             PENDING.unlink()
         except Exception:
@@ -654,7 +679,7 @@ def preflight(*, boot=False, retry=False):
     device, tasks, size, choices = p.check(require_idle=False) if retry else p.check()
     guard(require_idle=not retry)
     unique_stock()
-    check_listeners([int(tasks[1].name)], boot=boot)
+    check_listeners([int(tasks[1].name)], allow_viewers=boot)
     require(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
             "Python with process descriptor support required for safe recovery")
     fd = os.pidfd_open(os.getpid())
@@ -670,13 +695,13 @@ def verify_stock(*, allow_viewers=False):
     device = p.identify()
     listeners = rtc_processes()
     require(len(listeners) == 1, "Expected a single managed listener")
-    check_listeners(listeners, boot=allow_viewers)
+    check_listeners(listeners, allow_viewers=allow_viewers)
     first = p.uvc_counts(device)
     time.sleep(2)
     require(p.identify() == device and p.uvc_counts(device)[0] > first[0], "No stock frames")
     unique_stock()
     require(rtc_processes() == listeners, "WebRTC restarted during verification")
-    check_listeners(listeners, boot=allow_viewers)
+    check_listeners(listeners, allow_viewers=allow_viewers)
     print("Verified one stock WebRTC listener and advancing camera frames.")
 
 

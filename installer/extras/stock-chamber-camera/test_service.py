@@ -206,15 +206,15 @@ class ViewerStartupTests(unittest.TestCase):
             self.assertEqual(active, self.stock)
             self.assertEqual((self.launched, self.closed), (1, 1))
             self.api.guard.assert_called()
-            self.api.check_listeners.assert_any_call(self.both, boot=False)
-            self.api.check_listeners.assert_called_with(self.stock, boot=False)
+            self.api.check_listeners.assert_any_call(self.both, allow_viewers=False)
+            self.api.check_listeners.assert_called_with(self.stock, allow_viewers=False)
         self.assertEqual(self.closed, 1)
 
     def test_boot_rechecks_viewers_during_firmware_race(self):
         with service.viewer(self.api, boot=True) as active:
             self.assertEqual(active, self.stock)
             self.api.guard.assert_called_once_with(require_idle=True)
-            self.assertTrue(all(c.kwargs["boot"] for c in self.api.check_listeners.call_args_list))
+            self.assertTrue(all(c.kwargs["allow_viewers"] for c in self.api.check_listeners.call_args_list))
             self.assertEqual((self.launched, self.closed), (1, 1))
 
     def test_fallback_alone_stays_open_until_capture_finishes(self):
@@ -282,6 +282,7 @@ class BootConnections(unittest.TestCase):
             return io.BytesIO(json.dumps({"result": self.info}).encode())
         self.idle = Mock()
         tasks = (Path("12"), Path("15"))
+        self.tracked_release = api.tracked_release
         self.released = Mock(return_value=contextlib.nullcontext())
         self.sample = Mock()
         use(patch.multiple(api, PENDING=root/"pending", unique_stock=Mock(),
@@ -340,6 +341,79 @@ class BootConnections(unittest.TestCase):
         api.p.check.assert_called_with(require_idle=False)
         self.assertIn("late frame", service.FAILURE.read_text())
 
+    def test_manual_stream_timing_fault_with_viewer_on_surviving_listener(self):
+        # Exercise the real release, reconciliation, verification and retry.
+        # The original listener survives rebind with an active viewer. Stock
+        # starts a separate managed process with a different TCP 8000 socket.
+        root = self.net.parent
+        (root/"15"/"fd"/"102").unlink()
+        (root/"15"/"fd"/"104").unlink()
+        (root/"30"/"fd"/"101").unlink()
+        (root/"30"/"cmdline").write_bytes(os.fsencode(api.p.RTC) + b"\0")
+        (self.net/"udp6").write_text("header\n")
+        other = "4: 00000000:1F40 peer 0A q t r u m 104\n"
+        tcp = self.net/"tcp"
+        for case in ("viewer", "changed", "missing port", "device", "cancelled"):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                use = stack.enter_context
+                tcp.write_text(self.listener)
+                api.PENDING.unlink(missing_ok=True)
+                self.sample.reset_mock()
+                self.idle.side_effect = None
+                api.p.STOP = False
+                active = {15: 1}
+                signals = []
+
+                @contextlib.contextmanager
+                def release(device):
+                    active.clear()
+                    active[30] = 55
+                    tcp.write_text("header\n" + other)
+                    try:
+                        yield [device]
+                    finally:
+                        active[15] = 80
+                        tcp.write_text(self.listener + ("" if case == "missing port" else other) + self.tcp)
+
+                def capture(*args, **kwargs):
+                    if self.sample.call_count == 1:
+                        self.idle.side_effect = RuntimeError("printing")
+                        if case == "changed":
+                            active[30] += 1
+                        if case == "device":
+                            raise RuntimeError("device error")
+                        if case == "cancelled":
+                            api.p.STOP = True
+                        raise api.TimingError("late frame")
+                    active.clear()
+
+                def send(pid, sig):
+                    if sig:
+                        signals.append((pid, sig))
+                        del active[pid]
+
+                self.sample.side_effect = capture
+                use(patch.multiple(api, tracked_release=self.tracked_release,
+                                   protected_release=release, boot_time=lambda: 10.,
+                                   rtc_processes=lambda: active.copy()))
+                use(patch.multiple(api.p, CONTROL=root, uvc_counts=Mock(side_effect=[(10, 0), (40, 0)])))
+                use(patch.object(api.os, "pidfd_open", lambda pid: pid))
+                use(patch.object(api.os, "close"))
+                use(patch.object(api.signal, "pidfd_send_signal", send))
+                use(patch.object(api.select, "select", return_value=([30], [], [])))
+                use(patch.object(api.time, "sleep"))
+                if case == "viewer":
+                    service.run(api, False)
+                    self.assertEqual(signals, [(30, api.signal.SIGTERM)])
+                    self.assertEqual(self.sample.call_count, 2)
+                    self.assertFalse(api.PENDING.exists())
+                else:
+                    with self.assertRaises(RuntimeError):
+                        service.run(api, False)
+                    self.assertEqual(signals, [])
+                    self.assertEqual(self.sample.call_count, 1)
+                    self.assertTrue(api.PENDING.exists())
+
     def test_retry_is_bounded_and_requires_verified_recovery(self):
         for case in ("twice", "stopped", "pending", "verification", "device", "unhealthy"):
             with self.subTest(case=case), patch.object(api, "verify_stock") as verify:
@@ -381,7 +455,7 @@ class BootConnections(unittest.TestCase):
             api.check_listeners([15])
         (self.net / "tcp").write_text("header\n" + extra + self.tcp)
         with self.assertRaisesRegex(RuntimeError, r"8000.*38219, 47875"):
-            api.check_listeners([15], boot=True)
+            api.check_listeners([15], allow_viewers=True)
 
     def test_manual_start_and_recovery_check_camera_viewers_directly(self):
         api.guard(recovering=True)
@@ -414,10 +488,10 @@ class BootConnections(unittest.TestCase):
                         self.listener + self.listener.splitlines(True)[1].replace("101", "104")):
             (self.net / "tcp").write_text(invalid)
             with self.assertRaisesRegex(RuntimeError, "Unexpected WebRTC"):
-                api.check_listeners([15], boot=True)
+                api.check_listeners([15], allow_viewers=True)
         (self.net / "tcp").write_text(self.listener)
         with self.assertRaisesRegex(RuntimeError, "Unexpected WebRTC"):
-            api.check_listeners([15, 30], boot=True)
+            api.check_listeners([15, 30], allow_viewers=True)
 
     def test_boot_cannot_bypass_health_or_idle_checks(self):
         for key, value in (("klippy_state", "startup"), ("warnings", ["warning"]),
@@ -770,7 +844,7 @@ class RecoveryTests(unittest.TestCase):
                     RuntimeError, "unverified listeners"):
                 with api.tracked_release(2):
                     pass
-            reconcile.assert_called_once_with({}, None, empty_snapshot=False)
+            reconcile.assert_called_once_with({}, None, empty_snapshot=False, pacing_listener=None)
             self.assertEqual(receipt.read_text(), "2")
 
     def test_v1_and_new_recovery_records_require_verified_single_listener(self):
@@ -921,6 +995,23 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(self.init.exists() or self.target.exists() or manager.PENDING.exists())
         manager.change("remove")
         self.assertEqual(self.stopped.call_count, 2)
+
+    def test_pending_recovery_offers_update_only_for_enabled_older_package(self):
+        manager.install(self.target, self.alternate())
+        manager.create_init()
+        manager.PENDING.write_text("[2, 30, 55]")
+        with patch.object(manager, "service_instance", return_value=None):
+            for state in ("disabled", "older", "current"):
+                if state == "older":
+                    self.boot.symlink_to(manager.LINK)
+                if state == "current":
+                    manager.install(self.target, manager.bundle())
+                with self.subTest(state=state), contextlib.redirect_stdout(io.StringIO()) as out:
+                    manager.diagnostics()
+                    self.assertEqual("Update installer / apply updates" in out.getvalue(), state == "older")
+                    self.assertIn("remove pacing", out.getvalue())
+                    self.assertTrue(manager.PENDING.exists())
+                    self.control.assert_not_called()
 
     def test_update_can_finish_pending_recovery_without_uninstalling(self):
         self.legacy_install()

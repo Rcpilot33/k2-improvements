@@ -241,7 +241,10 @@ def diagnostics():
     if probe("diagnose"):
         return 1
     if PENDING.exists() and not service.health():
-        print("Leave the printer idle with heaters off. Close viewers and choose 3 to restore stock.")
+        print("Leave the printer idle with heaters off and close camera viewers.")
+        if enabled() and managed(TARGET) and TARGET.read_bytes() != bundle():
+            print("Use Update installer / apply updates to finish recovery and keep pacing enabled.")
+        print("Choose 3 to restore stock video and remove pacing.")
     elif not service.health():
         print("Choose 1 to enable pacing only when stock video is working.")
 

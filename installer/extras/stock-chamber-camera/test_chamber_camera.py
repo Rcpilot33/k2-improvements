@@ -213,6 +213,50 @@ class StreamTest(unittest.TestCase):
                     feed(st, uvc(10), early+arrival+.125)
                     self.assertEqual(st.late, 1)
 
+    def replay_early_gap(self, *, last_idle=True, shift=0):
+        # Reconstruct frame starts from the 63252 trace. Empty counts are
+        # recorded, but their times are synthetic. The probe after the drain
+        # returns empty, then the next data read takes about 47 ms.
+        output = []
+        st = s.Stream(5120, PERIOD, output.append, continuous=True)
+        st.counts.frames = 63243
+        feed(st, uvc(63243), 10.)
+        st.counts.deadline = 10 + .066666 + .0117
+        skews = [12.3, 12.1, 12., 12., -53.3, -6.1, -3.1, -2.2]
+        for i, skew in enumerate(skews, 1):
+            when = 10 + i*.066666 + skew/1000
+            if i == 6:
+                feed(st, b"\x02\x00", early+.001)
+                feed(st, b"\x02\x00", early+PERIOD)
+            elif i == 7:
+                feed(st, b"\x02\x00", previous+.001)
+                feed(st, b"\x02\x00", when-.0015)
+            elif i == 8:
+                when += shift
+                if last_idle:
+                    feed(st, b"\x02\x00", when-.0015)
+            feed(st, uvc(63243+i), when)
+            if i == 5:
+                early = when
+            previous = when
+        return st, output, when
+
+    def test_frame_63252_recovers_after_early_queue_read(self):
+        st, output, when = self.replay_early_gap()
+        self.assertAlmostEqual(st.counts.max_gap, .113866)
+        self.assertEqual([row[4] for row in st.frame_times], [0, 0, 0, 0, 0, 2, 2, 1])
+        self.assertEqual((st.early_reads, st.paired_gaps, st.late), (1, 0, 1))
+        self.assertIsNone(st.catch_up_by)
+        feed(st, uvc(63252), when+PERIOD)
+        self.assertEqual([s.HEADER.unpack_from(r)[1] for r in output], list(range(63244, 63254)))
+        with self.assertRaisesRegex(s.TimingError, "Frame gap"):
+            feed(st, uvc(63253), when+PERIOD+.125)
+
+    def test_early_gap_still_requires_idle_and_on_time_followups(self):
+        for kwargs in (dict(last_idle=False), dict(shift=.025)):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(s.TimingError, "did not recover"):
+                self.replay_early_gap(**kwargs)
+
     def test_gap_stop_records_timing_without_video_in_diagnostics(self):
         # Simulate a USB read stall after two good frames. Exercise the
         # actual continuous loop, boot-local failure log and option 4 output.
@@ -804,7 +848,7 @@ class InstallerTests(unittest.TestCase):
              patch.object(s.os,"close"), patch.object(Path,"read_bytes",return_value=b"/usr/bin/webrtc_local\0"):
             s.reconcile({42:102})
             self.assertEqual(check.call_count, 2)
-            check.assert_called_with({42:102,10:200}, retained=10)
+            check.assert_called_with({42:102,10:200}, retained=10, allow_viewers=False)
             op.assert_called_once_with(42)
             stop.assert_called_once_with(55,s.signal.SIGTERM)
             check.side_effect = RuntimeError("viewer")

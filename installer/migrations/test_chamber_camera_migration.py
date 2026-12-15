@@ -25,8 +25,10 @@ EARLY_READ = "stock-chamber-camera-early-read-v1"
 BOOT_VIEWERS = "stock-chamber-camera-boot-viewers-v1"
 BOOT_PORTS = "stock-chamber-camera-boot-ports-v1"
 TIMING_RETRY = "stock-chamber-camera-timing-retry-v1"
+EARLY_GAP_RECOVERY = "stock-chamber-camera-early-gap-recovery-v1"
 ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN,
-           WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS, BOOT_PORTS, TIMING_RETRY]
+           WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS, BOOT_PORTS, TIMING_RETRY,
+           EARLY_GAP_RECOVERY]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
