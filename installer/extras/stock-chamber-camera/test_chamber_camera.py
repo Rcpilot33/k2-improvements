@@ -125,9 +125,59 @@ class StreamTest(unittest.TestCase):
             feed(st, uvc(idx), 10+offset)
         self.assertIsNone(st.catch_up_by)
         self.assertEqual(st.extended_checks, 1)
+        self.assertEqual(st.rapid_recoveries, 0)
         feed(st, b"\x02\x00", 10.201)
         self.assertEqual(st.queued, 0)
         self.assertEqual(st.delivered, 4)
+
+    def test_two_rapid_frames_recover_after_isolated_late_read(self):
+        # Synthetic arrivals matching both reported queue spans and clock skews.
+        for number, span, skew in [(752347, .0192, -.0106), (17830, .0115, -.0151)]:
+            with self.subTest(frame=number):
+                frames = []
+                st = s.Stream(5120, PERIOD, frames.append, continuous=True)
+                st.counts.frames = number - 4
+                last = 3 * .066666 + skew
+                for i, offset in enumerate((0, last-span, last-span+.003, last)):
+                    feed(st, uvc(number-4+i), 10+offset)
+                    if i == 0 and st.counts.check_queue:
+                        feed(st, b"\x02\x00", 10.0001)
+                self.assertEqual(st.last_delay_frame, number-2)
+                self.assertIsNone(st.catch_up_by)
+                self.assertEqual(st.rapid_recoveries, 1)
+                self.assertEqual(st.extended_checks, 0)
+                self.assertTrue(st.counts.check_queue)
+                self.assertEqual(st.queued, 2)
+                feed(st, b"\x02\x00", 10+last+.003)
+                self.assertFalse(st.counts.check_queue)
+                self.assertEqual(st.queued, 0)
+                feed(st, uvc(number), 10+4*PERIOD)
+                self.assertEqual([s.HEADER.unpack_from(r)[1] for r in frames],
+                                 list(range(number-3, number+2)))
+
+    def test_rapid_recovery_requires_elapsed_time_and_small_skew(self):
+        # The prior frame arrived at 80 ms. The first case is too early
+        # despite low skew. The second has enough elapsed time but high skew.
+        for arrival in (.254, .290):
+            with self.subTest(arrival=arrival):
+                st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+                for i, offset in enumerate((0, .080, .240, .249)):
+                    feed(st, uvc(i), 10+offset)
+                with self.assertRaisesRegex(RuntimeError, "count 2"):
+                    feed(st, uvc(4), 10+arrival)
+                self.assertEqual(st.rapid_recoveries, 0)
+
+    def test_rapid_recovery_stops_for_lost_frame_or_third_queued_frame(self):
+        for missing, reason in [(True, "Timestamp gap"), (False, "count 3")]:
+            with self.subTest(reason=reason):
+                st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+                for i, offset in enumerate((0, .170, .173)):
+                    feed(st, uvc(i), 10+offset)
+                if not missing:
+                    feed(st, uvc(3), 10.189)
+                    self.assertEqual(st.rapid_recoveries, 1)
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    feed(st, uvc(4), 10.191)
 
     def test_gap_and_drift(self):
         for step in (.125, .069):

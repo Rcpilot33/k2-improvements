@@ -34,6 +34,7 @@ class Stream:
         self.queued = self.peak_queue = 0
         self.check_started = None
         self.extended_checks = 0
+        self.rapid_recoveries = 0
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
         self.delivered = 0
         self.continuous = continuous
@@ -150,6 +151,8 @@ class Stream:
 
     def deliver(self, now, checking, delay):
         c = self.counts
+        # timing() clears this deadline when the second recovery frame arrives.
+        recovery_deadline = self.catch_up_by
         pts = c.pts[-1]
         require(pts is not None and self.frame, "Missing timestamp or data")
         if self.last_pts is None:
@@ -180,11 +183,22 @@ class Stream:
                 # to arrive. Credit at most one full interval since the check
                 # opened, measured to the start of this frame, not its EOF.
                 elapsed = c.last_start - self.check_started
-                require(self.continuous and self.queued == 2 and elapsed >= c.period,
+                # An isolated late read can leave both following frames ready.
+                # Only credit the second one in the final period of the 3.7-period
+                # recovery window, with the camera clock back within 0.3 periods.
+                recovered = (recovery_deadline is not None and
+                             c.frames == self.last_delay_frame + 2 and
+                             recovery_deadline - c.period <= c.last_start < recovery_deadline and
+                             abs(skew) < 0.3 * c.period)
+                require(self.continuous and self.queued == 2 and
+                        (elapsed >= c.period or recovered),
                         "Excess queued frames at frame %d: count %d in %.1f ms, "
                         "clock skew %.1f ms, previous delivery %.1f ms" %
                         (c.frames, self.queued, elapsed*1000, skew*1000, self.sink_ms))
-                self.extended_checks += 1
+                if elapsed >= c.period:
+                    self.extended_checks += 1
+                else:
+                    self.rapid_recoveries += 1
         elif c.check_queue:
             self.check_started = now
         require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")

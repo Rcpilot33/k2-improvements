@@ -213,6 +213,7 @@ stock-chamber-camera-queue-v1|stock-chamber-camera|is_stock_chamber_camera|Accou
 stock-chamber-camera-boot-v1|stock-chamber-camera|is_stock_chamber_camera|Wait for UDISK before starting the installed chamber camera service at boot
 stock-chamber-camera-process-scan-v1|stock-chamber-camera|is_stock_chamber_camera|Retry transient process permission errors during chamber camera ownership checks
 stock-chamber-camera-webrtc-start-v1|stock-chamber-camera|is_stock_chamber_camera|Handle overlapping firmware and camera service WebRTC launches during startup
+stock-chamber-camera-catchup-v1|stock-chamber-camera|is_stock_chamber_camera|Allow two consecutive camera frames to catch up after an isolated late read
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

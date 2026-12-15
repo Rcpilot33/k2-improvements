@@ -296,6 +296,7 @@ class ContinuousTests(unittest.TestCase):
         with service.health_worker(check) as report:
             try:
                 stream.delivered = 15
+                stream.rapid_recoveries = 2
                 report(stream)
                 self.assertTrue(started.wait(1))
                 stream.delivered = 30
@@ -307,6 +308,7 @@ class ContinuousTests(unittest.TestCase):
                 finish.set()
         self.assertTrue(exited.is_set())
         self.assertEqual(events[0]["frames"], 15)
+        self.assertEqual(events[0]["rapid_recoveries"], 2)
         self.assertIn("max_gap_ms", events[0])
         self.assertNotIn("frame", events[0])
 

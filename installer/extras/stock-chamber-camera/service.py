@@ -294,6 +294,7 @@ def health_worker(check):
                                     max_gap_ms=round(stream.counts.max_gap*1000, 1),
                                     confirmed_boundaries=stream.confirmed_boundaries,
                                     extended_checks=stream.extended_checks,
+                                    rapid_recoveries=stream.rapid_recoveries,
                                     late=stream.late, max_delivery_ms=round(stream.max_sink_ms, 1)))
         except queue.Full:
             raise RuntimeError("Camera health check stalled") from None
@@ -406,6 +407,8 @@ def action(name, api):
                   last["confirmed_boundaries"])
         if "extended_checks" in last:
             print("Queue checks spanning a new frame interval: %d" % last["extended_checks"])
+        if "rapid_recoveries" in last:
+            print("Rapid two-frame recoveries after late reads: %d" % last["rapid_recoveries"])
         p.resources(before, after)
         return
     if name == "verify-stock":
