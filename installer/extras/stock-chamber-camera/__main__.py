@@ -442,8 +442,8 @@ def rtc_processes():
 
 
 def check_listeners(tasks, *, boot=False):
-    # Boot can restart live video. Only count the actual TCP listener as
-    # evidence of ownership, never a viewer's TCP connection or UDP socket.
+    # Boot can restart live video. Only the service socket counts as proof
+    # of ownership, even when the same process listens on additional ports.
     owners = set()
     for pid in tasks:
         fds = Path("/proc") / str(pid) / "fd"
@@ -452,6 +452,7 @@ def check_listeners(tasks, *, boot=False):
         except OSError as exc:
             raise RuntimeError("WebRTC changed during the check") from exc
         found = set()
+        ports = set()
         for proto in ("tcp", "tcp6", "udp", "udp6"):
             table = Path("/proc/net") / proto
             if not table.exists():
@@ -461,12 +462,15 @@ def check_listeners(tasks, *, boot=False):
                 if "socket:[%s]" % fields[9] not in ids:
                     continue
                 if proto.startswith("tcp") and fields[3] == "0A":
-                    require(int(fields[1].split(":")[1], 16) == 8000,
-                            "Unexpected WebRTC listening port")
-                    found.add(fields[9])
-                else:
-                    require(boot, "Close all camera viewers and wait for WebRTC to disconnect")
-        require(len(found) == 1 and not owners.intersection(found), "Unexpected WebRTC listener")
+                    port = int(fields[1].split(":")[1], 16)
+                    ports.add(port)
+                    if port == 8000:
+                        found.add(fields[9])
+                        continue
+                require(boot, "Close all camera viewers and wait for WebRTC to disconnect")
+        require(len(found) == 1 and not owners.intersection(found),
+                "Unexpected WebRTC listener for PID %d: expected one distinct TCP 8000 "
+                "socket, found %d, listening ports %s" % (pid, len(found), sorted(ports)))
         owners.update(found)
 
 

@@ -325,6 +325,21 @@ class BootConnections(unittest.TestCase):
         service.run(api, True)
         self.sample.assert_called_once()
 
+    def test_boot_accepts_additional_tcp_listeners_only_alongside_port_8000(self):
+        # Observed on RC1 alongside TCP 8000, with a single WebRTC process.
+        extra = "2: 0100007F:%04X peer 0A q t r u m 104\n" % 47875
+        (self.net / "tcp").write_text(self.listener + extra)
+        (self.net / "tcp6").write_text("header\n3: %032X:%04X peer 0A q t r u m 103\n" % (1, 38219))
+        (self.net / "udp6").write_text("header\n")
+        service.run(api, True)
+        self.released.assert_called_once_with(2)
+        self.sample.assert_called_once()
+        with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
+            api.check_listeners([15])
+        (self.net / "tcp").write_text("header\n" + extra + self.tcp)
+        with self.assertRaisesRegex(RuntimeError, r"8000.*38219, 47875"):
+            api.check_listeners([15], boot=True)
+
     def test_manual_start_and_recovery_still_require_closed_clients(self):
         with self.assertRaisesRegex(RuntimeError, "Close dashboards"):
             service.run(api, False)
