@@ -236,6 +236,7 @@ class StreamTest(unittest.TestCase):
                 patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "Frame gap") as exc:
             s.sample(0, PERIOD, 5120, output.write, continuous=True)
         self.assertEqual(output.getvalue().count(b"private-video"), 2)
+        self.assertNotIsInstance(exc.exception, s.TimingError)
         with tempfile.TemporaryDirectory() as tmp, \
                 patch.object(manager.service, "FAILURE", Path(tmp)/"failure"), \
                 contextlib.redirect_stderr(StringIO()), contextlib.redirect_stdout(StringIO()) as menu:
@@ -246,6 +247,31 @@ class StreamTest(unittest.TestCase):
             self.assertIn("Recent frames", report)
             self.assertIn("66666", report)
             self.assertNotIn("private-video", report)
+
+    def test_only_established_valid_stream_timing_errors_can_retry(self):
+        for bad_pts in (False, True):
+            clock, usb = Mock(), Mock()
+            clock.monotonic.return_value = 10.
+            packets = []
+            for i in range(60):
+                packets.append((10+i*PERIOD, uvc(i)))
+                if (i+1) % 8 == 0:
+                    packets.append((10+i*PERIOD+.001, b"\x02\x00"))
+            packets.append((10+59*PERIOD+.200, uvc(61 if bad_pts else 60)))
+            def drain(read, buf, period, maximum):
+                def receive(*args):
+                    when, payload = packets.pop(0)
+                    clock.monotonic.return_value = when
+                    buf[:len(payload)] = s.array("B", payload)
+                    return len(payload)
+                usb.ioctl.side_effect = receive
+                return 0
+            output = []
+            with patch.dict(sys.modules, {"fcntl": usb}), patch.object(s, "time", clock), \
+                    patch.object(s.p, "drain", drain), self.assertRaises(RuntimeError) as exc:
+                s.sample(0, PERIOD, 5120, output.append, continuous=True)
+            self.assertEqual(len(output), 60)
+            self.assertEqual(isinstance(exc.exception, s.TimingError), not bad_pts)
 
     def test_continuous_counts_elapsed_time_while_checking_queue(self):
         frames = []
@@ -319,6 +345,67 @@ class StreamTest(unittest.TestCase):
                 feed(st, uvc(number), 10+4*PERIOD)
                 self.assertEqual([s.HEADER.unpack_from(r)[1] for r in frames],
                                  list(range(number-3, number+2)))
+
+    def rc1_early_pair(self, output, last=3023):
+        # RC1 option 4 at frame 3023. Reconstruct frame starts from PTS and
+        # skew. Empty-header times and the split EOF at 3021 are synthetic.
+        st = s.Stream(5120, PERIOD, output.append, continuous=True)
+        st.counts.frames = 3014
+        feed(st, uvc(3015), 10.)
+        st.counts.deadline = 10 + .066666 - .0124
+        for number, (offset, skew, empty) in enumerate([
+                (1.8, -10.6, 1), (1.8, -9.3, 2), (1.8, -7.9, 1), (1.8, -6.6, 1),
+                (2., -5., 1), (50.8, 45.1, 1), (15., 11.2, 0), (-48.1, -51.9, 0)], 3016):
+            when = 10 + (number-3015)*.066666 + skew/1000
+            if empty:
+                idle = when - offset/1000 + (.00096 if number == 3021 else .00036)
+                if empty == 2:
+                    feed(st, b"\x02\x00", idle-.001)
+                feed(st, b"\x02\x00", idle)
+            if number == 3021:
+                feed(st, uvc(number, end=False), when)
+                when += .000032
+            feed(st, uvc(number), when)
+            if number == last:
+                break
+        return st, when
+
+    def test_rc1_frame_3023_requires_idle_before_delivery(self):
+        output = []
+        st, when = self.rc1_early_pair(output)
+        self.assertEqual(st.delivered, 8)
+        self.assertEqual(st.queued, 2)
+        self.assertAlmostEqual(when - st.check_started, .0363)
+        self.assertAlmostEqual(st.frame_times[-1][1], -51.9)
+        self.assertAlmostEqual(st.frame_times[-1][0], -48.1, delta=.2)
+        pause = feed(st, stock_packet(0x8c, 3023*66666), when+.001)
+        self.assertAlmostEqual(pause, PERIOD-.001)
+        self.assertFalse(st.counts.check_queue)
+        self.assertEqual(st.confirmed_pairs, 1)
+        self.assertEqual(st.rapid_recoveries, 0)
+        self.assertEqual(s.HEADER.unpack_from(output[-1])[-1], when)
+        # Next frame resumes the normal schedule after an idle interval.
+        for number in range(3024, 3050):
+            start = 10 + (number-3015)*.066666 - .004
+            feed(st, b"\x02\x00", start-.001)
+            feed(st, uvc(number), start)
+        self.assertEqual(st.late, 1)
+        self.assertEqual([s.HEADER.unpack_from(r)[1] for r in output], list(range(3015, 3050)))
+
+    def test_rc1_early_pair_rejects_backlog_stall_and_bad_headers(self):
+        for packet, wait in [(uvc(3024), .001), (b"", .001), (b"\x02\x40", .001),
+                             (b"\x02\x00", .025), (b"\x0c\x00", .001)]:
+            with self.subTest(packet=packet, wait=wait):
+                output = []
+                st, when = self.rc1_early_pair(output)
+                with self.assertRaises(RuntimeError):
+                    feed(st, packet, when+wait)
+                self.assertEqual(len(output), 8)
+                self.assertEqual(st.confirmed_pairs, 0)
+        for packet in (uvc(3024), uvc(3022, pts=3023*66666)):
+            st, when = self.rc1_early_pair([], last=3022)
+            with self.assertRaisesRegex(RuntimeError, "Timestamp gap or repeated FID"):
+                feed(st, packet, when+.0036)
 
     def test_rapid_recovery_requires_elapsed_time_and_small_skew(self):
         # The prior frame arrived at 80 ms. The first case is too early
@@ -605,11 +692,11 @@ class InstallerTests(unittest.TestCase):
                 reconcile.assert_called_once_with({456: 1234})
             self.assertFalse(s.PENDING.exists())
 
-    def test_busy_viewer_blocks_test(self):
+    def test_moonraker_clients_do_not_block_recovery_or_hide_warnings(self):
         with patch.object(s.p,"idle"), patch.object(s.p,"urlopen",return_value=BytesIO(
-                b'{"result":{"klippy_state":"ready","websocket_count":1}}')), \
-             self.assertRaisesRegex(RuntimeError,"Close dashboards"):
-            s.guard()
+                b'{"result":{"klippy_state":"ready","websocket_count":1,"warnings":["error"]}}')), \
+             self.assertRaisesRegex(RuntimeError,"Check Moonraker warnings"):
+            s.guard(recovering=True)
 
     def test_different_camera_firmware_refused(self):
         with patch.object(s.p,"LINK",Path("/dev/video0")), \
@@ -716,6 +803,8 @@ class InstallerTests(unittest.TestCase):
              patch.object(s.select,"select",return_value=([55],[],[])), \
              patch.object(s.os,"close"), patch.object(Path,"read_bytes",return_value=b"/usr/bin/webrtc_local\0"):
             s.reconcile({42:102})
+            self.assertEqual(check.call_count, 2)
+            check.assert_called_with({42:102,10:200}, retained=10)
             op.assert_called_once_with(42)
             stop.assert_called_once_with(55,s.signal.SIGTERM)
             check.side_effect = RuntimeError("viewer")

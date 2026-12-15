@@ -376,7 +376,7 @@ menu_stock_chamber_camera() {
         read_prompt choice
         case "$choice" in
             1)
-                printf '\n  Leave the printer idle, turn off heaters and close dashboards and camera viewers.\n'
+                printf '\n  Leave the printer idle, turn off heaters and close camera viewers.\n'
                 printf '  Video will restart. Live viewing, AI and timelapse need testing.\n'
                 confirm 'Enable or update continuous chamber camera pacing?' || continue
                 if chamber_camera_action install; then

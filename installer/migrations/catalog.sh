@@ -218,6 +218,7 @@ stock-chamber-camera-cadence-v1|stock-chamber-camera|is_stock_chamber_camera|Kee
 stock-chamber-camera-early-read-v1|stock-chamber-camera|is_stock_chamber_camera|Check for the next chamber frame promptly after reading a queued frame early
 stock-chamber-camera-boot-viewers-v1|stock-chamber-camera|is_stock_chamber_camera|Allow automatic chamber camera startup with dashboards or live viewers open. Video may briefly disconnect
 stock-chamber-camera-boot-ports-v1|stock-chamber-camera|is_stock_chamber_camera|Allow additional WebRTC listening ports during automatic startup while verifying the camera service on TCP 8000
+stock-chamber-camera-timing-retry-v1|stock-chamber-camera|is_stock_chamber_camera|Confirm early frame pairs and retry pacing once after verified stock recovery, even during printing or live viewing
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

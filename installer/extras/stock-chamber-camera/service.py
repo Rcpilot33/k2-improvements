@@ -220,7 +220,7 @@ def camera(directory, library):
 
 
 @contextlib.contextmanager
-def viewer(api, *, boot=False):
+def viewer(api, *, boot=False, retry=False):
     # Stock firmware can launch its own listener during the handoff. Reuse it.
     # Never take ownership of, or send a signal to, an unknown process here.
     with contextlib.ExitStack() as stack:
@@ -251,7 +251,7 @@ def viewer(api, *, boot=False):
                     if len(tasks) == 2:
                         # Firmware raced our launch. Recheck both listeners and
                         # start ticks before releasing only our own Popen child.
-                        api.guard(boot=boot)
+                        api.guard(require_idle=not retry)
                         require(api.rtc_processes() == tasks and fallback.poll() is None,
                                 "WebRTC changed during startup handoff")
                         api.check_listeners(tasks, boot=boot)
@@ -303,6 +303,7 @@ def health_worker(check):
                                     confirmed_boundaries=stream.confirmed_boundaries,
                                     extended_checks=stream.extended_checks,
                                     rapid_recoveries=stream.rapid_recoveries,
+                                    confirmed_pairs=stream.confirmed_pairs,
                                     late=stream.late, max_delivery_ms=round(stream.max_sink_ms, 1)))
         except queue.Full:
             raise RuntimeError("Camera health check stalled") from None
@@ -319,14 +320,14 @@ def health_worker(check):
         require(not thread.is_alive(), "Camera health worker did not stop")
 
 
-def capture(api, device, size, choices, directory, library, *, boot=False):
+def capture(api, device, size, choices, directory, library, *, boot=False, retry=False):
     global stage
     stage = "cam_app adapter startup"
     with contextlib.ExitStack() as stack:
         cam, consumer = stack.enter_context(camera(directory, library))
         stage = "WebRTC startup"
-        listeners = stack.enter_context(viewer(api, boot=boot))
-        api.guard(boot=boot)
+        listeners = stack.enter_context(viewer(api, boot=boot, retry=retry))
+        api.guard(require_idle=not retry)
         require(p.identify() == device, "Camera changed")
         with open("/dev/bus/usb/003/%03d" % device, "r+b", buffering=0) as usb:
             stage = "USB negotiation"
@@ -352,9 +353,29 @@ def run(api, boot):
     import fcntl
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, p.cancel)
-    with LOCK.open("a") as lock, tempfile.TemporaryDirectory(prefix="k2-pacing-", dir="/tmp") as tmp:
+    with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         FAILURE.unlink(missing_ok=True)
+        try:
+            run_once(api, boot)
+        except api.TimingError:
+            # tracked_release has already recovered the stock driver. Keep
+            # the lock across one retry, never respawn or retry a failed rebind.
+            if p.STOP or api.PENDING.exists():
+                raise
+            stage = "stock verification before automatic retry"
+            api.guard(require_idle=False)
+            api.verify_stock(allow_viewers=True)
+            require(not p.STOP, "Cancelled before automatic retry")
+            print("Stock video verified. Retrying chamber pacing once.", flush=True)
+            run_once(api, boot=True, retry=True)
+
+
+def run_once(api, boot, *, retry=False):
+    global stage
+    # Use fresh adapter files and repeat hardware checks on every handoff.
+    with tempfile.TemporaryDirectory(prefix="k2-pacing-", dir="/tmp") as tmp:
+        stage = "camera firmware checks"
         directory = Path(tmp)
         library = directory / "capture.so"
         library.write_bytes(adapter())
@@ -362,16 +383,16 @@ def run(api, boot):
         stage = "adapter self-test before camera release"
         adapter_check(directory, library)
         stage = "stock camera checks"
-        until = time.monotonic() + (150 if boot else 0)
+        until = time.monotonic() + (150 if boot and not retry else 0)
         while True:
             try:
-                device, tasks, size, choices = api.preflight(boot=boot)
+                device, tasks, size, choices = api.preflight(boot=boot, retry=retry)
                 break
             except (OSError, RuntimeError, KeyError, ValueError):
                 if p.STOP or time.monotonic() >= until:
                     raise
                 time.sleep(3)
-        api.guard(boot=boot)
+        api.guard(require_idle=not retry)
         require(p.stock() == tasks and p.identify() == device and not p.STOP, "Camera changed")
         api.check_listeners([int(tasks[1].name)], boot=boot)
         with api.tracked_release(device):
@@ -379,9 +400,9 @@ def run(api, boot):
                 stage = "stock camera release"
                 (p.UVC / "unbind").write_text(p.BIND_ID)
                 p.wait_removed(tasks)
-                stage = "idle check after release"
-                api.guard(boot=boot)
-                capture(api, device, size, choices, directory, library, boot=boot)
+                stage = "printer health after release"
+                api.guard(require_idle=not retry)
+                capture(api, device, size, choices, directory, library, boot=boot, retry=retry)
             except Exception as exc:
                 if not p.STOP:
                     log_failure(exc)
@@ -417,6 +438,8 @@ def action(name, api):
             print("Queue checks spanning a new frame interval: %d" % last["extended_checks"])
         if "rapid_recoveries" in last:
             print("Rapid two-frame recoveries after late reads: %d" % last["rapid_recoveries"])
+        if "confirmed_pairs" in last:
+            print("Early two-frame recoveries confirmed by an idle header: %d" % last["confirmed_pairs"])
         if "cadence_empty" in last:
             print("Cadence adjustments: %d after empty reads, %d after sustained delay" %
                   (last["cadence_empty"], last["cadence_lag"]))

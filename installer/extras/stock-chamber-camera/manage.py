@@ -184,6 +184,15 @@ def report_instance(instance):
         print("Pacing service registered (%s), running state unknown" % mode)
 
 
+def can_finish_recovery():
+    # Only an opted-in installation whose worker is gone can recover as
+    # part of an update. Never interrupt a boot or an active handoff.
+    if not enabled():
+        return False
+    instance = service_instance()
+    return instance is None or instance.get("running") is False
+
+
 def waiting_for_storage(instance):
     # procd keeps the original command even after the shell execs Python.
     pid = instance.get("pid")
@@ -348,7 +357,13 @@ def change(action):
     if action == "update" and not existing:
         raise RuntimeError("Camera extra was not selected")
     if PENDING.exists() and not service.health():
-        raise RuntimeError("Recovery pending. Choose 3 to restore stock before installing.")
+        if action != "update" or not can_finish_recovery():
+            raise RuntimeError("Recovery pending. Choose 3 to restore stock before installing.")
+        if probe("eligible") or probe("safe-stop"):
+            raise RuntimeError("Cannot finish stock recovery. Check camera diagnostics and retry the update.")
+        stopped()
+        if PENDING.exists():
+            raise RuntimeError("Stock recovery still pending")
     if probe("validate"):
         raise RuntimeError("Camera or idle checks failed")
     payload = bundle()
@@ -412,9 +427,11 @@ def main(action):
     if action == "current":
         return 0 if current() else 1
     if action == "eligible":
-        if not managed(TARGET) or (PENDING.exists() and not service.health()):
+        if not managed(TARGET):
             return 1
         check_paths()
+        if PENDING.exists() and not service.health() and not can_finish_recovery():
+            return 1
         return probe("eligible")
     if action == "diagnostics":
         return diagnostics() or 0

@@ -213,7 +213,7 @@ class ViewerStartupTests(unittest.TestCase):
     def test_boot_rechecks_viewers_during_firmware_race(self):
         with service.viewer(self.api, boot=True) as active:
             self.assertEqual(active, self.stock)
-            self.api.guard.assert_called_once_with(boot=True)
+            self.api.guard.assert_called_once_with(require_idle=True)
             self.assertTrue(all(c.kwargs["boot"] for c in self.api.check_listeners.call_args_list))
             self.assertEqual((self.launched, self.closed), (1, 1))
 
@@ -288,7 +288,7 @@ class BootConnections(unittest.TestCase):
                            tracked_release=self.released, rtc_processes=lambda: {30: 55},
                            sample=self.sample))
         use(patch.multiple(api.p, STOP=False, urlopen=response, idle=self.idle, UVC=root,
-                           check=lambda: (2, tasks, 26, {}), stock=lambda: tasks,
+                           check=Mock(return_value=(2, tasks, 26, {})), stock=lambda: tasks,
                            identify=lambda: 2, wait_removed=Mock(), negotiate=lambda *a: (1/15, 5120)))
         use(patch.object(api.os, "pidfd_open", lambda pid: os.open(os.devnull, os.O_RDONLY), create=True))
         use(patch.object(api.signal, "pidfd_send_signal", Mock(), create=True))
@@ -325,6 +325,49 @@ class BootConnections(unittest.TestCase):
         service.run(api, True)
         self.sample.assert_called_once()
 
+    def test_timing_retry_with_print_dashboard_and_viewer_does_not_wait_for_idle(self):
+        def capture(*args, **kwargs):
+            if self.sample.call_count == 1:
+                self.idle.side_effect = RuntimeError("printing")
+                raise api.TimingError("late frame")
+
+        self.sample.side_effect = capture
+        with patch.object(api.p, "uvc_counts", side_effect=[(10, 0), (40, 0)]):
+            service.run(api, True)
+        self.assertEqual(self.sample.call_count, 2)
+        self.assertEqual(self.released.call_count, 2)
+        self.assertEqual(self.idle.call_count, 4)
+        api.p.check.assert_called_with(require_idle=False)
+        self.assertIn("late frame", service.FAILURE.read_text())
+
+    def test_retry_is_bounded_and_requires_verified_recovery(self):
+        for case in ("twice", "stopped", "pending", "verification", "device", "unhealthy"):
+            with self.subTest(case=case), patch.object(api, "verify_stock") as verify:
+                api.PENDING.unlink(missing_ok=True)
+                api.p.STOP = False
+                self.info["warnings"] = []
+                self.sample.reset_mock()
+                def fail(*args, **kwargs):
+                    if case == "stopped":
+                        api.p.STOP = True
+                    if case == "pending":
+                        api.PENDING.touch()
+                    if case == "unhealthy":
+                        self.info["warnings"] = ["failed"]
+                    if case == "device":
+                        raise RuntimeError("UVC device error")
+                    raise api.TimingError("frame gap")
+                self.sample.side_effect = fail
+                if case == "verification":
+                    verify.side_effect = RuntimeError("stock frames stalled")
+                with self.assertRaises(RuntimeError):
+                    service.run(api, True)
+                self.assertEqual(self.sample.call_count, 2 if case == "twice" else 1)
+                if case in ("twice", "verification"):
+                    verify.assert_called_once_with(allow_viewers=True)
+                else:
+                    verify.assert_not_called()
+
     def test_boot_accepts_additional_tcp_listeners_only_alongside_port_8000(self):
         # Observed on RC1 alongside TCP 8000, with a single WebRTC process.
         extra = "2: 0100007F:%04X peer 0A q t r u m 104\n" % 47875
@@ -340,18 +383,31 @@ class BootConnections(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"8000.*38219, 47875"):
             api.check_listeners([15], boot=True)
 
-    def test_manual_start_and_recovery_still_require_closed_clients(self):
-        with self.assertRaisesRegex(RuntimeError, "Close dashboards"):
-            service.run(api, False)
-        with self.assertRaisesRegex(RuntimeError, "Close dashboards"):
-            api.guard(recovering=True)
-        self.info["websocket_count"] = 0
+    def test_manual_start_and_recovery_check_camera_viewers_directly(self):
+        api.guard(recovering=True)
         with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
             service.run(api, False)
         (self.net / "tcp").write_text(self.listener)
         with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
             api.check_listeners([15])
         self.released.assert_not_called()
+        (self.net / "udp6").write_text("header\n")
+        service.run(api, False)
+        self.sample.assert_called_once()
+
+    def test_only_retained_listener_can_have_a_viewer_during_cleanup(self):
+        fds = self.net.parent / "30" / "fd"
+        for inode in ("101", "102", "103"):
+            (fds / inode).unlink()
+        (self.net.parent / "15" / "fd" / "104").unlink()
+        other = "4: 00000000:1F40 peer 0A q t r u m 104\n"
+        (self.net / "tcp").write_text(self.listener + other + self.tcp)
+        api.check_listeners([15, 30], retained=15)
+        with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
+            api.check_listeners([15, 30], retained=30)
+        (self.net / "tcp").write_text(self.listener + other)
+        with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
+            api.check_listeners([15, 30], retained=30)
 
     def test_boot_still_requires_one_distinct_listener_per_process(self):
         for invalid in (self.tcp, self.listener.replace("1F40", "1F41"),
@@ -435,6 +491,7 @@ class ContinuousTests(unittest.TestCase):
             try:
                 stream.delivered = 15
                 stream.rapid_recoveries = 2
+                stream.confirmed_pairs = 3
                 stream.counts.cadence.empty_adjustments = 7
                 stream.counts.cadence.lag_adjustments = 3
                 stream.counts.cadence.max_lag = .0174
@@ -453,6 +510,7 @@ class ContinuousTests(unittest.TestCase):
         self.assertTrue(exited.is_set())
         self.assertEqual(events[0]["frames"], 15)
         self.assertEqual(events[0]["rapid_recoveries"], 2)
+        self.assertEqual(events[0]["confirmed_pairs"], 3)
         self.assertEqual(events[0]["cadence_empty"], 7)
         self.assertEqual(events[0]["cadence_lag"], 3)
         self.assertEqual(events[0]["max_read_lag_ms"], 17.4)
@@ -468,7 +526,7 @@ class ContinuousTests(unittest.TestCase):
         for updated in (False, True):
             if updated:
                 last.update(cadence_empty=7, cadence_lag=3, max_read_lag_ms=17.4, peak_queue=1)
-                last.update(early_reads=5, paired_gaps=2)
+                last.update(early_reads=5, paired_gaps=2, confirmed_pairs=3)
             output = io.StringIO()
             with patch.object(service, "health", side_effect=[first, last]), \
                     patch.object(service.p, "system"), patch.object(service.p, "resources"), \
@@ -476,6 +534,7 @@ class ContinuousTests(unittest.TestCase):
                 service.action("live", api)
             self.assertIn("Paced 15.00 fps", output.getvalue())
             self.assertEqual("Cadence adjustments" in output.getvalue(), updated)
+            self.assertEqual("confirmed by an idle header: 3" in output.getvalue(), updated)
             if updated:
                 self.assertIn("7 after empty reads, 3 after sustained delay", output.getvalue())
                 self.assertIn("17.4 ms, peak extra frames queued 1", output.getvalue())
@@ -862,6 +921,36 @@ class InstallationTests(unittest.TestCase):
         self.assertFalse(self.init.exists() or self.target.exists() or manager.PENDING.exists())
         manager.change("remove")
         self.assertEqual(self.stopped.call_count, 2)
+
+    def test_update_can_finish_pending_recovery_without_uninstalling(self):
+        self.legacy_install()
+        manager.PENDING.write_text("2")
+        with patch.object(manager, "service_instance") as instance:
+            instance.return_value = {"running": True}
+            self.assertEqual(manager.main("eligible"), 1)
+            with self.assertRaisesRegex(RuntimeError, "Recovery pending"):
+                manager.change("update")
+            instance.return_value = {"running": False}
+            self.assertEqual(manager.main("eligible"), 0)
+            self.stopped.assert_not_called()
+            for blocked in ("eligible", "safe-stop"):
+                self.probe.side_effect = lambda action: int(action == blocked)
+                with self.assertRaisesRegex(RuntimeError, "Cannot finish"):
+                    manager.change("update")
+            self.stopped.assert_not_called()
+            self.probe.side_effect = None
+            with self.assertRaisesRegex(RuntimeError, "still pending"):
+                manager.change("update")
+            self.control.assert_not_called()
+            self.assertTrue(manager.PENDING.exists() and manager.enabled())
+            self.assertEqual(self.init.read_bytes(), LEGACY_LAUNCHER)
+            self.stopped.side_effect = lambda: manager.PENDING.exists() and manager.PENDING.unlink()
+            def control(action):
+                self.health.return_value = {"frames": 75} if action == "start" else None
+            self.control.side_effect = control
+            manager.change("update")
+            self.assertTrue(manager.enabled() and manager.current())
+            self.assertFalse(manager.PENDING.exists())
 
     def test_no_auto_enrollment_or_diagnostic_activation(self):
         with self.assertRaises(RuntimeError):

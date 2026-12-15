@@ -22,6 +22,15 @@ SECONDS = 120
 PENDING = Path("/var/run/k2-chamber-pacing.pending")
 
 
+class TimingError(RuntimeError):
+    """Host timing failure with continuous camera timestamps and frame IDs."""
+
+
+def require_timing(ok, message):
+    if not ok:
+        raise TimingError(message)
+
+
 class Stream:
     """Validate camera frames and keep continuous reads on the camera cadence."""
     def __init__(self, maximum, period, sink, continuous=False):
@@ -35,6 +44,8 @@ class Stream:
         self.check_started = None
         self.extended_checks = 0
         self.rapid_recoveries = 0
+        self.held_eof = None
+        self.confirmed_pairs = 0
         self.early_reads = self.paired_gaps = 0
         self.queue_lead = 0.
         self.last_idle = None
@@ -70,9 +81,9 @@ class Stream:
             detail = ("Frame gap %.1f ms at frame %d, camera step %d us, "
                       "previous delivery %.1f ms, late frames %d" %
                       (gap*1000, c.frames, pts_step, self.sink_ms, self.late))
-            require(self.continuous and gap < c.period * 2.7 and
-                    (self.last_delay_frame is None or c.frames - self.last_delay_frame >= 15),
-                    detail)
+            require_timing(self.continuous and gap < c.period * 2.7 and
+                           (self.last_delay_frame is None or c.frames - self.last_delay_frame >= 15),
+                           detail)
             self.late += 1
             self.last_delay_frame = c.frames
             self.catch_up_by = c.times[-2] + 3.7*c.period
@@ -83,8 +94,8 @@ class Stream:
                 c.checks += 1
             return True
         if self.catch_up_by is not None and c.frames >= self.last_delay_frame + 2:
-            require(c.last_start < self.catch_up_by,
-                    "Frame gap did not recover within two frames at frame %d" % c.frames)
+            require_timing(c.last_start < self.catch_up_by,
+                           "Frame gap did not recover within two frames at frame %d" % c.frames)
             self.catch_up_by = None
         return False
 
@@ -138,6 +149,13 @@ class Stream:
     def feed(self, buf, n, now):
         c = self.counts
         require(0 <= n <= len(buf) and c.length + n <= c.maximum, "USB overrun")
+        if self.held_eof is not None:
+            # The very next read must prove the queue drained. Never append
+            # another payload to the complete frame held in self.frame.
+            require(2 <= n < len(buf) and 2 <= buf[0] <= n and not buf[1] & 64,
+                    "Invalid header after two queued frames")
+            require_timing(n == buf[0] and now - c.last_start < .3*c.period,
+                           "No immediate idle header after two queued frames at frame %d" % c.frames)
         offset = 0
         if not c.length and n:
             offset = buf[0]
@@ -162,6 +180,10 @@ class Stream:
             delay = self.deliver(now, checking, delay)
         elif self.continuous and c.start is None and not c.length and n and n == offset:
             self.last_idle = now
+            if self.held_eof is not None:
+                self.publish(self.held_eof)
+                self.held_eof = None
+                self.confirmed_pairs += 1
             if self.queued and not c.check_queue and c.cadence.offset < 0:
                 # The queue really drained. Probe again within one period of
                 # the early frame instead of sleeping through the next frame.
@@ -225,23 +247,40 @@ class Stream:
                 # An isolated late read can leave both following frames ready.
                 # Only credit the second one in the final period of the 3.7-period
                 # recovery window, with the camera clock back within 0.3 periods.
-                recovered = (recovery_deadline is not None and
-                             c.frames == self.last_delay_frame + 2 and
+                second = (recovery_deadline is not None and
+                          c.frames == self.last_delay_frame + 2)
+                recovered = (second and
                              recovery_deadline - c.period <= c.last_start < recovery_deadline and
                              abs(skew) < 0.3 * c.period)
-                require(self.continuous and self.queued == 2 and
-                        (elapsed >= c.period or recovered),
-                        "Excess queued frames at frame %d: count %d in %.1f ms, "
-                        "clock skew %.1f ms, previous delivery %.1f ms" %
-                        (c.frames, self.queued, elapsed*1000, skew*1000, self.sink_ms))
+                # A late read may be followed by a pair with the last frame
+                # up to one period early. Require an idle read before the
+                # delay, two elapsed periods and a new idle header before
+                # passing that last frame on. Never extend periodic checks.
+                early = (second and not self.pending_boundary and
+                         self.last_idle is not None and self.last_idle > recovery_deadline - 3.7*c.period and
+                         c.last_start >= recovery_deadline - 1.7*c.period and
+                         -c.period < skew < 0 and -c.period < c.cadence.offset < 0)
+                require_timing(self.continuous and self.queued == 2 and
+                               (elapsed >= c.period or recovered or early),
+                               "Excess queued frames at frame %d: count %d in %.1f ms, "
+                               "clock skew %.1f ms, previous delivery %.1f ms" %
+                               (c.frames, self.queued, elapsed*1000, skew*1000, self.sink_ms))
                 if elapsed >= c.period:
                     self.extended_checks += 1
-                else:
+                elif recovered:
                     self.rapid_recoveries += 1
+                else:
+                    self.held_eof = now
+                    return 0
         elif c.check_queue:
             self.check_started = now
         require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")
-        record = HEADER.pack(b"K2CF", c.frames, pts, len(self.frame),
+        self.publish(now)
+        return delay
+
+    def publish(self, now):
+        c = self.counts
+        record = HEADER.pack(b"K2CF", c.frames, self.last_pts, len(self.frame),
                              c.last_start, now) + self.frame
         if self.continuous:
             start = time.monotonic()
@@ -252,7 +291,6 @@ class Stream:
             self.sink(record)
         self.delivered += 1
         self.frame.clear()
-        return delay
 
 
 def send(fd, data):
@@ -270,16 +308,15 @@ def send(fd, data):
         remaining = remaining[n:]
 
 
-def guard(recovering=False, *, boot=False):
+def guard(recovering=False, *, require_idle=True):
     require(recovering or not p.STOP, "Cancelled")
-    p.idle()
+    if require_idle:
+        p.idle()
     with p.urlopen("http://127.0.0.1:7125/server/info", timeout=2) as response:
         info = json.load(response)["result"]
     require(info["klippy_state"] == "ready", "Klipper is not ready")
-    # A dashboard may reconnect before Klipper is ready. Its connection
-    # says nothing about printer activity or the camera's WebRTC sockets.
-    if not boot:
-        require(info["websocket_count"] == 0, "Close dashboards before changing camera operation")
+    # A Moonraker client can be a status poller. Check actual WebRTC sockets
+    # separately before interrupting a viewer or retiring a duplicate.
     require(not info["warnings"], "Check Moonraker warnings")
     require(not info["failed_components"], "Check failed Moonraker components")
 
@@ -316,7 +353,10 @@ def sample(fd, period, maximum, sink, continuous=False, report=None):
             pause = stream.feed(buf, n, now)
         except RuntimeError as exc:
             if continuous:
-                raise RuntimeError(str(exc) + stream.timing_summary()) from exc
+                # Only an established session can retry. Activation failures
+                # belong to the installer and its rollback transaction.
+                failure = TimingError if isinstance(exc, TimingError) and stream.delivered >= 60 else RuntimeError
+                raise failure(str(exc) + stream.timing_summary()) from exc
             raise
         if continuous:
             require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
@@ -441,7 +481,7 @@ def rtc_processes():
     return listeners
 
 
-def check_listeners(tasks, *, boot=False):
+def check_listeners(tasks, *, boot=False, retained=None):
     # Boot can restart live video. Only the service socket counts as proof
     # of ownership, even when the same process listens on additional ports.
     owners = set()
@@ -467,7 +507,7 @@ def check_listeners(tasks, *, boot=False):
                     if port == 8000:
                         found.add(fields[9])
                         continue
-                require(boot, "Close all camera viewers and wait for WebRTC to disconnect")
+                require(boot or pid == retained, "Close all camera viewers and wait for WebRTC to disconnect")
         require(len(found) == 1 and not owners.intersection(found),
                 "Unexpected WebRTC listener for PID %d: expected one distinct TCP 8000 "
                 "socket, found %d, listening ports %s" % (pid, len(found), sorted(ports)))
@@ -526,13 +566,13 @@ def reconcile(during, since=None, empty_snapshot=False):
     require(current[pid] == start < current[stock], "WebRTC identity changed")
     fd = os.pidfd_open(pid)
     try:
-        guard(recovering=True)
-        check_listeners(current)
+        guard(recovering=True, require_idle=False)
+        check_listeners(current, retained=stock)
         require((Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
                 == os.fsencode(p.RTC), "Unexpected WebRTC arguments")
         require(rtc_processes() == current and p.stock() == managed,
                 "WebRTC changed during recovery")
-        check_listeners(current)
+        check_listeners(current, retained=stock)
         signal.pidfd_send_signal(fd, signal.SIGTERM)
         require(select.select([fd], [], [], 4)[0], "Extra WebRTC listener did not exit")
         print("Retired the idle duplicate WebRTC listener created during the trial.")
@@ -609,10 +649,10 @@ def trial(sink):
     return count
 
 
-def preflight(*, boot=False):
+def preflight(*, boot=False, retry=False):
     require(not PENDING.exists(), "Restore stock camera operation before another trial")
-    device, tasks, size, choices = p.check()
-    guard(boot=boot)
+    device, tasks, size, choices = p.check(require_idle=False) if retry else p.check()
+    guard(require_idle=not retry)
     unique_stock()
     check_listeners([int(tasks[1].name)], boot=boot)
     require(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
@@ -625,18 +665,18 @@ def preflight(*, boot=False):
     return device, tasks, size, choices
 
 
-def verify_stock():
+def verify_stock(*, allow_viewers=False):
     unique_stock()
     device = p.identify()
     listeners = rtc_processes()
     require(len(listeners) == 1, "Expected a single managed listener")
-    check_listeners(listeners)
+    check_listeners(listeners, boot=allow_viewers)
     first = p.uvc_counts(device)
     time.sleep(2)
     require(p.identify() == device and p.uvc_counts(device)[0] > first[0], "No stock frames")
     unique_stock()
     require(rtc_processes() == listeners, "WebRTC restarted during verification")
-    check_listeners(listeners)
+    check_listeners(listeners, boot=allow_viewers)
     print("Verified one stock WebRTC listener and advancing camera frames.")
 
 

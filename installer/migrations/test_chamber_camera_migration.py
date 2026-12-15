@@ -24,8 +24,9 @@ CADENCE = "stock-chamber-camera-cadence-v1"
 EARLY_READ = "stock-chamber-camera-early-read-v1"
 BOOT_VIEWERS = "stock-chamber-camera-boot-viewers-v1"
 BOOT_PORTS = "stock-chamber-camera-boot-ports-v1"
+TIMING_RETRY = "stock-chamber-camera-timing-retry-v1"
 ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN,
-           WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS, BOOT_PORTS]
+           WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS, BOOT_PORTS, TIMING_RETRY]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -99,36 +100,12 @@ test -z "$(migration_pending_components)"
         self.assertEqual(out.splitlines(), ALL_IDS)
 
     def test_existing_install_retry_and_completed_migration(self):
-        versions = ("boot", "scan", "webrtc", "catchup", "cadence", "early-read", "boot-viewers")
-        for carto, previous in product(("0", "1"), versions):
+        for carto, previous in product(("0", "1"), ALL_IDS[ALL_IDS.index(BOOT):-1]):
             with self.subTest(carto=carto, previous=previous):
+                split = ALL_IDS.index(previous) + 1
                 out = self.run_case(r'''
-echo stock-chamber-camera-continuous-v1 > "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-recovery-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-arm-stat-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-timing-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-boundary-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-queue-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-boot-v1 >> "$MIGRATION_COMPLETED"
-if test "$PREVIOUS" != boot; then
-    echo stock-chamber-camera-process-scan-v1 >> "$MIGRATION_COMPLETED"
-fi
-if test "$PREVIOUS" != boot && test "$PREVIOUS" != scan; then
-    echo stock-chamber-camera-webrtc-start-v1 >> "$MIGRATION_COMPLETED"
-fi
-if test "$PREVIOUS" = catchup || test "$PREVIOUS" = cadence || test "$PREVIOUS" = early-read || test "$PREVIOUS" = boot-viewers; then
-    echo stock-chamber-camera-catchup-v1 >> "$MIGRATION_COMPLETED"
-fi
-if test "$PREVIOUS" = cadence || test "$PREVIOUS" = early-read || test "$PREVIOUS" = boot-viewers; then
-    echo stock-chamber-camera-cadence-v1 >> "$MIGRATION_COMPLETED"
-fi
-if test "$PREVIOUS" = early-read || test "$PREVIOUS" = boot-viewers; then
-    echo stock-chamber-camera-early-read-v1 >> "$MIGRATION_COMPLETED"
-fi
-if test "$PREVIOUS" = boot-viewers; then
-    echo stock-chamber-camera-boot-viewers-v1 >> "$MIGRATION_COMPLETED"
-    test "$(migration_pending_entries | cut -d'|' -f1)" = stock-chamber-camera-boot-ports-v1
-fi
+printf '%s\n' "$RECEIPTS" > "$MIGRATION_COMPLETED"
+test "$(migration_pending_entries | cut -d'|' -f1)" = "$EXPECTED"
 test "$(migration_pending_components)" = stock-chamber-camera
 FAIL=1
 if migration_apply_components "$MIGRATION_STATE_DIR/plan"; then exit 8; fi
@@ -141,7 +118,8 @@ VERIFY=1
 migration_apply_components "$MIGRATION_STATE_DIR/plan"
 test -z "$(migration_pending_components)"
 cat "$MIGRATION_COMPLETED"
-''', CARTO=carto, PREVIOUS=previous)
+''', CARTO=carto, RECEIPTS="\n".join(ALL_IDS[:split]),
+                     EXPECTED="\n".join(ALL_IDS[split:]))
                 self.assertIn("\n".join(ALL_IDS), out)
                 for migration in ALL_IDS:
                     self.assertEqual(out.count(migration), 1)
@@ -149,24 +127,11 @@ cat "$MIGRATION_COMPLETED"
 
     def test_already_completed_skips_hardware_checks(self):
         out = self.run_case(r'''
-echo stock-chamber-camera-continuous-v1 > "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-recovery-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-arm-stat-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-timing-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-boundary-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-queue-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-boot-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-process-scan-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-webrtc-start-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-catchup-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-cadence-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-early-read-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-boot-viewers-v1 >> "$MIGRATION_COMPLETED"
-echo stock-chamber-camera-boot-ports-v1 >> "$MIGRATION_COMPLETED"
+printf '%s\n' "$RECEIPTS" > "$MIGRATION_COMPLETED"
 chamber_camera_action() { touch "$MIGRATION_STATE_DIR/probed"; return 0; }
 test -z "$(migration_pending_components)"
 test ! -e "$MIGRATION_STATE_DIR/probed"
-''')
+''', RECEIPTS="\n".join(ALL_IDS))
         self.assertFalse(out.strip())
 
 
