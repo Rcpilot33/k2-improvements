@@ -39,83 +39,20 @@ class Stream:
         self.frame = bytearray()
         self.sink = sink
         self.last_pts = self.first_time = None
-        self.anchor = None
         self.elapsed_pts = self.peak_lag = self.peak_lead = 0
         self.queued = self.peak_queue = 0
-        self.check_started = None
-        self.extended_checks = 0
-        self.rapid_recoveries = 0
         self.held_eof = None
         self.confirmed_pairs = 0
-        self.early_reads = self.paired_gaps = 0
-        self.queue_lead = 0.
-        self.last_idle = None
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
         self.frame_times = deque(maxlen=8)
         self.previous_empty = 0
         self.delivered = 0
         self.continuous = continuous
-        self.last_delay_frame = None
-        self.catch_up_by = None
-        self.recovery_lead = 0.
-        self.recovery_baseline = 0.
         self.late = 0
         self.sink_ms = self.max_sink_ms = 0
         self.full_blocks = False
         self.pending_boundary = False
         self.confirmed_boundaries = 0
-
-    def timing(self, pts_step, skew):
-        """Only continuous capture can recover an isolated host scheduling delay."""
-        c = self.counts
-        gap = c.times[-1] - c.times[-2]
-        lead, self.queue_lead = self.queue_lead, 0.
-        # A queued frame can arrive almost a period early. Only attribute
-        # the next gap to that early read if we actually polled an idle
-        # camera near the new frame and it arrived on the original schedule.
-        # PTS/FID validation precedes this and the catch-up deadline still applies.
-        early_gap = (lead > 0 and gap >= c.period * 1.7 and
-                     gap - lead < c.period * 1.7 and
-                     abs(c.cadence.offset) < c.period * .3)
-        if early_gap and c.last_start - self.last_idle < c.period * .3:
-            self.paired_gaps += 1
-        elif gap >= c.period * 1.7:
-            detail = ("Frame gap %.1f ms at frame %d, camera step %d us, "
-                      "previous delivery %.1f ms, late frames %d" %
-                      (gap*1000, c.frames, pts_step, self.sink_ms, self.late))
-            require_timing(self.continuous and gap < c.period * 2.7 and
-                           (self.last_delay_frame is None or c.frames - self.last_delay_frame >= 15),
-                           detail)
-            self.late += 1
-            self.last_delay_frame = c.frames
-            self.catch_up_by = c.times[-2] + 3.7*c.period
-            # Compare recovery to the camera clock just before the gap.
-            # Undo only the measured lead of the drained frame. The 30 s
-            # clock can already be offset even when the reader is on time.
-            self.recovery_baseline = skew - (gap - pts_step / 1e6) + lead
-            if early_gap and abs(skew - self.recovery_baseline) < .3*c.period:
-                self.recovery_lead = lead
-            # Drain immediately instead of sleeping another full period
-            # after a late arrival. Keep the same bounded queue check.
-            if not c.check_queue:
-                c.check_queue = True
-                c.checks += 1
-            return True
-        if self.catch_up_by is not None:
-            # Only credit that lead if BOTH subsequent frames follow idle
-            # headers at normal intervals and agree with both clocks. Keep
-            # the original deadline for every queued-frame check in deliver().
-            if self.recovery_lead and not (
-                    self.last_idle > c.times[-2] and
-                    max(abs(gap-c.period), abs(c.cadence.offset),
-                        abs(skew - self.recovery_baseline)) < .3*c.period):
-                self.recovery_lead = 0.
-            if c.frames >= self.last_delay_frame + 2:
-                require_timing(c.last_start < self.catch_up_by + self.recovery_lead,
-                               "Frame gap did not recover within two frames at frame %d" % c.frames)
-                self.catch_up_by = None
-                self.recovery_lead = 0.
-        return False
 
     def check_boundary(self, buf, n, now):
         """Resolve the STD-9613V2 header-only FID toggle after full payloads."""
@@ -197,19 +134,10 @@ class Stream:
         if c.frames != before:
             delay = self.deliver(now, checking, delay)
         elif self.continuous and c.start is None and not c.length and n and n == offset:
-            self.last_idle = now
             if self.held_eof is not None:
                 self.publish(self.held_eof)
                 self.held_eof = None
                 self.confirmed_pairs += 1
-            if self.queued and not c.check_queue and c.cadence.offset < 0:
-                # The queue really drained. Probe again within one period of
-                # the early frame instead of sleeping through the next frame.
-                # Retain the predicted deadline until we see actual data.
-                delay = min(delay, max(0., c.last_start + c.period - now))
-                self.queue_lead = min(-c.cadence.offset,
-                                      max(0., c.period - (c.times[-1] - c.times[-2])))
-                self.early_reads += 1
         if not c.check_queue:
             self.queued = 0
         return delay
@@ -218,90 +146,51 @@ class Stream:
         """Format the bounded history only if capture fails."""
         if not self.frame_times:
             return ""
-        rows = " ".join("%.1f/%.1f/%.1f/%d/%d/%d" % row for row in self.frame_times)
-        return (" | Recent frames (offset/skew/previous delivery ms, "
+        rows = " ".join("%.1f/%.1f/%d/%d/%d" % row for row in self.frame_times)
+        return (" | Recent frames (gap/previous delivery ms, "
                 "PTS step us, empty count, queue depth): " + rows)
 
     def deliver(self, now, checking, delay):
         c = self.counts
-        # timing() clears this deadline when the second recovery frame arrives.
-        recovery_deadline = self.catch_up_by
         pts = c.pts[-1]
         require(pts is not None and self.frame, "Missing timestamp or data")
-        step = 0
+        gap = step = 0
         if self.last_pts is None:
             self.first_time = c.last_start
         else:
             step = (pts - self.last_pts) & 0xffffffff
             require(65000 <= step <= 68000 and c.fids[-1] != c.fids[-2],
                     "Timestamp gap or repeated FID")
-            self.elapsed_pts += step
-        # The tested camera firmware produced a 66666-tick interval at 15 fps.
-        # Anchor on a rolling window so oscillator error cannot accumulate
-        # over a long print. Queue and per-frame gap limits stay active.
-        if self.anchor is None:
-            self.anchor = self.first_time
-        skew = c.last_start - self.anchor - self.elapsed_pts / 1e6
-        if self.continuous:
-            self.frame_times.append((c.cadence.offset*1000, skew*1000, self.sink_ms,
-                                     step, c.empty-self.previous_empty,
-                                     self.queued + 1 if checking else 0))
-            self.previous_empty = c.empty
-        late = self.last_pts is not None and self.timing(step, skew)
-        if late:
-            delay = 0
+            gap = c.last_start - c.times[-2]
         self.last_pts = pts
-        # Never make an isolated stall the origin of the next clock window.
-        if self.elapsed_pts >= 30_000_000 and self.catch_up_by is None and not checking:
-            self.anchor, self.elapsed_pts = c.last_start, 0
-        self.peak_lag = max(self.peak_lag, skew)
-        self.peak_lead = max(self.peak_lead, -skew)
-        if checking:
-            self.queued += 1
-            self.peak_queue = max(self.queued, self.peak_queue)
-            if self.queued > 1:
-                # The synchronous sink can take long enough for a fresh frame
-                # to arrive. Credit at most one full interval since the check
-                # opened, measured to the start of this frame, not its EOF.
-                elapsed = c.last_start - self.check_started
-                # An isolated late read can leave both following frames ready.
-                # Only credit the second one in the final period of the 3.7-period
-                # recovery window, with the camera clock back within 0.3 periods.
-                second = (recovery_deadline is not None and
-                          c.frames == self.last_delay_frame + 2)
-                recovered = (second and
-                             recovery_deadline - c.period <= c.last_start < recovery_deadline and
-                             abs(skew) < 0.3 * c.period)
-                # A late read may be followed by a pair with the last frame
-                # up to one period early. Require an idle read before the
-                # delay, two elapsed periods and a new idle header before
-                # passing that last frame on. Never extend periodic checks.
-                early = (second and not self.pending_boundary and
-                         self.last_idle is not None and self.last_idle > recovery_deadline - 3.7*c.period and
-                         c.last_start >= recovery_deadline - 1.7*c.period and
-                         -c.period < skew < 0 and -c.period < c.cadence.offset < 0)
-                require_timing(self.continuous and self.queued == 2 and
-                               (elapsed >= c.period or recovered or early),
-                               "Excess queued frames at frame %d: count %d in %.1f ms, "
-                               "clock skew %.1f ms, previous delivery %.1f ms" %
-                               (c.frames, self.queued, elapsed*1000, skew*1000, self.sink_ms))
-                if elapsed >= c.period:
-                    self.extended_checks += 1
-                elif recovered:
-                    self.rapid_recoveries += 1
-                else:
-                    self.held_eof = now
-                    return 0
-        elif c.check_queue:
-            self.check_started = now
-        if abs(skew) >= c.period * 1.7:
-            # Give a single late read its immediate queue check if the USB
-            # queue was idle and the schedule confirms the same delay. The
-            # very next frame must pass the original clock limit again.
-            require(late and not checking and 0 < self.recovery_baseline < c.period and
-                    self.last_idle is not None and self.last_idle > c.times[-2] and
-                    abs(skew - self.recovery_baseline - c.cadence.offset) < .3*c.period,
-                    "Camera clock drift or backlog")
+        self.queued = self.queued + 1 if checking else 0
+        self.peak_queue = max(self.peak_queue, self.queued)
+
+        if self.continuous:
+            self.frame_times.append((gap*1000, self.sink_ms, step,
+                                     c.empty-self.previous_empty, self.queued))
+            self.previous_empty = c.empty
+            # A late host read alone does not establish frame loss. Every
+            # completed frame already requests an immediate queue probe.
+            if gap >= 1.7*c.period:
+                self.late += 1
+            if self.queued == 2:
+                # The next read must confirm idle before this frame can be
+                # published. A pending FID change already has another payload.
+                require_timing(not self.pending_boundary,
+                               "Ambiguous boundary after two queued frames")
+                self.held_eof = now
+                return 0
+        else:
+            # Keep the original strict clock and queue bounds for the
+            # short diagnostic reader and its external decoder.
+            self.elapsed_pts += step
+            skew = c.last_start - self.first_time - self.elapsed_pts / 1e6
+            self.peak_lag = max(self.peak_lag, skew)
+            self.peak_lead = max(self.peak_lead, -skew)
+            require(gap < 1.7*c.period, "Frame gap at frame %d" % c.frames)
+            require(self.queued <= 1, "Excess queued frames at frame %d" % c.frames)
+            require(abs(skew) < 1.7*c.period, "Camera clock drift or backlog")
         self.publish(now)
         return delay
 
@@ -377,6 +266,9 @@ def sample(fd, period, maximum, sink, continuous=False, report=None):
         n = read()
         now = time.monotonic()
         try:
+            if continuous:
+                # Check the previous start before a new frame can hide a stall.
+                require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
             pause = stream.feed(buf, n, now)
         except RuntimeError as exc:
             if continuous:
@@ -386,9 +278,7 @@ def sample(fd, period, maximum, sink, continuous=False, report=None):
                 raise failure(str(exc) + stream.timing_summary()) from exc
             raise
         if continuous:
-            require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
-            if (report and stream.delivered >= reported + 15 and
-                    stream.catch_up_by is None and stream.queued < 2):
+            if report and stream.delivered >= reported + 15 and stream.held_eof is None:
                 report(stream)
                 reported = stream.delivered
             if c.frames == 0:
@@ -751,6 +641,8 @@ def main():
         paced = service.health()
         if paced:
             require(set(tasks) == {paced["rtc"]}, "Check WebRTC ownership during pacing")
+            if paced.get("reader") == "hybrid":
+                print("Hybrid pacing active. Confirmed queued pairs:", paced["confirmed_pairs"])
             print("Pacing active. Camera PID %d, frames delivered %d." %
                   (paced["camera"], paced["frames"]))
             return

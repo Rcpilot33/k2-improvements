@@ -529,7 +529,7 @@ class ContinuousTests(unittest.TestCase):
                 delay = stream.feed(b"\x02\x00\0", 2, now)
             self.assertGreater(delay, 0)
         self.assertEqual(stream.delivered, 108000)
-        self.assertEqual(stream.counts.checks, 13500)
+        self.assertEqual(stream.counts.checks, 108000)
         for history in (stream.counts.fids, stream.counts.pts, stream.counts.times):
             self.assertLessEqual(len(history), 2)
 
@@ -564,14 +564,9 @@ class ContinuousTests(unittest.TestCase):
         with service.health_worker(check) as report:
             try:
                 stream.delivered = 15
-                stream.rapid_recoveries = 2
                 stream.confirmed_pairs = 3
-                stream.counts.cadence.empty_adjustments = 7
-                stream.counts.cadence.lag_adjustments = 3
-                stream.counts.cadence.max_lag = .0174
-                stream.peak_queue = 1
-                stream.early_reads = 5
-                stream.paired_gaps = 2
+                stream.counts.extra_frames = 7
+                stream.peak_queue = 2
                 report(stream)
                 self.assertTrue(started.wait(1))
                 stream.delivered = 30
@@ -583,16 +578,31 @@ class ContinuousTests(unittest.TestCase):
                 finish.set()
         self.assertTrue(exited.is_set())
         self.assertEqual(events[0]["frames"], 15)
-        self.assertEqual(events[0]["rapid_recoveries"], 2)
+        self.assertEqual(events[0]["reader"], "hybrid")
         self.assertEqual(events[0]["confirmed_pairs"], 3)
-        self.assertEqual(events[0]["cadence_empty"], 7)
-        self.assertEqual(events[0]["cadence_lag"], 3)
-        self.assertEqual(events[0]["max_read_lag_ms"], 17.4)
-        self.assertEqual(events[0]["peak_queue"], 1)
-        self.assertEqual(events[0]["early_reads"], 5)
-        self.assertEqual(events[0]["paired_gaps"], 2)
+        self.assertEqual(events[0]["extra_frames"], 7)
+        self.assertEqual(events[0]["peak_queue"], 2)
+        self.assertNotIn("cadence_empty", events[0])
         self.assertIn("max_gap_ms", events[0])
         self.assertNotIn("frame", events[0])
+
+    def test_hybrid_reader_identified_in_performance_and_diagnostics(self):
+        first = dict(at=10, since=0, frames=150)
+        last = dict(at=15, since=0, frames=225, rtc=30, camera=16,
+                    reader="hybrid", extra_frames=9, peak_queue=2, confirmed_pairs=3)
+        output = io.StringIO()
+        with patch.object(service, "health", side_effect=[first, last, last]), \
+                patch.object(service.p, "system"), patch.object(service.p, "resources"), \
+                patch.object(service.time, "sleep"), patch.object(api.p, "check_model"), \
+                patch.object(sys, "argv", ["camera", "diagnose"]), \
+                patch.object(api, "rtc_processes", return_value={30: 10}), \
+                contextlib.redirect_stdout(output):
+            service.action("live", api)
+            api.main()
+        self.assertIn("Hybrid pacing, 2 ms polling", output.getvalue())
+        self.assertIn("Extra frames read: 9, peak queued: 2", output.getvalue())
+        self.assertIn("Hybrid pacing active. Confirmed queued pairs: 3", output.getvalue())
+        self.assertNotIn("Cadence adjustments", output.getvalue())
 
     def test_live_reports_cadence_only_for_updated_worker(self):
         first = dict(at=10, since=0, frames=150)

@@ -290,19 +290,12 @@ def health_worker(check):
     def report(stream):
         if failed:
             raise failed[0]
-        cadence = stream.counts.cadence
         try:
             updates.put_nowait(dict(at=time.monotonic(), frames=stream.delivered,
-                                    cadence_empty=cadence.empty_adjustments,
-                                    cadence_lag=cadence.lag_adjustments,
-                                    max_read_lag_ms=round(cadence.max_lag*1000, 1),
+                                    reader="hybrid", extra_frames=stream.counts.extra_frames,
                                     peak_queue=stream.peak_queue,
-                                    early_reads=stream.early_reads,
-                                    paired_gaps=stream.paired_gaps,
                                     max_gap_ms=round(stream.counts.max_gap*1000, 1),
                                     confirmed_boundaries=stream.confirmed_boundaries,
-                                    extended_checks=stream.extended_checks,
-                                    rapid_recoveries=stream.rapid_recoveries,
                                     confirmed_pairs=stream.confirmed_pairs,
                                     late=stream.late, max_delivery_ms=round(stream.max_sink_ms, 1)))
         except queue.Full:
@@ -440,12 +433,16 @@ def action(name, api):
         if "confirmed_boundaries" in last:
             print("Frame boundaries confirmed after empty headers: %d" %
                   last["confirmed_boundaries"])
+        if last.get("reader") == "hybrid":
+            print("Hybrid pacing, 2 ms polling. Extra frames read: %d, peak queued: %d" %
+                  (last["extra_frames"], last["peak_queue"]))
+        # A newly updated menu may still be reading the previous worker.
         if "extended_checks" in last:
             print("Queue checks spanning a new frame interval: %d" % last["extended_checks"])
         if "rapid_recoveries" in last:
             print("Rapid two-frame recoveries after late reads: %d" % last["rapid_recoveries"])
         if "confirmed_pairs" in last:
-            print("Early two-frame recoveries confirmed by an idle header: %d" % last["confirmed_pairs"])
+            print("Queued pairs confirmed by an idle header: %d" % last["confirmed_pairs"])
         if "cadence_empty" in last:
             print("Cadence adjustments: %d after empty reads, %d after sustained delay" %
                   (last["cadence_empty"], last["cadence_lag"]))

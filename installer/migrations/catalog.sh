@@ -222,6 +222,7 @@ stock-chamber-camera-boot-ports-v1|stock-chamber-camera|is_stock_chamber_camera|
 stock-chamber-camera-timing-retry-v1|stock-chamber-camera|is_stock_chamber_camera|Confirm early frame pairs and retry pacing once after verified stock recovery, even during printing or live viewing
 stock-chamber-camera-early-gap-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recognize recovery after early camera reads and allow viewers to reconnect during a verified timing retry
 stock-chamber-camera-clock-baseline-v1|stock-chamber-camera|is_stock_chamber_camera|Check recovery against the camera timing before a delay and verify the queue after an isolated late read
+stock-chamber-camera-hybrid-v1|stock-chamber-camera|is_stock_chamber_camera|Use hybrid chamber camera pacing and verify queued frames after every delivery. Video may briefly restart
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

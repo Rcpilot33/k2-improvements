@@ -99,248 +99,130 @@ class StreamTest(unittest.TestCase):
 
         st = s.Stream(5120, .0666667, deliver, continuous=True)
         with patch.object(s, "time", monotonic=lambda: now):
-            for _ in range(20000):
-                i = st.delivered
+            for _ in range(40000):
+                i = st.counts.frames
                 now = max(now, wake) + delays.pop(i+1, 0) + .0002
                 payload = uvc(i) if now >= 100 + i*.066666 else b"\x02\x00"
                 wake = now + feed(st, payload, now)
                 if st.delivered == 9310:
                     break
         self.assertEqual(st.delivered, 9310)
-        self.assertEqual(st.late, 1)
-        self.assertEqual(st.peak_queue, 1)
-        self.assertLess(st.counts.cadence.max_lag, .080)
-        self.assertGreater(st.counts.cadence.empty_adjustments, 0)
+        self.assertLessEqual(st.peak_queue, 1)
+        self.assertLess(st.counts.reads, 4*st.delivered)
         self.assertEqual(len(st.frame_times), 8)
         self.assertNotIn("xyz", st.timing_summary())
         self.assertIn("66666", st.timing_summary())
 
-    def test_cadence_requires_sustained_delay_and_bounds_empty_correction(self):
-        cadence = s.p.Cadence(PERIOD)
-        due = 10.
-        for residual in [.020]*7 + [.001] + [.020]*7:
-            updated = cadence.advance(due, due + residual)
-            self.assertAlmostEqual(updated, due + cadence.interval)
-            due = updated
-        updated = cadence.advance(due, due + .020)
-        self.assertAlmostEqual(updated, due + cadence.interval + .001)
-        self.assertEqual(cadence.lag_adjustments, 1)
-        cadence.empty_at = updated + .015
-        corrected = cadence.advance(updated, updated + .016)
-        self.assertAlmostEqual(corrected, updated + cadence.interval + .002)
-        self.assertIsNone(cadence.empty_at)
-        self.assertEqual(cadence.empty_adjustments, 1)
-
-    def test_empty_inside_frame_does_not_shift_next_read(self):
-        st = s.Stream(5120, PERIOD, lambda record: None, continuous=True)
-        feed(st, uvc(0), 10)
-        due = st.counts.deadline
-        feed(st, uvc(1, end=False), due)
-        feed(st, uvc(1, b"", end=False), due+.008)
-        feed(st, uvc(1, b""), due+.010)
-        self.assertIsNone(st.counts.cadence.empty_at)
-        self.assertEqual(st.counts.cadence.empty_adjustments, 0)
-        self.assertAlmostEqual(st.counts.deadline, due + st.counts.cadence.interval)
-
-    def test_queued_frame_advances_schedule_and_empty_header_resumes_it(self):
-        st = s.Stream(5120, PERIOD, lambda record: None, continuous=True)
-        feed(st, uvc(0), 10)
-        due = st.counts.deadline
-        self.assertEqual(feed(st, uvc(1), 10.125), 0)
-        self.assertEqual(feed(st, uvc(2), 10.134), 0)
-        pause = feed(st, b"\x02\x00", 10.135)
-        self.assertAlmostEqual(pause, due + 2*st.counts.cadence.interval - 10.135)
+    def test_hybrid_polls_only_after_idle_and_bounds_the_next_wake(self):
+        st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+        self.assertEqual(feed(st, uvc(0), 10), 0)
+        self.assertTrue(st.counts.check_queue)
+        # A zero-length transfer does not prove the queue has drained.
+        self.assertEqual(feed(st, b"", 10.0005), .002)
+        self.assertTrue(st.counts.check_queue)
+        self.assertAlmostEqual(feed(st, b"\x02\x00", 10.001), PERIOD-.003)
         self.assertFalse(st.counts.check_queue)
+        self.assertEqual(feed(st, b"\x02\x00", 10.067), .002)
+        # A 33 ms host delay cannot carry over into the next wake-up.
+        self.assertEqual(feed(st, uvc(1), 10.100), 0)
+        self.assertAlmostEqual(feed(st, b"\x02\x00", 10.101), 2*PERIOD-.103)
+        self.assertEqual(feed(st, uvc(2), 10.135), 0)
+        self.assertEqual(feed(st, uvc(3), 10.136), 0)
+        self.assertAlmostEqual(feed(st, b"\x02\x00", 10.137), PERIOD-.003)
+        self.assertEqual(st.queued, 0)
+        self.assertEqual(st.counts.extra_frames, 1)
+
+    def test_empty_inside_frame_does_not_schedule_a_long_sleep(self):
+        st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+        feed(st, uvc(0), 10)
+        self.assertEqual(feed(st, uvc(1, end=False), 10.003), 0)
+        self.assertEqual(feed(st, uvc(1, b"", end=False), 10.004), .00025)
+        self.assertTrue(st.counts.check_queue)
+        self.assertEqual(feed(st, uvc(1, b""), 10.005), 0)
+        self.assertEqual(st.delivered, 2)
+        self.assertAlmostEqual(feed(st, b"\x02\x00", 10.006), PERIOD-.005)
 
     def test_early_queue_read_before_frame_44(self):
-        # Seed on frame 39 and honor requested sleeps. With the old reader
-        # this produced two early reads (-55.6 and -65.0 ms) and a 133.5 ms
-        # gap at frame 44. Actual USB availability between reads was unknown.
+        # Replay paired and steady camera availability after an early frame.
         for paired in (False, True):
             with self.subTest(paired=paired):
-                now = 10.
-                def deliver(record):
-                    nonlocal now
-                    now += .0004
-
-                st = s.Stream(5120, .0666667, deliver, continuous=True)
+                st = s.Stream(5120, PERIOD, Mock(), continuous=True)
                 st.counts.frames = 38
-                with patch.object(s, "time", monotonic=lambda: now):
-                    origin = now + feed(st, uvc(38), now)
-                    wake = origin
-                    jitter = {40: .0098, 41: .0008, 42: .00046, 43: .00086, 44: .00052}
-                    for _ in range(2000):
-                        i = st.counts.frames + 1
-                        extra = .0002
-                        if wake > now or i in (41, 43):
-                            extra = jitter.pop(i, .00034 if i in (42, 44) else .0002)
-                        now = max(now, wake) + extra
-                        if paired:
-                            ready = (.009, .0108, .1343, .1357, .2689)
-                            available = ready[i-40] if i <= 44 else ready[-1] + (i-44)*.066666
-                        else:
-                            available = .002 + (i-41)*.066666
-                        packet = uvc(i-1) if now >= origin+available else b"\x02\x00"
-                        wake = now + feed(st, packet, now)
-                        if st.counts.frames == 80:
-                            break
+                now = 10.
+                wake = now + feed(st, uvc(38), now)
+                origin = now + PERIOD
+                for _ in range(2000):
+                    i = st.counts.frames + 1
+                    now = wake + .0002
+                    if paired:
+                        ready = (.009, .0108, .1343, .1357, .2689)
+                        available = ready[i-40] if i <= 44 else ready[-1] + (i-44)*.066666
+                    else:
+                        available = .002 + (i-41)*.066666
+                    packet = uvc(i-1) if now >= origin+available else b"\x02\x00"
+                    wake = now + feed(st, packet, now)
+                    if st.counts.frames == 80:
+                        break
                 self.assertEqual(st.delivered, 42)
-                self.assertEqual(st.early_reads, 1)
-                self.assertEqual(st.paired_gaps, int(paired))
-                self.assertEqual(st.late, 0)
-                self.assertLess(st.counts.max_gap, .130 if paired else .085)
-                self.assertLess(st.counts.empty, 100)
+                self.assertLessEqual(st.peak_queue, 2)
+                self.assertLess(st.counts.max_gap, .14 if paired else .085)
+                self.assertLess(st.counts.empty, 200)
 
-    def test_early_frame_cannot_mask_a_stall_or_unrelated_delay(self):
-        for recent_idle, arrival, late in ((False, .133, 1), (True, .133, 0),
-                                          (True, .159, 1)):
-            with self.subTest(recent_idle=recent_idle, arrival=arrival):
-                st = s.Stream(5120, PERIOD, lambda data: None, continuous=True)
-                for i in range(8):
-                    feed(st, uvc(i), 10 + i*PERIOD)
-                early = 10 + 7*PERIOD + .001
-                feed(st, uvc(8), early)
-                pause = feed(st, b"\x02\x00", early+.001)
-                self.assertAlmostEqual(pause, PERIOD-.001)
-                if recent_idle:
-                    feed(st, b"\x02\x00", early+arrival-.002)
-                feed(st, uvc(9), early+arrival)
-                self.assertEqual(st.late, late)
-                self.assertEqual(st.paired_gaps, 1-late)
-                self.assertEqual(st.queue_lead, 0)
-                if not late:
-                    # A second long interval cannot reuse the first early read.
-                    feed(st, uvc(10), early+arrival+.125)
-                    self.assertEqual(st.late, 1)
-
-    def replay_early_gap(self, *, last_idle=True, shift=0, end=63252):
-        # Reconstruct frame starts from RC1's two traces. Empty counts are
-        # recorded, but their times are synthetic.
-        output = []
-        st = s.Stream(5120, PERIOD, output.append, continuous=True)
-        start = end-9
-        st.counts.frames = start
-        st.anchor = 10.
-        feed(st, uvc(start), 10.050 if end == 5908 else 10.)
-        if end == 5908:
-            skews = [50.3, 51.6, 52.8, 54.1, -10.7, 46.8, 50., 51.5]
-        else:
-            skews = [12.3, 12.1, 12., 12., -53.3, -6.1, -3.1, -2.2]
-        st.counts.deadline = 10 + .066666 + skews[0]/1000 - .0005
-        for i, skew in enumerate(skews, 1):
-            when = 10 + i*.066666 + skew/1000
-            if end == 5908 and 2 <= i <= 4:
-                feed(st, b"\x02\x00", when-.0014)
-            elif i == 6:
-                feed(st, b"\x02\x00", early+.001)
-                feed(st, b"\x02\x00", early+PERIOD)
-            elif i == 7:
-                feed(st, b"\x02\x00", previous+.001)
-                feed(st, b"\x02\x00", when-.0015)
-            elif i == 8:
-                when += shift
-                if last_idle:
-                    feed(st, b"\x02\x00", when-.0015)
-            feed(st, uvc(start+i), when)
-            if i == 5:
-                early = when
-            previous = when
-        return st, output, when
-
-    def test_frame_5908_returns_to_pre_queue_camera_timing(self):
-        st, output, when = self.replay_early_gap(end=5908)
-        self.assertAlmostEqual(st.counts.max_gap, .124166)
-        self.assertEqual([r[4] for r in st.frame_times], [0, 1, 1, 1, 0, 2, 2, 1])
-        self.assertAlmostEqual(st.frame_times[-1][1], 51.5)
-        self.assertIsNone(st.catch_up_by)
-        self.assertEqual(st.late, 1)
-        feed(st, uvc(5908), when+PERIOD)
-        self.assertEqual([s.HEADER.unpack_from(r)[1] for r in output], list(range(5900, 5910)))
-
-    def replay_retry_delay(self, *, idle=True, rollover=False, schedule_shift=0):
-        # The diagnostic ends at 129.1 ms. Everything after this is synthetic.
-        frames = []
-        st = s.Stream(5120, PERIOD, frames.append, continuous=True)
-        st.counts.frames = 1
-        st.anchor = 10.
-        feed(st, uvc(0), 10.040)
-        st.counts.deadline = 10 + .066666 + .0394
-        skews = [41.9, 42.8, 44.2, 45.7, 47.1, 48.6, 52.2, 129.1]
-        for i, skew in enumerate(skews, 1):
-            when = 10 + i*.066666 + skew/1000
-            if i == 8:
-                st.counts.deadline += schedule_shift
-                if rollover:
-                    st.anchor -= 29.5
-                    st.elapsed_pts += 29_500_000
-            if i < 8 or idle:
-                if i == 4:
-                    feed(st, b"\x02\x00", when-.0025)
-                feed(st, b"\x02\x00", when-(.079 if i == 8 else .0015))
-            feed(st, uvc(i), when)
-        return st, frames, when
-
-    def test_retry_delay_can_drain_and_recover_across_clock_rollover(self):
-        for rollover in (False, True):
-            with self.subTest(rollover=rollover):
-                st, frames, when = self.replay_retry_delay(rollover=rollover)
-                self.assertAlmostEqual(st.peak_lag, .1291)
-                self.assertAlmostEqual(st.counts.max_gap, .143566)
-                self.assertAlmostEqual(st.frame_times[-1][0], 79.1, delta=.2)
-                self.assertTrue(st.counts.check_queue)
-                feed(st, uvc(9), when+.002)
-                feed(st, b"\x02\x00", when+.003)
-                feed(st, uvc(10), 10 + 10*.066666 + .052)
-                self.assertIsNone(st.catch_up_by)
+    def test_rc1_host_delays_with_valid_camera_steps(self):
+        # Reconstruct start times using recorded PTS-relative skews. Under
+        # hybrid polling we now check for idle after every delivery.
+        for end, skews in [
+                (5908, [50, 50.3, 51.6, 52.8, 54.1, -10.7, 46.8, 50., 51.5]),
+                (63252, [0, 12.3, 12.1, 12., 12., -53.3, -6.1, -3.1, -2.2]),
+                (9, [40., 41.9, 42.8, 44.2, 45.7, 47.1, 48.6, 52.2, 129.1])]:
+            with self.subTest(end=end):
+                output = []
+                st = s.Stream(5120, PERIOD, output.append, continuous=True)
+                st.counts.frames = end-len(skews)
+                for i, skew in enumerate(skews):
+                    when = 10 + i*.066666 + skew/1000
+                    feed(st, uvc(i), when)
+                    if i != 4 or end == 9:
+                        feed(st, b"\x02\x00", when+.001)
                 self.assertEqual(st.late, 1)
-                self.assertEqual([s.HEADER.unpack_from(r)[1] for r in frames], list(range(2, 13)))
+                self.assertEqual([s.HEADER.unpack_from(r)[1] for r in output],
+                                 list(range(end-8, end+1)))
+                self.assertFalse(st.counts.check_queue)
 
-    def test_retry_delay_cannot_hide_backlog_or_loss(self):
-        for options in (dict(idle=False), dict(schedule_shift=.030)):
-            with self.subTest(options=options), self.assertRaisesRegex(RuntimeError, "drift"):
-                self.replay_retry_delay(**options)
-        for rollover in (False, True):
-            for idx, delay, reason in [(9, PERIOD, "drift"), (10, .002, "Timestamp gap")]:
-                with self.subTest(rollover=rollover, reason=reason):
-                    st, frames, when = self.replay_retry_delay(rollover=rollover)
-                    with self.assertRaisesRegex(RuntimeError, reason):
-                        feed(st, uvc(idx), when+delay)
-                    self.assertEqual(len(frames), 9)
+    def test_repeated_host_gaps_with_idle_and_valid_frames_are_counted(self):
+        st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+        for i, offset in enumerate((0, .125, .134, .26, .267, .400)):
+            feed(st, uvc(i), 10+offset)
+            feed(st, b"\x02\x00", 10+offset+.001)
+        self.assertEqual(st.late, 3)
+        self.assertEqual(st.delivered, 6)
 
-    def test_frame_63252_recovers_after_early_queue_read(self):
-        st, output, when = self.replay_early_gap()
-        self.assertAlmostEqual(st.counts.max_gap, .113866)
-        self.assertEqual([row[4] for row in st.frame_times], [0, 0, 0, 0, 0, 2, 2, 1])
-        self.assertEqual((st.early_reads, st.paired_gaps, st.late), (1, 0, 1))
-        self.assertIsNone(st.catch_up_by)
-        feed(st, uvc(63252), when+PERIOD)
-        self.assertEqual([s.HEADER.unpack_from(r)[1] for r in output], list(range(63244, 63254)))
-        with self.assertRaisesRegex(s.TimingError, "Frame gap"):
-            feed(st, uvc(63253), when+PERIOD+.125)
+    def test_silent_camera_still_stops_before_a_new_frame(self):
+        for packet in (b"\x02\x00", uvc(1)):
+            usb, clock = Mock(), Mock()
+            clock.monotonic.return_value = 10.
+            packets = iter([(10., uvc(0)), (10.451, packet)])
+            def drain(read, buf, period, maximum):
+                def receive(*args):
+                    when, payload = next(packets)
+                    clock.monotonic.return_value = when
+                    buf[:len(payload)] = s.array("B", payload)
+                    return len(payload)
+                usb.ioctl.side_effect = receive
+                return 0
+            output = []
+            with patch.dict(sys.modules, {"fcntl": usb}), patch.object(s, "time", clock), \
+                    patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "stopped producing"):
+                s.sample(0, PERIOD, 5120, output.append, continuous=True)
+            self.assertEqual(len(output), 1)
 
-    def test_early_gap_still_requires_idle_and_on_time_followups(self):
-        for end in (5908, 63252):
-            for kwargs in (dict(last_idle=False), dict(shift=.025)):
-                with self.subTest(end=end, kwargs=kwargs), self.assertRaisesRegex(
-                        s.TimingError, "did not recover"):
-                    self.replay_early_gap(end=end, **kwargs)
-
-    def test_continuous_clock_drift_still_stops_with_idle_headers(self):
-        st = s.Stream(5120, PERIOD, lambda frame: None, continuous=True)
-        with self.assertRaisesRegex(RuntimeError, "Camera clock drift or backlog"):
-            for i in range(60):
-                when = 10 + i*.069
-                feed(st, b"\x02\x00", when-.001)
-                feed(st, uvc(i), when)
-        self.assertEqual(st.late, 0)
-
-    def test_gap_stop_records_timing_without_video_in_diagnostics(self):
-        # Simulate a USB read stall after two good frames. Exercise the
+    def test_backlog_stop_records_timing_without_video_in_diagnostics(self):
+        # Simulate sustained backlog after two good frames. Exercise the
         # actual continuous loop, boot-local failure log and option 4 output.
         clock = Mock()
         clock.monotonic.return_value = 10.
         usb = Mock()
-        arrivals = iter(enumerate((10., 10.067, 10.267)))
+        arrivals = iter(enumerate((10., 10.067, 10.075, 10.079)))
 
         def drain(read, buf, period, maximum):
             def receive(*args):
@@ -354,7 +236,7 @@ class StreamTest(unittest.TestCase):
 
         output = BytesIO()
         with patch.dict(sys.modules, {"fcntl": usb}), patch.object(s, "time", clock), \
-                patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "Frame gap") as exc:
+                patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "No immediate idle") as exc:
             s.sample(0, PERIOD, 5120, output.write, continuous=True)
         self.assertEqual(output.getvalue().count(b"private-video"), 2)
         self.assertNotIsInstance(exc.exception, s.TimingError)
@@ -376,9 +258,12 @@ class StreamTest(unittest.TestCase):
             packets = []
             for i in range(60):
                 packets.append((10+i*PERIOD, uvc(i)))
-                if (i+1) % 8 == 0:
+                if i < 58:
                     packets.append((10+i*PERIOD+.001, b"\x02\x00"))
-            packets.append((10+59*PERIOD+.200, uvc(61 if bad_pts else 60)))
+            # Start the three-frame burst at frame 59 so 60 frames have
+            # been delivered when the held frame fails confirmation.
+            packets.append((10+60*PERIOD, uvc(61 if bad_pts else 60)))
+            packets.append((10+60*PERIOD+.001, uvc(61)))
             def drain(read, buf, period, maximum):
                 def receive(*args):
                     when, payload = packets.pop(0)
@@ -394,56 +279,59 @@ class StreamTest(unittest.TestCase):
             self.assertEqual(len(output), 60)
             self.assertEqual(isinstance(exc.exception, s.TimingError), not bad_pts)
 
-    def test_continuous_counts_elapsed_time_while_checking_queue(self):
-        frames = []
-        st = s.Stream(5120, PERIOD, frames.append, continuous=True)
-        # No empty read between these on-time frames. The check starts
-        # at frame 8 and another frame period passes during delivery.
-        for i in range(10):
-            feed(st, uvc(i), 10+i*PERIOD)
-        self.assertEqual(st.extended_checks, 1)
-        self.assertTrue(st.counts.check_queue)
-        feed(st, b"\x02\x00", 10+9*PERIOD+.001)
-        self.assertFalse(st.counts.check_queue)
-        self.assertEqual(st.queued, 0)
-        for i in range(10, 16):
-            feed(st, uvc(i), 10+i*PERIOD)
-        self.assertTrue(st.counts.check_queue)
-        self.assertEqual([s.HEADER.unpack_from(r)[1] for r in frames], list(range(1, 17)))
-        self.assertAlmostEqual(st.check_started, 10+15*PERIOD)
-
-    def test_queue_must_clear_after_one_new_interval(self):
-        st = s.Stream(5120, PERIOD, Mock(), continuous=True)
-        for i in range(10):
-            feed(st, uvc(i), 10+i*PERIOD)
-        with self.assertRaisesRegex(RuntimeError, "queued frames at frame 11: count 3"):
-            feed(st, uvc(10), 10+10*PERIOD)
-        self.assertEqual(st.delivered, 10)
+    def test_rc1_frame_488586_needs_immediate_idle_before_delivery(self):
+        # The log stops with two queued frames in 55.5 ms. Reconstruct
+        # observed starts, then test both possibilities for the next read.
+        for drained in (True, False):
+            out = []
+            st = s.Stream(5120, PERIOD, out.append, continuous=True)
+            st.counts.frames = 488577
+            pts = 0
+            feed(st, uvc(488578, pts=pts), 10.)
+            for number, (step, skew) in enumerate([
+                    (66667, 8.8), (66668, 10.2), (66666, 11.6), (66666, 12.9),
+                    (66666, 14.3), (66668, 45.76), (66666, 2.8), (66668, -32.06)], 488579):
+                pts += step
+                when = 10 + pts/1e6 + skew/1000
+                if number <= 488584:
+                    feed(st, b"\x02\x00", when-.001)
+                if number == 488584:
+                    opened = when
+                feed(st, uvc(number, pts=pts), when)
+            self.assertAlmostEqual(when-opened, .0555, delta=.0001)
+            self.assertEqual((st.queued, st.delivered, st.late), (2, 8, 0))
+            if drained:
+                feed(st, b"\x02\x00", when+.001)
+                self.assertEqual(st.confirmed_pairs, 1)
+                self.assertEqual(s.HEADER.unpack_from(out[-1])[1], 488586)
+                feed(st, uvc(488587, pts=pts+66666), when+PERIOD)
+                self.assertEqual(st.delivered, 10)
+            else:
+                with self.assertRaisesRegex(s.TimingError, "No immediate idle"):
+                    feed(st, uvc(488587, pts=pts+66666), when+.001)
+                self.assertEqual(st.delivered, 8)
 
     def test_slow_eof_cannot_hide_two_queued_frames(self):
         st = s.Stream(5120, PERIOD, Mock(), continuous=True)
-        for i in range(8):
-            feed(st, uvc(i), 10+i*PERIOD)
-        start = 10+7*PERIOD
-        feed(st, uvc(8), start+.044)
-        feed(st, uvc(9, end=False), start+.060)
-        with self.assertRaisesRegex(RuntimeError, "count 2 in 60.0 ms"):
-            feed(st, uvc(9), start+.085)
-        self.assertEqual(st.delivered, 9)
+        feed(st, uvc(0), 10)
+        feed(st, uvc(1), 10.044)
+        feed(st, uvc(2, end=False), 10.060)
+        feed(st, uvc(2), 10.085)
+        with self.assertRaisesRegex(s.TimingError, "No immediate idle"):
+            feed(st, b"\x02\x00", 10.086)
+        self.assertEqual(st.delivered, 2)
 
-    def test_delayed_frame_can_drain_across_one_interval(self):
+    def test_ambiguous_second_queued_boundary_is_never_published(self):
         st = s.Stream(5120, PERIOD, Mock(), continuous=True)
-        for idx, offset in enumerate((0, .125, .134, .200)):
-            feed(st, uvc(idx), 10+offset)
-        self.assertIsNone(st.catch_up_by)
-        self.assertEqual(st.extended_checks, 1)
-        self.assertEqual(st.rapid_recoveries, 0)
-        feed(st, b"\x02\x00", 10.201)
-        self.assertEqual(st.queued, 0)
-        self.assertEqual(st.delivered, 4)
+        feed(st, uvc(0), 10)
+        feed(st, uvc(1), 10.001)
+        feed(st, stock_packet(140, 133332, bytes(5108)), 10.002)
+        feed(st, stock_packet(141, 133332), 10.003)
+        with self.assertRaisesRegex(s.TimingError, "Ambiguous boundary"):
+            feed(st, stock_packet(143, 199998, b"next"), 10.005)
+        self.assertEqual(st.delivered, 2)
 
     def test_two_rapid_frames_recover_after_isolated_late_read(self):
-        # Synthetic arrivals matching both reported queue spans and clock skews.
         for number, span, skew in [(752347, .0192, -.0106), (17830, .0115, -.0151)]:
             with self.subTest(frame=number):
                 frames = []
@@ -452,17 +340,12 @@ class StreamTest(unittest.TestCase):
                 last = 3 * .066666 + skew
                 for i, offset in enumerate((0, last-span, last-span+.003, last)):
                     feed(st, uvc(number-4+i), 10+offset)
-                    if i == 0 and st.counts.check_queue:
+                    if i == 0:
                         feed(st, b"\x02\x00", 10.0001)
-                self.assertEqual(st.last_delay_frame, number-2)
-                self.assertIsNone(st.catch_up_by)
-                self.assertEqual(st.rapid_recoveries, 1)
-                self.assertEqual(st.extended_checks, 0)
-                self.assertTrue(st.counts.check_queue)
-                self.assertEqual(st.queued, 2)
+                self.assertEqual((st.late, st.queued, st.delivered), (1, 2, 3))
                 feed(st, b"\x02\x00", 10+last+.003)
                 self.assertFalse(st.counts.check_queue)
-                self.assertEqual(st.queued, 0)
+                self.assertEqual(st.confirmed_pairs, 1)
                 feed(st, uvc(number), 10+4*PERIOD)
                 self.assertEqual([s.HEADER.unpack_from(r)[1] for r in frames],
                                  list(range(number-3, number+2)))
@@ -473,7 +356,6 @@ class StreamTest(unittest.TestCase):
         st = s.Stream(5120, PERIOD, output.append, continuous=True)
         st.counts.frames = 3014
         feed(st, uvc(3015), 10.)
-        st.counts.deadline = 10 + .066666 - .0124
         for number, (offset, skew, empty) in enumerate([
                 (1.8, -10.6, 1), (1.8, -9.3, 2), (1.8, -7.9, 1), (1.8, -6.6, 1),
                 (2., -5., 1), (50.8, 45.1, 1), (15., 11.2, 0), (-48.1, -51.9, 0)], 3016):
@@ -496,21 +378,19 @@ class StreamTest(unittest.TestCase):
         st, when = self.rc1_early_pair(output)
         self.assertEqual(st.delivered, 8)
         self.assertEqual(st.queued, 2)
-        self.assertAlmostEqual(when - st.check_started, .0363)
-        self.assertAlmostEqual(st.frame_times[-1][1], -51.9)
-        self.assertAlmostEqual(st.frame_times[-1][0], -48.1, delta=.2)
+        self.assertAlmostEqual(sum(row[0] for row in list(st.frame_times)[-2:]), 36.3, delta=.1)
         pause = feed(st, stock_packet(0x8c, 3023*66666), when+.001)
-        self.assertAlmostEqual(pause, PERIOD-.001)
+        self.assertAlmostEqual(pause, PERIOD-.003)
         self.assertFalse(st.counts.check_queue)
         self.assertEqual(st.confirmed_pairs, 1)
-        self.assertEqual(st.rapid_recoveries, 0)
         self.assertEqual(s.HEADER.unpack_from(output[-1])[-1], when)
         # Next frame resumes the normal schedule after an idle interval.
         for number in range(3024, 3050):
             start = 10 + (number-3015)*.066666 - .004
             feed(st, b"\x02\x00", start-.001)
             feed(st, uvc(number), start)
-        self.assertEqual(st.late, 1)
+        # Count both the initial gap and the 114.6 ms gap after the pair.
+        self.assertEqual(st.late, 2)
         self.assertEqual([s.HEADER.unpack_from(r)[1] for r in output], list(range(3015, 3050)))
 
     def test_rc1_early_pair_rejects_backlog_stall_and_bad_headers(self):
@@ -528,29 +408,16 @@ class StreamTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Timestamp gap or repeated FID"):
                 feed(st, packet, when+.0036)
 
-    def test_rapid_recovery_requires_elapsed_time_and_small_skew(self):
-        # The prior frame arrived at 80 ms. The first case is too early
-        # despite low skew. The second has enough elapsed time but high skew.
-        for arrival in (.254, .290):
-            with self.subTest(arrival=arrival):
-                st = s.Stream(5120, PERIOD, Mock(), continuous=True)
-                for i, offset in enumerate((0, .080, .240, .249)):
-                    feed(st, uvc(i), 10+offset)
-                with self.assertRaisesRegex(RuntimeError, "count 2"):
-                    feed(st, uvc(4), 10+arrival)
-                self.assertEqual(st.rapid_recoveries, 0)
-
-    def test_rapid_recovery_stops_for_lost_frame_or_third_queued_frame(self):
-        for missing, reason in [(True, "Timestamp gap"), (False, "count 3")]:
-            with self.subTest(reason=reason):
-                st = s.Stream(5120, PERIOD, Mock(), continuous=True)
-                for i, offset in enumerate((0, .170, .173)):
-                    feed(st, uvc(i), 10+offset)
-                if not missing:
-                    feed(st, uvc(3), 10.189)
-                    self.assertEqual(st.rapid_recoveries, 1)
-                with self.assertRaisesRegex(RuntimeError, reason):
-                    feed(st, uvc(4), 10.191)
+    def test_bounded_reader_keeps_every_eighth_frame_check(self):
+        for i in range(32):
+            now = 10+i*PERIOD
+            pause = feed(self.stream, uvc(i), now)
+            self.assertEqual(self.stream.counts.check_queue, (i+1) % 8 == 0)
+            if self.stream.counts.check_queue:
+                self.assertEqual(pause, 0)
+                pause = feed(self.stream, b"\x02\x00", now+.0001)
+            self.assertGreater(pause, 0)
+        self.assertEqual(self.stream.counts.checks, 4)
 
     def test_gap_and_drift(self):
         for step in (.125, .069):
@@ -570,28 +437,11 @@ class StreamTest(unittest.TestCase):
         feed(st, uvc(2), 10.134)
         feed(st, b"\x02\x00", 10.135)
         feed(st, uvc(3), 10.2)
-        self.assertIsNone(st.catch_up_by)
         self.assertEqual(st.late, 1)
         self.assertEqual([s.HEADER.unpack_from(item)[1] for item in frames], [1, 2, 3, 4])
         self.assertAlmostEqual(st.counts.max_gap, .125)
         feed(st, uvc(4), 10.2667)
         self.assertEqual(st.delivered, 5)
-
-    def test_continuous_rejects_lost_or_persistently_late_frames(self):
-        for sequence, reason in [
-                ([(1, .19)], "Frame gap"),
-                ([(1, .125), (2, .19), (3, .26)], "did not recover"),
-                ([(1, .125), (2, .134), (3, .20), (4, .32)], "Frame gap"),
-                ([(2, .125)], "Timestamp gap"),
-                ([(1, .125), (2, .134), (3, .135)], "queued")]:
-            with self.subTest(reason=reason):
-                st = s.Stream(5120, PERIOD, lambda record: None, continuous=True)
-                feed(st, uvc(0), 10)
-                with self.assertRaisesRegex(RuntimeError, reason):
-                    for idx, seconds in sequence:
-                        feed(st, uvc(idx), 10+seconds)
-                        if st.counts.check_queue and reason != "queued":
-                            feed(st, b"\x02\x00", 10+seconds+.0001)
 
     def test_rc1_exact_multiple_waits_for_confirmation(self):
         # Replay the observed final payloads. The following frame is synthetic.
@@ -617,7 +467,8 @@ class StreamTest(unittest.TestCase):
         self.assertEqual(frames[-2][s.HEADER.size:], b"".join(blocks))
         self.assertEqual(frames[-1][s.HEADER.size:], b"next")
         self.assertEqual(st.counts.missing, 0)
-        self.assertFalse(st.pending_boundary or st.counts.check_queue)
+        self.assertFalse(st.pending_boundary)
+        self.assertTrue(st.counts.check_queue)
 
     def test_empty_toggle_can_be_followed_by_actual_eof_or_more_data(self):
         for tail in (b"", b"tail"):
@@ -784,7 +635,7 @@ class StreamTest(unittest.TestCase):
         result = d.decode(self.output)
         self.assertEqual(result["decoded"],count)
         self.assertGreater(result["changed_thumbnails"],1700)
-        self.assertEqual(self.stream.counts.checks,225)
+        self.assertEqual(self.stream.counts.checks,count)
         self.assertEqual(self.stream.confirmed_boundaries,1)
 
 
