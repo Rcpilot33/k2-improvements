@@ -182,10 +182,46 @@ def negotiate(fd, size, choices):
     return interval / 1e7, payload
 
 
+class Cadence:
+    """Predict the next continuous read without accumulating host delays."""
+
+    def __init__(self, period):
+        # Aim about 65 us early per frame at 15 fps. A bare header between
+        # frames tells us when to move forward again, even on a slow clock.
+        self.interval = period * (1 - 1/1024)
+        self.empty_at = None
+        self.behind = 0
+        self.empty_adjustments = self.lag_adjustments = 0
+        self.offset = self.max_lag = 0.
+
+    def advance(self, due, start):
+        if due is None:
+            due = start + .0008
+        self.offset = start - due
+        self.max_lag = max(self.max_lag, self.offset)
+        if self.empty_at is not None:
+            # A header-only read can itself finish late. Bound its influence
+            # and use only the last one, never the number of retries.
+            adjustment = min(.002, max(0., self.empty_at + .001 - due))
+            if adjustment:
+                due += adjustment
+                self.empty_adjustments += 1
+            self.empty_at = None
+        # Move forward by 1 ms only after eight consecutive late starts.
+        # An isolated scheduler stall must not shift the next eight reads.
+        self.behind = self.behind + 1 if start - due > .004 else 0
+        if self.behind == 8:
+            due += .001
+            self.behind = 0
+            self.lag_adjustments += 1
+        return due + self.interval
+
+
 class Payloads:
     """Count once per UVC payload, even when it spans multiple bulk reads."""
-    def __init__(self, maximum, period, paced):
+    def __init__(self, maximum, period, paced, continuous=False):
         self.maximum, self.period, self.paced = maximum, period, paced
+        self.cadence = Cadence(period) if continuous else None
         self.frames = self.empty = self.data = self.errors = self.invalid = 0
         self.missing = self.zero = self.reads = self.length = 0
         self.last_start = self.start = self.fid = None
@@ -234,6 +270,8 @@ class Payloads:
         if self.flags & 2 and self.start is not None:
             return self.finish(now)
         if self.paced and not size:
+            if self.cadence and self.start is None:
+                self.cadence.empty_at = now
             if self.check_queue and self.start is None:
                 self.check_queue = False
                 return max(0, self.deadline - now)
@@ -251,14 +289,18 @@ class Payloads:
         self.last_start = self.start
         self.start, self.size = None, 0
         if self.paced:
+            # Count every complete frame once, including frames drained
+            # immediately. The first idle header resumes the updated deadline.
+            if self.cadence:
+                self.deadline = self.cadence.advance(self.deadline, self.last_start)
             if self.check_queue:
                 self.extra_frames += 1
                 return 0
-            # Anchor to the measured stream period, not the end of each read.
-            # Re-anchor if a slow frame would otherwise make us fall behind.
-            if self.deadline is None or self.last_start > self.deadline + .004:
-                self.deadline = self.last_start + .0008
-            self.deadline += self.period
+            if not self.cadence:
+                # Preserve the original schedule for the bounded diagnostic trial.
+                if self.deadline is None or self.last_start > self.deadline + .004:
+                    self.deadline = self.last_start + .0008
+                self.deadline += self.period
             # Every eight frames, look once for a pending frame. Drain
             # contiguous data until the camera first returns a bare header.
             # These checks count toward the reported empty traffic.

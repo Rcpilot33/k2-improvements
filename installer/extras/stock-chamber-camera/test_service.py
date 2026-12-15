@@ -297,6 +297,10 @@ class ContinuousTests(unittest.TestCase):
             try:
                 stream.delivered = 15
                 stream.rapid_recoveries = 2
+                stream.counts.cadence.empty_adjustments = 7
+                stream.counts.cadence.lag_adjustments = 3
+                stream.counts.cadence.max_lag = .0174
+                stream.peak_queue = 1
                 report(stream)
                 self.assertTrue(started.wait(1))
                 stream.delivered = 30
@@ -309,8 +313,29 @@ class ContinuousTests(unittest.TestCase):
         self.assertTrue(exited.is_set())
         self.assertEqual(events[0]["frames"], 15)
         self.assertEqual(events[0]["rapid_recoveries"], 2)
+        self.assertEqual(events[0]["cadence_empty"], 7)
+        self.assertEqual(events[0]["cadence_lag"], 3)
+        self.assertEqual(events[0]["max_read_lag_ms"], 17.4)
+        self.assertEqual(events[0]["peak_queue"], 1)
         self.assertIn("max_gap_ms", events[0])
         self.assertNotIn("frame", events[0])
+
+    def test_live_reports_cadence_only_for_updated_worker(self):
+        first = dict(at=10, since=0, frames=150)
+        last = dict(at=15, since=0, frames=225)
+        for updated in (False, True):
+            if updated:
+                last.update(cadence_empty=7, cadence_lag=3, max_read_lag_ms=17.4, peak_queue=1)
+            output = io.StringIO()
+            with patch.object(service, "health", side_effect=[first, last]), \
+                    patch.object(service.p, "system"), patch.object(service.p, "resources"), \
+                    patch.object(service.time, "sleep"), contextlib.redirect_stdout(output):
+                service.action("live", api)
+            self.assertIn("Paced 15.00 fps", output.getvalue())
+            self.assertEqual("Cadence adjustments" in output.getvalue(), updated)
+            if updated:
+                self.assertIn("7 after empty reads, 3 after sustained delay", output.getvalue())
+                self.assertIn("17.4 ms, peak extra frames queued 1", output.getvalue())
 
     def test_viewer_reuses_single_listener_and_rejects_duplicate(self):
         with patch.object(service, "child") as create, patch.object(api, "check_listeners"), \

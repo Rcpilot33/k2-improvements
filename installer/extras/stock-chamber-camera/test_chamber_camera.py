@@ -1,6 +1,6 @@
 """Offline checks for the chamber reader and host decoder. No device access."""
 import importlib.util
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 import struct
 import socket
@@ -81,6 +81,110 @@ class StreamTest(unittest.TestCase):
         feed(self.stream, uvc(8), 10+8*PERIOD)
         with self.assertRaisesRegex(RuntimeError, "queued"):
             feed(self.stream, uvc(9), 10+9*PERIOD)
+
+    def test_continuous_schedule_survives_accumulated_host_delays(self):
+        # Constructed schedule that stopped the previous reader at 9306 with
+        # two queued frames in 11.5 ms, -73.7 ms skew and 1.1 ms delivery.
+        # The camera never misses a frame. Honor each actual sleep request.
+        delays = {9018: .024, 9019: .024, 9021: .024, 9298: .020, 9300: .020,
+                  9304: .0716, 9305: .00445, 9306: .00445}
+        now = wake = 100.
+
+        def deliver(record):
+            nonlocal now
+            _, seq, pts, _, _, _ = s.HEADER.unpack_from(record)
+            self.assertEqual(seq, st.delivered + 1)
+            self.assertEqual(pts, (seq-1)*66666)
+            now += .0011
+
+        st = s.Stream(5120, .0666667, deliver, continuous=True)
+        with patch.object(s, "time", monotonic=lambda: now):
+            for _ in range(20000):
+                i = st.delivered
+                now = max(now, wake) + delays.pop(i+1, 0) + .0002
+                payload = uvc(i) if now >= 100 + i*.066666 else b"\x02\x00"
+                wake = now + feed(st, payload, now)
+                if st.delivered == 9310:
+                    break
+        self.assertEqual(st.delivered, 9310)
+        self.assertEqual(st.late, 1)
+        self.assertEqual(st.peak_queue, 1)
+        self.assertLess(st.counts.cadence.max_lag, .080)
+        self.assertGreater(st.counts.cadence.empty_adjustments, 0)
+        self.assertEqual(len(st.frame_times), 8)
+        self.assertNotIn("xyz", st.timing_summary())
+        self.assertIn("66666", st.timing_summary())
+
+    def test_cadence_requires_sustained_delay_and_bounds_empty_correction(self):
+        cadence = s.p.Cadence(PERIOD)
+        due = 10.
+        for residual in [.020]*7 + [.001] + [.020]*7:
+            updated = cadence.advance(due, due + residual)
+            self.assertAlmostEqual(updated, due + cadence.interval)
+            due = updated
+        updated = cadence.advance(due, due + .020)
+        self.assertAlmostEqual(updated, due + cadence.interval + .001)
+        self.assertEqual(cadence.lag_adjustments, 1)
+        cadence.empty_at = updated + .015
+        corrected = cadence.advance(updated, updated + .016)
+        self.assertAlmostEqual(corrected, updated + cadence.interval + .002)
+        self.assertIsNone(cadence.empty_at)
+        self.assertEqual(cadence.empty_adjustments, 1)
+
+    def test_empty_inside_frame_does_not_shift_next_read(self):
+        st = s.Stream(5120, PERIOD, lambda record: None, continuous=True)
+        feed(st, uvc(0), 10)
+        due = st.counts.deadline
+        feed(st, uvc(1, end=False), due)
+        feed(st, uvc(1, b"", end=False), due+.008)
+        feed(st, uvc(1, b""), due+.010)
+        self.assertIsNone(st.counts.cadence.empty_at)
+        self.assertEqual(st.counts.cadence.empty_adjustments, 0)
+        self.assertAlmostEqual(st.counts.deadline, due + st.counts.cadence.interval)
+
+    def test_queued_frame_advances_schedule_and_empty_header_resumes_it(self):
+        st = s.Stream(5120, PERIOD, lambda record: None, continuous=True)
+        feed(st, uvc(0), 10)
+        due = st.counts.deadline
+        self.assertEqual(feed(st, uvc(1), 10.125), 0)
+        self.assertEqual(feed(st, uvc(2), 10.134), 0)
+        pause = feed(st, b"\x02\x00", 10.135)
+        self.assertAlmostEqual(pause, due + 2*st.counts.cadence.interval - 10.135)
+        self.assertFalse(st.counts.check_queue)
+
+    def test_gap_stop_records_timing_without_video_in_diagnostics(self):
+        # Simulate a USB read stall after two good frames. Exercise the
+        # actual continuous loop, boot-local failure log and option 4 output.
+        clock = Mock()
+        clock.monotonic.return_value = 10.
+        usb = Mock()
+        arrivals = iter(enumerate((10., 10.067, 10.267)))
+
+        def drain(read, buf, period, maximum):
+            def receive(*args):
+                i, when = next(arrivals)
+                clock.monotonic.return_value = when
+                payload = uvc(i, b"private-video")
+                buf[:len(payload)] = s.array("B", payload)
+                return len(payload)
+            usb.ioctl.side_effect = receive
+            return 0
+
+        output = BytesIO()
+        with patch.dict(sys.modules, {"fcntl": usb}), patch.object(s, "time", clock), \
+                patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "Frame gap") as exc:
+            s.sample(0, PERIOD, 5120, output.write, continuous=True)
+        self.assertEqual(output.getvalue().count(b"private-video"), 2)
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(manager.service, "FAILURE", Path(tmp)/"failure"), \
+                contextlib.redirect_stderr(StringIO()), contextlib.redirect_stdout(StringIO()) as menu:
+            manager.service.log_failure(exc.exception, "frame delivery")
+            manager.show_errors()
+            report = menu.getvalue()
+            self.assertIn("frame delivery", report)
+            self.assertIn("Recent frames", report)
+            self.assertIn("66666", report)
+            self.assertNotIn("private-video", report)
 
     def test_continuous_counts_elapsed_time_while_checking_queue(self):
         frames = []

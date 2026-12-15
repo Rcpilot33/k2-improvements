@@ -23,9 +23,9 @@ PENDING = Path("/var/run/k2-chamber-pacing.pending")
 
 
 class Stream:
-    """Mirror the prototype's payload boundaries and preserve its read deadlines."""
+    """Validate camera frames and keep continuous reads on the camera cadence."""
     def __init__(self, maximum, period, sink, continuous=False):
-        self.counts = p.Payloads(maximum, period, True)
+        self.counts = p.Payloads(maximum, period, True, continuous)
         self.frame = bytearray()
         self.sink = sink
         self.last_pts = self.first_time = None
@@ -36,6 +36,8 @@ class Stream:
         self.extended_checks = 0
         self.rapid_recoveries = 0
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
+        self.frame_times = deque(maxlen=8)
+        self.previous_empty = 0
         self.delivered = 0
         self.continuous = continuous
         self.last_delay_frame = None
@@ -46,7 +48,7 @@ class Stream:
         self.pending_boundary = False
         self.confirmed_boundaries = 0
 
-    def timing(self, now, pts_step):
+    def timing(self, pts_step):
         """Only continuous capture can recover an isolated host scheduling delay."""
         c = self.counts
         gap = c.times[-1] - c.times[-2]
@@ -65,7 +67,6 @@ class Stream:
             if not c.check_queue:
                 c.check_queue = True
                 c.checks += 1
-            c.deadline = now
             return True
         if self.catch_up_by is not None and c.frames >= self.last_delay_frame + 2:
             require(c.last_start < self.catch_up_by,
@@ -149,12 +150,21 @@ class Stream:
             self.queued = 0
         return delay
 
+    def timing_summary(self):
+        """Format the bounded history only if capture fails."""
+        if not self.frame_times:
+            return ""
+        rows = " ".join("%.1f/%.1f/%.1f/%d/%d/%d" % row for row in self.frame_times)
+        return (" | Recent frames (offset/skew/previous delivery ms, "
+                "PTS step us, empty count, queue depth): " + rows)
+
     def deliver(self, now, checking, delay):
         c = self.counts
         # timing() clears this deadline when the second recovery frame arrives.
         recovery_deadline = self.catch_up_by
         pts = c.pts[-1]
         require(pts is not None and self.frame, "Missing timestamp or data")
+        step = 0
         if self.last_pts is None:
             self.first_time = c.last_start
         else:
@@ -162,15 +172,20 @@ class Stream:
             require(65000 <= step <= 68000 and c.fids[-1] != c.fids[-2],
                     "Timestamp gap or repeated FID")
             self.elapsed_pts += step
-            if self.timing(now, step):
-                delay = 0
-        self.last_pts = pts
         # The tested camera firmware produced a 66666-tick interval at 15 fps.
         # Anchor on a rolling window so oscillator error cannot accumulate
         # over a long print. Queue and per-frame gap limits stay active.
         if self.anchor is None:
             self.anchor = self.first_time
         skew = c.last_start - self.anchor - self.elapsed_pts / 1e6
+        if self.continuous:
+            self.frame_times.append((c.cadence.offset*1000, skew*1000, self.sink_ms,
+                                     step, c.empty-self.previous_empty,
+                                     self.queued + 1 if checking else 0))
+            self.previous_empty = c.empty
+        if self.last_pts is not None and self.timing(step):
+            delay = 0
+        self.last_pts = pts
         if self.elapsed_pts >= 30_000_000:
             self.anchor, self.elapsed_pts = c.last_start, 0
         self.peak_lag = max(self.peak_lag, skew)
@@ -269,7 +284,12 @@ def sample(fd, period, maximum, sink, continuous=False, report=None):
     while True:
         n = read()
         now = time.monotonic()
-        pause = stream.feed(buf, n, now)
+        try:
+            pause = stream.feed(buf, n, now)
+        except RuntimeError as exc:
+            if continuous:
+                raise RuntimeError(str(exc) + stream.timing_summary()) from exc
+            raise
         if continuous:
             require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
             if (report and stream.delivered >= reported + 15 and

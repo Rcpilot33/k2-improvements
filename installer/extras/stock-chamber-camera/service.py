@@ -289,8 +289,13 @@ def health_worker(check):
     def report(stream):
         if failed:
             raise failed[0]
+        cadence = stream.counts.cadence
         try:
             updates.put_nowait(dict(at=time.monotonic(), frames=stream.delivered,
+                                    cadence_empty=cadence.empty_adjustments,
+                                    cadence_lag=cadence.lag_adjustments,
+                                    max_read_lag_ms=round(cadence.max_lag*1000, 1),
+                                    peak_queue=stream.peak_queue,
                                     max_gap_ms=round(stream.counts.max_gap*1000, 1),
                                     confirmed_boundaries=stream.confirmed_boundaries,
                                     extended_checks=stream.extended_checks,
@@ -409,6 +414,11 @@ def action(name, api):
             print("Queue checks spanning a new frame interval: %d" % last["extended_checks"])
         if "rapid_recoveries" in last:
             print("Rapid two-frame recoveries after late reads: %d" % last["rapid_recoveries"])
+        if "cadence_empty" in last:
+            print("Cadence adjustments: %d after empty reads, %d after sustained delay" %
+                  (last["cadence_empty"], last["cadence_lag"]))
+            print("Largest read delay %.1f ms, peak extra frames queued %d" %
+                  (last["max_read_lag_ms"], last["peak_queue"]))
         p.resources(before, after)
         return
     if name == "verify-stock":

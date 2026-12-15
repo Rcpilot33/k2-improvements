@@ -20,7 +20,8 @@ BOOT = "stock-chamber-camera-boot-v1"
 PROCESS_SCAN = "stock-chamber-camera-process-scan-v1"
 WEBRTC = "stock-chamber-camera-webrtc-start-v1"
 CATCHUP = "stock-chamber-camera-catchup-v1"
-ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN, WEBRTC, CATCHUP]
+CADENCE = "stock-chamber-camera-cadence-v1"
+ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN, WEBRTC, CATCHUP, CADENCE]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -94,7 +95,7 @@ test -z "$(migration_pending_components)"
         self.assertEqual(out.splitlines(), ALL_IDS)
 
     def test_existing_install_retry_and_completed_migration(self):
-        for carto, previous in product(("0", "1"), ("boot", "scan", "webrtc")):
+        for carto, previous in product(("0", "1"), ("boot", "scan", "webrtc", "catchup")):
             with self.subTest(carto=carto, previous=previous):
                 out = self.run_case(r'''
 echo stock-chamber-camera-continuous-v1 > "$MIGRATION_COMPLETED"
@@ -107,8 +108,11 @@ echo stock-chamber-camera-boot-v1 >> "$MIGRATION_COMPLETED"
 if test "$PREVIOUS" != boot; then
     echo stock-chamber-camera-process-scan-v1 >> "$MIGRATION_COMPLETED"
 fi
-if test "$PREVIOUS" = webrtc; then
+if test "$PREVIOUS" = webrtc || test "$PREVIOUS" = catchup; then
     echo stock-chamber-camera-webrtc-start-v1 >> "$MIGRATION_COMPLETED"
+fi
+if test "$PREVIOUS" = catchup; then
+    echo stock-chamber-camera-catchup-v1 >> "$MIGRATION_COMPLETED"
 fi
 test "$(migration_pending_components)" = stock-chamber-camera
 FAIL=1
@@ -140,6 +144,7 @@ echo stock-chamber-camera-boot-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-process-scan-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-webrtc-start-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-catchup-v1 >> "$MIGRATION_COMPLETED"
+echo stock-chamber-camera-cadence-v1 >> "$MIGRATION_COMPLETED"
 chamber_camera_action() { touch "$MIGRATION_STATE_DIR/probed"; return 0; }
 test -z "$(migration_pending_components)"
 test ! -e "$MIGRATION_STATE_DIR/probed"
