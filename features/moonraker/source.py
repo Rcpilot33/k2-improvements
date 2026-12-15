@@ -49,6 +49,18 @@ def verify_metadata(repo, revision="HEAD"):
     if (metadata.get("origin") != ORIGIN or metadata.get("primary_branch") != BRANCH
             or metadata.get("channel") != "dev"):
         raise RuntimeError("The fork's k2 updater metadata is not ready; publish the matching Moonraker change first.")
+    # Check the exact Git object being installed, including on a retry after
+    # a failed restart. An older maintained fork has the same updater metadata.
+    module = git(repo, "show", f"{revision}:moonraker/components/klippy_connection.py")
+    for node in ast.parse(module).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == "K2_SUBSCRIPTION_VERSION"
+                and isinstance(node.value, ast.Constant)
+                and type(node.value.value) is int and node.value.value >= 1):
+            return
+    raise RuntimeError("The k2 fork is missing the dashboard subscription update. "
+                       "Publish the matching Moonraker build first.")
 
 
 def current(repo):

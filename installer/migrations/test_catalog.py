@@ -83,6 +83,15 @@ def recommended(installed, completed=frozenset()):
 
 
 class MigrationCatalogTests(unittest.TestCase):
+    def test_dashboard_subscription_upgrade_after_completed_fork_migration(self):
+        migration = "moonraker-dashboard-subscriptions-v1"
+        ids = {entry[0] for entry in entries()}
+        previous = ids - {migration}
+        self.assertIn("moonraker-maintained-fork-v1", previous)
+        self.assertEqual(recommended({"moonraker-source"}, previous), {"moonraker-source"})
+        self.assertEqual(recommended({"moonraker-source"}, ids), set())
+        self.assertEqual(recommended({"fluidd", "cartographer", "macros"}, previous), set())
+
     def test_moonraker_fork_migration_is_once_and_moonraker_restart_only(self):
         migration = "moonraker-maintained-fork-v1"
         ids = {entry[0] for entry in entries()}

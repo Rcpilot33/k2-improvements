@@ -38,4 +38,20 @@ silently point back to upstream master. `dev` follows this compatibility branch;
 it does not select upstream's development branch. This change does not pull
 future changes from Jacob automatically or replace any printer firmware.
 
+## Dashboard subscriptions
+
+The K2 build keeps Klipper's configuration and parsed settings in memory for
+one Klipper connection. Warnings, pending saves and CFS status remain live.
+If startup misses the snapshot, a full dashboard response can supply it.
+Moonraker also retries after five seconds, doubling the delay up to five
+minutes. It skips extra queries while printing or servicing a subscription.
+Disconnecting a dashboard releases fields that no remaining client needs.
+
+Publish the matching Moonraker `k2` revision before the installer update.
+Fresh installations check the subscription version in that revision.
+Existing managed installations receive `moonraker-dashboard-subscriptions-v1`
+through **Update installer / apply updates**, including printers that already
+completed the fork migration. A modified checkout must be reconciled before
+updating. A failed refresh or restart leaves the update pending.
+
 Local checks: `python -m unittest discover -s features/moonraker -p 'test_*.py'`.
