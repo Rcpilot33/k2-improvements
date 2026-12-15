@@ -37,6 +37,8 @@ class SourceTests(unittest.TestCase):
         source.git(self.remote, "fetch", str(self.repo), "k2")
         source.git(self.remote, "reset", "--hard", "FETCH_HEAD")
         self.write_commit(self.remote, self.common, META)
+        self.module = Path("moonraker/components/klippy_connection.py")
+        self.write_commit(self.remote, self.module, "K2_SUBSCRIPTION_VERSION = 1\n")
         source.git(self.repo, "remote", "add", "origin", "https://github.com/Jacob10383/moonraker.git")
         original_git = source.git
 
@@ -60,6 +62,41 @@ class SourceTests(unittest.TestCase):
     def assert_untouched(self):
         self.assertEqual(source.git(self.repo, "rev-parse", "HEAD"), self.original)
         self.assertIn("Jacob10383", source.git(self.repo, "remote", "get-url", "origin"))
+
+    def test_fresh_clone_verifies_subscription_build_without_backup(self):
+        fresh = self.base / "fresh"
+        run = subprocess.run
+
+        def local_clone(args, **kwargs):
+            if args[:2] == ["git", "clone"]:
+                self.assertEqual(args[-2], source.ORIGIN)
+                args = ["git", "-c", f"url.{self.remote.as_posix()}.insteadOf={source.ORIGIN}",
+                        *args[1:]]
+            return run(args, **kwargs)
+
+        with patch.object(subprocess, "run", side_effect=local_clone):
+            source.select_source(fresh, self.backups)
+        self.assertTrue(source.current(fresh))
+        self.assertFalse(self.backups.exists())
+
+    def test_existing_fork_needs_subscription_build_and_retry_is_safe(self):
+        self.write_commit(self.remote, self.module, "# original handler\n")
+        source.git(self.repo, "fetch", str(self.remote), "k2")
+        source.git(self.repo, "merge", "--ff-only", "FETCH_HEAD")
+        source.git(self.repo, "remote", "set-url", "origin", source.ORIGIN)
+        source.git(self.repo, "update-ref", "refs/remotes/origin/k2", "HEAD")
+        source.git(self.repo, "branch", "--set-upstream-to=origin/k2", "k2")
+        old_head = source.git(self.repo, "rev-parse", "HEAD")
+        self.assertFalse(source.current(self.repo))
+        with self.assertRaisesRegex(RuntimeError, "subscription update"):
+            self.migrate()
+        self.assertEqual(source.git(self.repo, "rev-parse", "HEAD"), old_head)
+        self.assertFalse(self.backups.exists())
+        self.write_commit(self.remote, self.module, "K2_SUBSCRIPTION_VERSION = 1\n")
+        self.migrate()
+        self.assertTrue(source.current(self.repo))
+        self.migrate()
+        self.assertTrue(source.current(self.repo))
 
     def test_migrates_fast_forward_and_preserves_external_configuration(self):
         config = self.base / "moonraker.conf"

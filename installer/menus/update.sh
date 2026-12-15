@@ -308,6 +308,9 @@ migration_mark_component_current() {
     case " ${OTA_OPTIONS:-} " in
         *" $component "*) ota_option_ready "$component" && ota_record_option "$component" || return 1 ;;
     esac
+    # Both full setup paths and individual installs use the feature name.
+    # Verify the installed source before recording the source migrations.
+    if [ "$component" = moonraker ]; then component=moonraker-source; fi
     # Components without catalog entries have nothing to acknowledge. Their
     # successful install must not produce a false incomplete-update warning.
     if ! migration_catalog | awk -F'|' -v component="$component" \
