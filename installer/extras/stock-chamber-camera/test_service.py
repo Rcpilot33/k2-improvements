@@ -206,9 +206,16 @@ class ViewerStartupTests(unittest.TestCase):
             self.assertEqual(active, self.stock)
             self.assertEqual((self.launched, self.closed), (1, 1))
             self.api.guard.assert_called()
-            self.api.check_listeners.assert_any_call(self.both)
-            self.api.check_listeners.assert_called_with(self.stock)
+            self.api.check_listeners.assert_any_call(self.both, boot=False)
+            self.api.check_listeners.assert_called_with(self.stock, boot=False)
         self.assertEqual(self.closed, 1)
+
+    def test_boot_rechecks_viewers_during_firmware_race(self):
+        with service.viewer(self.api, boot=True) as active:
+            self.assertEqual(active, self.stock)
+            self.api.guard.assert_called_once_with(boot=True)
+            self.assertTrue(all(c.kwargs["boot"] for c in self.api.check_listeners.call_args_list))
+            self.assertEqual((self.launched, self.closed), (1, 1))
 
     def test_fallback_alone_stays_open_until_capture_finishes(self):
         self.after_launch = lambda: {31: 101}
@@ -247,6 +254,122 @@ class ViewerStartupTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError), service.viewer(self.api):
                     self.fail("accepted an unverified listener")
                 self.assertEqual((self.launched, self.closed), (1, 1))
+
+
+class BootConnections(unittest.TestCase):
+    """Exercise the boot path through USB handoff with simulated stock processes."""
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        use = stack.enter_context
+        root = Path(use(tempfile.TemporaryDirectory()))
+        self.net = root / "net"
+        self.net.mkdir()
+        for pid in (15, 30):
+            fds = root / str(pid) / "fd"
+            fds.mkdir(parents=True)
+            for inode in ("101", "102", "103", "104"):
+                (fds / inode).touch()
+        self.listener = "header\n0: 00000000:1F40 peer 0A q t r u m 101\n"
+        self.tcp = "1: 00000000:1F40 peer 01 q t r u m 102\n"
+        (self.net / "tcp").write_text(self.listener + self.tcp)
+        (self.net / "udp6").write_text("header\n2: local peer 07 q t r u m 103\n")
+        use(patch.object(api, "Path", lambda path: root / Path(path).relative_to("/proc")))
+        use(patch.object(api.os, "readlink", lambda path: "socket:[%s]" % path.name))
+        self.info = dict(klippy_state="ready", warnings=[], failed_components=[], websocket_count=1)
+        def response(url, timeout):
+            self.assertTrue(url.endswith("/server/info"))
+            return io.BytesIO(json.dumps({"result": self.info}).encode())
+        self.idle = Mock()
+        tasks = (Path("12"), Path("15"))
+        self.released = Mock(return_value=contextlib.nullcontext())
+        self.sample = Mock()
+        use(patch.multiple(api, PENDING=root/"pending", unique_stock=Mock(),
+                           tracked_release=self.released, rtc_processes=lambda: {30: 55},
+                           sample=self.sample))
+        use(patch.multiple(api.p, STOP=False, urlopen=response, idle=self.idle, UVC=root,
+                           check=lambda: (2, tasks, 26, {}), stock=lambda: tasks,
+                           identify=lambda: 2, wait_removed=Mock(), negotiate=lambda *a: (1/15, 5120)))
+        use(patch.object(api.os, "pidfd_open", lambda pid: os.open(os.devnull, os.O_RDONLY), create=True))
+        use(patch.object(api.signal, "pidfd_send_signal", Mock(), create=True))
+        use(patch.object(service.signal, "SIGHUP", 1, create=True))
+        use(patch.object(service.signal, "signal"))
+        use(patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}))
+        use(patch.multiple(service, LOCK=root/"lock", HEALTH=root/"health", FAILURE=root/"error",
+                           firmware=Mock(), adapter_check=Mock(),
+                           camera=Mock(return_value=contextlib.nullcontext((Mock(), Mock())))))
+        use(patch.object(service.tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext(str(root))))
+        use(patch.object(service, "open", lambda *a, **kw: (root/"usb").open("w+b"), create=True))
+        self.clock = use(patch.object(service, "time"))
+        self.clock.monotonic.side_effect = range(0, 200)
+
+    def test_boot_with_dashboard_and_stream_reaches_frame_delivery(self):
+        with patch.object(sys, "argv", ["camera", "run", "boot"]):
+            service.action("run", api)
+        self.released.assert_called_once_with(2)
+        self.assertEqual(self.idle.call_count, 4)
+        self.sample.assert_called_once()
+        self.assertTrue(self.sample.call_args.kwargs["continuous"])
+
+    def test_dashboard_only_reconnects_before_klipper_ready(self):
+        (self.net / "tcp").write_text(self.listener)
+        (self.net / "udp6").write_text("header\n")
+        self.info.update(klippy_state="startup", components=["filament_manager"])
+        self.clock.sleep.side_effect = lambda elapsed: self.info.update(klippy_state="ready")
+        service.run(api, True)
+        self.clock.sleep.assert_any_call(3)
+        self.sample.assert_called_once()
+
+    def test_live_stream_without_dashboard(self):
+        self.info["websocket_count"] = 0
+        service.run(api, True)
+        self.sample.assert_called_once()
+
+    def test_manual_start_and_recovery_still_require_closed_clients(self):
+        with self.assertRaisesRegex(RuntimeError, "Close dashboards"):
+            service.run(api, False)
+        with self.assertRaisesRegex(RuntimeError, "Close dashboards"):
+            api.guard(recovering=True)
+        self.info["websocket_count"] = 0
+        with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
+            service.run(api, False)
+        (self.net / "tcp").write_text(self.listener)
+        with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
+            api.check_listeners([15])
+        self.released.assert_not_called()
+
+    def test_boot_still_requires_one_distinct_listener_per_process(self):
+        for invalid in (self.tcp, self.listener.replace("1F40", "1F41"),
+                        self.listener + self.listener.splitlines(True)[1].replace("101", "104")):
+            (self.net / "tcp").write_text(invalid)
+            with self.assertRaisesRegex(RuntimeError, "Unexpected WebRTC"):
+                api.check_listeners([15], boot=True)
+        (self.net / "tcp").write_text(self.listener)
+        with self.assertRaisesRegex(RuntimeError, "Unexpected WebRTC"):
+            api.check_listeners([15, 30], boot=True)
+
+    def test_boot_cannot_bypass_health_or_idle_checks(self):
+        for key, value in (("klippy_state", "startup"), ("warnings", ["warning"]),
+                           ("failed_components", ["failed"])):
+            with self.subTest(key=key), patch.dict(self.info, {key: value}):
+                self.clock.monotonic.side_effect = [0, 151]
+                with self.assertRaisesRegex(RuntimeError, "Klipper|Moonraker"):
+                    service.run(api, True)
+        self.idle.side_effect = [None, RuntimeError("printer busy")]
+        self.clock.monotonic.side_effect = [0]
+        with self.assertRaisesRegex(RuntimeError, "printer busy"):
+            service.run(api, True)
+        self.released.assert_not_called()
+
+    def test_healthy_boot_diagnostic_skips_stock_checks(self):
+        out = io.StringIO()
+        with patch.object(sys, "argv", ["camera", "diagnose"]), patch.object(api.p, "check_model"), \
+                patch.object(service, "health", return_value=dict(rtc=30, camera=16, frames=345)), \
+                patch.object(api.p, "stock") as stock, contextlib.redirect_stdout(out):
+            api.main()
+            stock.assert_not_called()
+            self.assertIn("frames delivered 345", out.getvalue())
+            self.assertNotIn("blocked", out.getvalue())
 
 
 class ContinuousTests(unittest.TestCase):

@@ -220,7 +220,7 @@ def camera(directory, library):
 
 
 @contextlib.contextmanager
-def viewer(api):
+def viewer(api, *, boot=False):
     # Stock firmware can launch its own listener during the handoff. Reuse it.
     # Never take ownership of, or send a signal to, an unknown process here.
     with contextlib.ExitStack() as stack:
@@ -244,17 +244,17 @@ def viewer(api):
                         "Multiple WebRTC processes without a verified fallback: %s" % sorted(tasks))
             if tasks:
                 try:
-                    api.check_listeners(tasks)
+                    api.check_listeners(tasks, boot=boot)
                 except RuntimeError:
                     previous = None
                 else:
                     if len(tasks) == 2:
-                        # Firmware raced our launch. Recheck both idle sockets and
+                        # Firmware raced our launch. Recheck both listeners and
                         # start ticks before releasing only our own Popen child.
-                        api.guard()
+                        api.guard(boot=boot)
                         require(api.rtc_processes() == tasks and fallback.poll() is None,
                                 "WebRTC changed during startup handoff")
-                        api.check_listeners(tasks)
+                        api.check_listeners(tasks, boot=boot)
                         survivor = {pid: tick for pid, tick in tasks.items() if pid != fallback.pid}
                         stack.close()
                         fallback = previous = None
@@ -264,7 +264,8 @@ def viewer(api):
                         previous = tasks
             else:
                 previous = None
-            require(time.monotonic() < until, "No stable idle WebRTC listener")
+            require(time.monotonic() < until, "No stable WebRTC listener" if boot
+                    else "No stable idle WebRTC listener")
             time.sleep(.2)
         yield tasks
 
@@ -318,14 +319,14 @@ def health_worker(check):
         require(not thread.is_alive(), "Camera health worker did not stop")
 
 
-def capture(api, device, size, choices, directory, library):
+def capture(api, device, size, choices, directory, library, *, boot=False):
     global stage
     stage = "cam_app adapter startup"
     with contextlib.ExitStack() as stack:
         cam, consumer = stack.enter_context(camera(directory, library))
         stage = "WebRTC startup"
-        listeners = stack.enter_context(viewer(api))
-        api.guard()
+        listeners = stack.enter_context(viewer(api, boot=boot))
+        api.guard(boot=boot)
         require(p.identify() == device, "Camera changed")
         with open("/dev/bus/usb/003/%03d" % device, "r+b", buffering=0) as usb:
             stage = "USB negotiation"
@@ -364,23 +365,23 @@ def run(api, boot):
         until = time.monotonic() + (150 if boot else 0)
         while True:
             try:
-                device, tasks, size, choices = api.preflight()
+                device, tasks, size, choices = api.preflight(boot=boot)
                 break
             except (OSError, RuntimeError, KeyError, ValueError):
                 if p.STOP or time.monotonic() >= until:
                     raise
                 time.sleep(3)
-        api.guard()
+        api.guard(boot=boot)
         require(p.stock() == tasks and p.identify() == device and not p.STOP, "Camera changed")
-        api.check_listeners([int(tasks[1].name)])
+        api.check_listeners([int(tasks[1].name)], boot=boot)
         with api.tracked_release(device):
             try:
                 stage = "stock camera release"
                 (p.UVC / "unbind").write_text(p.BIND_ID)
                 p.wait_removed(tasks)
                 stage = "idle check after release"
-                api.guard()
-                capture(api, device, size, choices, directory, library)
+                api.guard(boot=boot)
+                capture(api, device, size, choices, directory, library, boot=boot)
             except Exception as exc:
                 if not p.STOP:
                     log_failure(exc)

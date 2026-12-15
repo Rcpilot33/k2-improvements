@@ -22,8 +22,9 @@ WEBRTC = "stock-chamber-camera-webrtc-start-v1"
 CATCHUP = "stock-chamber-camera-catchup-v1"
 CADENCE = "stock-chamber-camera-cadence-v1"
 EARLY_READ = "stock-chamber-camera-early-read-v1"
+BOOT_VIEWERS = "stock-chamber-camera-boot-viewers-v1"
 ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN,
-           WEBRTC, CATCHUP, CADENCE, EARLY_READ]
+           WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -97,7 +98,8 @@ test -z "$(migration_pending_components)"
         self.assertEqual(out.splitlines(), ALL_IDS)
 
     def test_existing_install_retry_and_completed_migration(self):
-        for carto, previous in product(("0", "1"), ("boot", "scan", "webrtc", "catchup", "cadence")):
+        versions = ("boot", "scan", "webrtc", "catchup", "cadence", "early-read")
+        for carto, previous in product(("0", "1"), versions):
             with self.subTest(carto=carto, previous=previous):
                 out = self.run_case(r'''
 echo stock-chamber-camera-continuous-v1 > "$MIGRATION_COMPLETED"
@@ -113,11 +115,14 @@ fi
 if test "$PREVIOUS" != boot && test "$PREVIOUS" != scan; then
     echo stock-chamber-camera-webrtc-start-v1 >> "$MIGRATION_COMPLETED"
 fi
-if test "$PREVIOUS" = catchup || test "$PREVIOUS" = cadence; then
+if test "$PREVIOUS" = catchup || test "$PREVIOUS" = cadence || test "$PREVIOUS" = early-read; then
     echo stock-chamber-camera-catchup-v1 >> "$MIGRATION_COMPLETED"
 fi
-if test "$PREVIOUS" = cadence; then
+if test "$PREVIOUS" = cadence || test "$PREVIOUS" = early-read; then
     echo stock-chamber-camera-cadence-v1 >> "$MIGRATION_COMPLETED"
+fi
+if test "$PREVIOUS" = early-read; then
+    echo stock-chamber-camera-early-read-v1 >> "$MIGRATION_COMPLETED"
 fi
 test "$(migration_pending_components)" = stock-chamber-camera
 FAIL=1
@@ -151,6 +156,7 @@ echo stock-chamber-camera-webrtc-start-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-catchup-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-cadence-v1 >> "$MIGRATION_COMPLETED"
 echo stock-chamber-camera-early-read-v1 >> "$MIGRATION_COMPLETED"
+echo stock-chamber-camera-boot-viewers-v1 >> "$MIGRATION_COMPLETED"
 chamber_camera_action() { touch "$MIGRATION_STATE_DIR/probed"; return 0; }
 test -z "$(migration_pending_components)"
 test ! -e "$MIGRATION_STATE_DIR/probed"

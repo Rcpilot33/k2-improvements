@@ -216,6 +216,7 @@ stock-chamber-camera-webrtc-start-v1|stock-chamber-camera|is_stock_chamber_camer
 stock-chamber-camera-catchup-v1|stock-chamber-camera|is_stock_chamber_camera|Allow two consecutive camera frames to catch up after an isolated late read
 stock-chamber-camera-cadence-v1|stock-chamber-camera|is_stock_chamber_camera|Keep chamber camera reads on schedule through brief printer delays and report timing in camera diagnostics
 stock-chamber-camera-early-read-v1|stock-chamber-camera|is_stock_chamber_camera|Check for the next chamber frame promptly after reading a queued frame early
+stock-chamber-camera-boot-viewers-v1|stock-chamber-camera|is_stock_chamber_camera|Allow automatic chamber camera startup with dashboards or live viewers open. Video may briefly disconnect
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

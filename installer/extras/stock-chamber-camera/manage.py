@@ -224,7 +224,10 @@ def diagnostics():
             print("Waiting up to 60s for UDISK and the camera package.")
         else:
             print("Frame delivery not yet verified.")
-        print("Keep viewers closed and check option 4 again.")
+        if instance["command"][-1] == "run":
+            print("Keep viewers closed and check option 4 again.")
+        else:
+            print("Leave the printer idle with heaters off. Boot may restart video. Check option 4 again.")
         return 0
     if probe("diagnose"):
         return 1

@@ -366,7 +366,8 @@ menu_stock_chamber_camera() {
         printf '\n'
         chamber_camera_action details || { press_enter; return 1; }
         printf '\n  Experimental continuous pacing during viewing and printing.\n'
-        printf '  Starts at boot when idle. Restore stock operation to disable.\n\n'
+        printf '  Starts at boot when idle, even with viewers open. Video may reconnect.\n'
+        printf '  Restore stock operation to disable.\n\n'
         ui_menu_item 1 'Install or update optimization'
         ui_menu_item 2 'View camera performance'
         ui_menu_item 3 'Recover stock video and remove pacing'
@@ -375,7 +376,7 @@ menu_stock_chamber_camera() {
         read_prompt choice
         case "$choice" in
             1)
-                printf '\n  Leave the printer idle, turn off heaters and close camera viewers.\n'
+                printf '\n  Leave the printer idle, turn off heaters and close dashboards and camera viewers.\n'
                 printf '  Video will restart. Live viewing, AI and timelapse need testing.\n'
                 confirm 'Enable or update continuous chamber camera pacing?' || continue
                 if chamber_camera_action install; then

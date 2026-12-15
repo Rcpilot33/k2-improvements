@@ -270,14 +270,18 @@ def send(fd, data):
         remaining = remaining[n:]
 
 
-def guard(recovering=False):
+def guard(recovering=False, *, boot=False):
     require(recovering or not p.STOP, "Cancelled")
     p.idle()
     with p.urlopen("http://127.0.0.1:7125/server/info", timeout=2) as response:
         info = json.load(response)["result"]
-    require(info["klippy_state"] == "ready" and info["websocket_count"] == 0
-            and not info["warnings"] and not info["failed_components"],
-            "Close dashboards and verify health before trial")
+    require(info["klippy_state"] == "ready", "Klipper is not ready")
+    # A dashboard may reconnect before Klipper is ready. Its connection
+    # says nothing about printer activity or the camera's WebRTC sockets.
+    if not boot:
+        require(info["websocket_count"] == 0, "Close dashboards before changing camera operation")
+    require(not info["warnings"], "Check Moonraker warnings")
+    require(not info["failed_components"], "Check failed Moonraker components")
 
 
 def monitor(done):
@@ -437,8 +441,9 @@ def rtc_processes():
     return listeners
 
 
-def check_listeners(tasks):
-    # Refuse viewers even if the slicer doesn't have a Moonraker WebSocket.
+def check_listeners(tasks, *, boot=False):
+    # Boot can restart live video. Only count the actual TCP listener as
+    # evidence of ownership, never a viewer's TCP connection or UDP socket.
     owners = set()
     for pid in tasks:
         fds = Path("/proc") / str(pid) / "fd"
@@ -453,10 +458,14 @@ def check_listeners(tasks):
                 continue
             for line in table.read_text().splitlines()[1:]:
                 fields = line.split()
-                if "socket:[%s]" % fields[9] in ids:
-                    require(fields[3] == "0A" and int(fields[1].split(":")[1], 16) == 8000,
-                            "Close all camera viewers and wait for WebRTC to disconnect")
+                if "socket:[%s]" % fields[9] not in ids:
+                    continue
+                if proto.startswith("tcp") and fields[3] == "0A":
+                    require(int(fields[1].split(":")[1], 16) == 8000,
+                            "Unexpected WebRTC listening port")
                     found.add(fields[9])
+                else:
+                    require(boot, "Close all camera viewers and wait for WebRTC to disconnect")
         require(len(found) == 1 and not owners.intersection(found), "Unexpected WebRTC listener")
         owners.update(found)
 
@@ -596,12 +605,12 @@ def trial(sink):
     return count
 
 
-def preflight():
+def preflight(*, boot=False):
     require(not PENDING.exists(), "Restore stock camera operation before another trial")
     device, tasks, size, choices = p.check()
-    guard()
+    guard(boot=boot)
     unique_stock()
-    check_listeners([int(tasks[1].name)])
+    check_listeners([int(tasks[1].name)], boot=boot)
     require(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
             "Python with process descriptor support required for safe recovery")
     fd = os.pidfd_open(os.getpid())
@@ -652,9 +661,16 @@ def main():
         import service
         return service.action(args[0], sys.modules[__name__])
     if args == ["diagnose"]:
+        import service
         p.check_model()
         tasks = rtc_processes()
         print("WebRTC processes", sorted(tasks))
+        paced = service.health()
+        if paced:
+            require(set(tasks) == {paced["rtc"]}, "Check WebRTC ownership during pacing")
+            print("Pacing active. Camera PID %d, frames delivered %d." %
+                  (paced["camera"], paced["frames"]))
+            return
         stock_ready = False
         try:
             cam, rtc = p.stock()
@@ -677,7 +693,6 @@ def main():
             print("Recovery blocked.", exc)
             return
         if stock_ready:
-            import service
             try:
                 service.diagnose_adapter()
             except (OSError, RuntimeError, ValueError) as exc:
