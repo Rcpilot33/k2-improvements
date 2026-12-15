@@ -58,6 +58,7 @@ class Stream:
         self.last_delay_frame = None
         self.catch_up_by = None
         self.recovery_lead = 0.
+        self.recovery_baseline = 0.
         self.late = 0
         self.sink_ms = self.max_sink_ms = 0
         self.full_blocks = False
@@ -88,9 +89,12 @@ class Stream:
             self.late += 1
             self.last_delay_frame = c.frames
             self.catch_up_by = c.times[-2] + 3.7*c.period
-            # A blocking read can outlast the idle evidence above. Count it
-            # as late, but remember how early the preceding queue read was.
-            self.recovery_lead = lead if early_gap and abs(skew) < .3*c.period else 0.
+            # Compare recovery to the camera clock just before the gap.
+            # Undo only the measured lead of the drained frame. The 30 s
+            # clock can already be offset even when the reader is on time.
+            self.recovery_baseline = skew - (gap - pts_step / 1e6) + lead
+            if early_gap and abs(skew - self.recovery_baseline) < .3*c.period:
+                self.recovery_lead = lead
             # Drain immediately instead of sleeping another full period
             # after a late arrival. Keep the same bounded queue check.
             if not c.check_queue:
@@ -103,7 +107,8 @@ class Stream:
             # the original deadline for every queued-frame check in deliver().
             if self.recovery_lead and not (
                     self.last_idle > c.times[-2] and
-                    max(abs(gap-c.period), abs(c.cadence.offset), abs(skew)) < .3*c.period):
+                    max(abs(gap-c.period), abs(c.cadence.offset),
+                        abs(skew - self.recovery_baseline)) < .3*c.period):
                 self.recovery_lead = 0.
             if c.frames >= self.last_delay_frame + 2:
                 require_timing(c.last_start < self.catch_up_by + self.recovery_lead,
@@ -242,10 +247,12 @@ class Stream:
                                      step, c.empty-self.previous_empty,
                                      self.queued + 1 if checking else 0))
             self.previous_empty = c.empty
-        if self.last_pts is not None and self.timing(step, skew):
+        late = self.last_pts is not None and self.timing(step, skew)
+        if late:
             delay = 0
         self.last_pts = pts
-        if self.elapsed_pts >= 30_000_000:
+        # Never make an isolated stall the origin of the next clock window.
+        if self.elapsed_pts >= 30_000_000 and self.catch_up_by is None and not checking:
             self.anchor, self.elapsed_pts = c.last_start, 0
         self.peak_lag = max(self.peak_lag, skew)
         self.peak_lead = max(self.peak_lead, -skew)
@@ -287,7 +294,14 @@ class Stream:
                     return 0
         elif c.check_queue:
             self.check_started = now
-        require(abs(skew) < c.period * 1.7, "Camera clock drift or backlog")
+        if abs(skew) >= c.period * 1.7:
+            # Give a single late read its immediate queue check if the USB
+            # queue was idle and the schedule confirms the same delay. The
+            # very next frame must pass the original clock limit again.
+            require(late and not checking and 0 < self.recovery_baseline < c.period and
+                    self.last_idle is not None and self.last_idle > c.times[-2] and
+                    abs(skew - self.recovery_baseline - c.cadence.offset) < .3*c.period,
+                    "Camera clock drift or backlog")
         self.publish(now)
         return delay
 

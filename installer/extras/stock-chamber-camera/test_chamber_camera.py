@@ -213,19 +213,25 @@ class StreamTest(unittest.TestCase):
                     feed(st, uvc(10), early+arrival+.125)
                     self.assertEqual(st.late, 1)
 
-    def replay_early_gap(self, *, last_idle=True, shift=0):
-        # Reconstruct frame starts from the 63252 trace. Empty counts are
-        # recorded, but their times are synthetic. The probe after the drain
-        # returns empty, then the next data read takes about 47 ms.
+    def replay_early_gap(self, *, last_idle=True, shift=0, end=63252):
+        # Reconstruct frame starts from RC1's two traces. Empty counts are
+        # recorded, but their times are synthetic.
         output = []
         st = s.Stream(5120, PERIOD, output.append, continuous=True)
-        st.counts.frames = 63243
-        feed(st, uvc(63243), 10.)
-        st.counts.deadline = 10 + .066666 + .0117
-        skews = [12.3, 12.1, 12., 12., -53.3, -6.1, -3.1, -2.2]
+        start = end-9
+        st.counts.frames = start
+        st.anchor = 10.
+        feed(st, uvc(start), 10.050 if end == 5908 else 10.)
+        if end == 5908:
+            skews = [50.3, 51.6, 52.8, 54.1, -10.7, 46.8, 50., 51.5]
+        else:
+            skews = [12.3, 12.1, 12., 12., -53.3, -6.1, -3.1, -2.2]
+        st.counts.deadline = 10 + .066666 + skews[0]/1000 - .0005
         for i, skew in enumerate(skews, 1):
             when = 10 + i*.066666 + skew/1000
-            if i == 6:
+            if end == 5908 and 2 <= i <= 4:
+                feed(st, b"\x02\x00", when-.0014)
+            elif i == 6:
                 feed(st, b"\x02\x00", early+.001)
                 feed(st, b"\x02\x00", early+PERIOD)
             elif i == 7:
@@ -235,11 +241,71 @@ class StreamTest(unittest.TestCase):
                 when += shift
                 if last_idle:
                     feed(st, b"\x02\x00", when-.0015)
-            feed(st, uvc(63243+i), when)
+            feed(st, uvc(start+i), when)
             if i == 5:
                 early = when
             previous = when
         return st, output, when
+
+    def test_frame_5908_returns_to_pre_queue_camera_timing(self):
+        st, output, when = self.replay_early_gap(end=5908)
+        self.assertAlmostEqual(st.counts.max_gap, .124166)
+        self.assertEqual([r[4] for r in st.frame_times], [0, 1, 1, 1, 0, 2, 2, 1])
+        self.assertAlmostEqual(st.frame_times[-1][1], 51.5)
+        self.assertIsNone(st.catch_up_by)
+        self.assertEqual(st.late, 1)
+        feed(st, uvc(5908), when+PERIOD)
+        self.assertEqual([s.HEADER.unpack_from(r)[1] for r in output], list(range(5900, 5910)))
+
+    def replay_retry_delay(self, *, idle=True, rollover=False, schedule_shift=0):
+        # The diagnostic ends at 129.1 ms. Everything after this is synthetic.
+        frames = []
+        st = s.Stream(5120, PERIOD, frames.append, continuous=True)
+        st.counts.frames = 1
+        st.anchor = 10.
+        feed(st, uvc(0), 10.040)
+        st.counts.deadline = 10 + .066666 + .0394
+        skews = [41.9, 42.8, 44.2, 45.7, 47.1, 48.6, 52.2, 129.1]
+        for i, skew in enumerate(skews, 1):
+            when = 10 + i*.066666 + skew/1000
+            if i == 8:
+                st.counts.deadline += schedule_shift
+                if rollover:
+                    st.anchor -= 29.5
+                    st.elapsed_pts += 29_500_000
+            if i < 8 or idle:
+                if i == 4:
+                    feed(st, b"\x02\x00", when-.0025)
+                feed(st, b"\x02\x00", when-(.079 if i == 8 else .0015))
+            feed(st, uvc(i), when)
+        return st, frames, when
+
+    def test_retry_delay_can_drain_and_recover_across_clock_rollover(self):
+        for rollover in (False, True):
+            with self.subTest(rollover=rollover):
+                st, frames, when = self.replay_retry_delay(rollover=rollover)
+                self.assertAlmostEqual(st.peak_lag, .1291)
+                self.assertAlmostEqual(st.counts.max_gap, .143566)
+                self.assertAlmostEqual(st.frame_times[-1][0], 79.1, delta=.2)
+                self.assertTrue(st.counts.check_queue)
+                feed(st, uvc(9), when+.002)
+                feed(st, b"\x02\x00", when+.003)
+                feed(st, uvc(10), 10 + 10*.066666 + .052)
+                self.assertIsNone(st.catch_up_by)
+                self.assertEqual(st.late, 1)
+                self.assertEqual([s.HEADER.unpack_from(r)[1] for r in frames], list(range(2, 13)))
+
+    def test_retry_delay_cannot_hide_backlog_or_loss(self):
+        for options in (dict(idle=False), dict(schedule_shift=.030)):
+            with self.subTest(options=options), self.assertRaisesRegex(RuntimeError, "drift"):
+                self.replay_retry_delay(**options)
+        for rollover in (False, True):
+            for idx, delay, reason in [(9, PERIOD, "drift"), (10, .002, "Timestamp gap")]:
+                with self.subTest(rollover=rollover, reason=reason):
+                    st, frames, when = self.replay_retry_delay(rollover=rollover)
+                    with self.assertRaisesRegex(RuntimeError, reason):
+                        feed(st, uvc(idx), when+delay)
+                    self.assertEqual(len(frames), 9)
 
     def test_frame_63252_recovers_after_early_queue_read(self):
         st, output, when = self.replay_early_gap()
@@ -253,9 +319,20 @@ class StreamTest(unittest.TestCase):
             feed(st, uvc(63253), when+PERIOD+.125)
 
     def test_early_gap_still_requires_idle_and_on_time_followups(self):
-        for kwargs in (dict(last_idle=False), dict(shift=.025)):
-            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(s.TimingError, "did not recover"):
-                self.replay_early_gap(**kwargs)
+        for end in (5908, 63252):
+            for kwargs in (dict(last_idle=False), dict(shift=.025)):
+                with self.subTest(end=end, kwargs=kwargs), self.assertRaisesRegex(
+                        s.TimingError, "did not recover"):
+                    self.replay_early_gap(end=end, **kwargs)
+
+    def test_continuous_clock_drift_still_stops_with_idle_headers(self):
+        st = s.Stream(5120, PERIOD, lambda frame: None, continuous=True)
+        with self.assertRaisesRegex(RuntimeError, "Camera clock drift or backlog"):
+            for i in range(60):
+                when = 10 + i*.069
+                feed(st, b"\x02\x00", when-.001)
+                feed(st, uvc(i), when)
+        self.assertEqual(st.late, 0)
 
     def test_gap_stop_records_timing_without_video_in_diagnostics(self):
         # Simulate a USB read stall after two good frames. Exercise the

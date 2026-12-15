@@ -221,6 +221,7 @@ stock-chamber-camera-boot-viewers-v1|stock-chamber-camera|is_stock_chamber_camer
 stock-chamber-camera-boot-ports-v1|stock-chamber-camera|is_stock_chamber_camera|Allow additional WebRTC listening ports during automatic startup while verifying the camera service on TCP 8000
 stock-chamber-camera-timing-retry-v1|stock-chamber-camera|is_stock_chamber_camera|Confirm early frame pairs and retry pacing once after verified stock recovery, even during printing or live viewing
 stock-chamber-camera-early-gap-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recognize recovery after early camera reads and allow viewers to reconnect during a verified timing retry
+stock-chamber-camera-clock-baseline-v1|stock-chamber-camera|is_stock_chamber_camera|Check recovery against the camera timing before a delay and verify the queue after an isolated late read
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
