@@ -135,22 +135,20 @@ ota_component_ready fluidd
         config.write_text("# updater include lost\n")
         self.assertNotEqual(self.shell(script).returncode, 0)
 
-    def test_restore_retained_moonraker_service_with_and_without_existing_config(self):
+    def moonraker_fixture(self):
         source = (ROOT / "features/moonraker/install.sh").read_text()
         # Redirect printer system paths into a disposable filesystem.
         source = re.sub(r"(?<![\w/}])/(etc|opt|usr|mnt|var|proc|lib)/", r"${FIXTURE}/\1/", source)
         (self.base / "install.sh").write_bytes(source.encode("utf-8"))
         self.env["FIXTURE_PATH"] = self.base.as_posix()
-        script = r"""
+        return r"""
 set -e
 export FIXTURE=$(cd "$FIXTURE_PATH" && pwd)
 cd "$FIXTURE"
 export HOME="$FIXTURE/mnt/UDISK/root"
 mkdir -p etc/init.d etc/rc.d opt/bin opt/etc/init.d var/run proc/83 lib libs \
-    mnt/UDISK/printer_data/config "$HOME/moonraker/moonraker" "$HOME/moonraker-env/bin"
-touch opt/bin/opkg "$HOME/moonraker/moonraker/moonraker.py" libs/test.so
-echo '#!/bin/sh' > "$HOME/moonraker-env/bin/python"
-chmod +x "$HOME/moonraker-env/bin/python"
+    mnt/UDISK/printer_data/config "$HOME"
+touch opt/bin/opkg libs/test.so
 echo default-config > moonraker.conf
 echo 42 > var/run/moonraker.pid
 cat > moonraker.init <<'SH'
@@ -163,7 +161,70 @@ SH
 chmod +x moonraker.init
 nc() { return 0; }
 export -f nc
+"""
+
+    def test_moonraker_pip_storage_on_fresh_install_and_retry(self):
+        script = self.moonraker_fixture() + r"""
+export PIP_CONFIG_FILE="$FIXTURE/etc/pip.conf" PIP_INDEX_URL=https://fixture.invalid/simple
+export PIP_CACHE_DIR=/tmp/.cache PIP_LOG=/tmp/pip-log.txt PIP_NO_CACHE_DIR=
+export PIP_LOG_FILE=/tmp/old-log PIP_LOCAL_LOG=/tmp/old-local-log
+printf '[global]\ncache-dir = /tmp/.cache\nlog = /tmp/pip-log.txt\n' > "$PIP_CONFIG_FILE"
+cp "$PIP_CONFIG_FILE" original.conf
+cat >> moonraker.init <<'SH'
+test "$PIP_LOG" = /tmp/pip-log.txt && test -z "$PIP_NO_CACHE_DIR"
+SH
+
+# Simulate a missing virtualenv regardless of what's installed on the test host.
+command() {
+    if [ "$*" = "-v virtualenv" ]; then test -f "$FIXTURE/bootstrapped"
+    else builtin command "$@"; fi
+}
+python3() { :; }
+check_storage() {
+    test -d "$TMPDIR" && test "$TMPDIR" = "$FIXTURE/mnt/UDISK/tmp" &&
+    test "$TEMP" = "$TMPDIR" && test "$TMP" = "$TMPDIR" &&
+    test "$PIP_NO_CACHE_DIR" = 1 && test "$PIP_LOG" = /dev/null &&
+    test -z "$PIP_CACHE_DIR$PIP_LOG_FILE$PIP_LOCAL_LOG" &&
+    test "$PIP_CONFIG_FILE" = "$FIXTURE/etc/pip.conf" &&
+    test "$PIP_INDEX_URL" = https://fixture.invalid/simple || exit 99
+}
+pip() {
+    check_storage
+    echo "$*" >> "$FIXTURE/calls"
+    if [ "$*" = "install virtualenv" ]; then touch "$FIXTURE/bootstrapped"; fi
+    if [ "$FAIL_PIP" = yes ] && [[ "$*" == *--requirement* ]]; then return 7; fi
+}
+virtualenv() {
+    check_storage
+    mkdir -p moonraker-env/bin
+    printf '#!/bin/bash\npip "$@"\n' > moonraker-env/bin/pip
+    chmod +x moonraker-env/bin/pip
+}
+export -f command python3 check_storage pip virtualenv
+FAIL_PIP=yes bash ./install.sh || failed=$?
+test "$failed" = 7
+test ! -e etc/init.d/moonraker
+bash ./install.sh
+test "$(cat var/run/moonraker.pid)" = 83
+cmp original.conf "$PIP_CONFIG_FILE"
+"""
+        result = self.shell(script)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        calls = (self.base / "calls").read_text().splitlines()
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(calls[0], "install virtualenv")
+        self.assertIn("--requirement moonraker/scripts/moonraker-requirements.txt", calls[1])
+        self.assertEqual(calls[1], calls[2])
+        self.assertIn("lmdb==1.7.3", calls[3])
+
+    def test_restore_retained_moonraker_service_with_and_without_existing_config(self):
+        script = self.moonraker_fixture() + r"""
+mkdir -p "$HOME/moonraker/moonraker" "$HOME/moonraker-env/bin"
+touch "$HOME/moonraker/moonraker/moonraker.py"
+echo '#!/bin/sh' > "$HOME/moonraker-env/bin/python"
+chmod +x "$HOME/moonraker-env/bin/python"
 bash ./install.sh --restore-service
+test ! -e mnt/UDISK/tmp
 """
         config = self.base / "mnt/UDISK/printer_data/config/moonraker.conf"
         for expected in ("default-config\n", "# retained user settings\n"):

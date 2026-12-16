@@ -13,6 +13,13 @@ Benefits include:
 The installer creates a dedicated virtual environment, updates the service
 configuration, and preserves the K2-specific service integrations.
 
+During a full install, pip stages temporary files in `/mnt/UDISK/tmp` and
+skips its download and wheel caches. It discards the verbose pip file log
+while keeping normal installer output and errors visible. This avoids filling
+the printer's RAM-backed `/tmp` without editing `pip.conf` or removing existing
+files. **Update installer / apply updates** brings in this behavior for future
+installs. Service restoration and source-only updates skip pip.
+
 ## Maintained K2 source
 
 New installs use `https://github.com/Rcpilot33/moonraker.git`, branch `k2`.
