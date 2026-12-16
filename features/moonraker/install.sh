@@ -6,9 +6,6 @@ SCRIPT_DIR=$(readlink -f $(dirname ${0}))
 
 cd ${HOME}
 
-export TMPDIR=/mnt/UDISK/tmp
-mkdir -p "${TMPDIR}"
-
 # MUST have Entware installed
 if [ ! -f /opt/bin/opkg ]; then
     echo "E: you must have entware installed!"
@@ -48,7 +45,7 @@ fetch_moonraker() {
 }
 
 create_moonraker_venv() {
-    progress "Creating mooonraker venv..."
+    progress "Creating Moonraker venv..."
     # python 3.9.12
     test -d moonraker-env || virtualenv -p /usr/bin/python3 ~/moonraker-env
 
@@ -159,10 +156,21 @@ if [ "${1:-}" = --restore-service ]; then
     exit 0
 fi
 
-install_virtualenv
-remove_legacy_symlinks
-fetch_moonraker
-create_moonraker_venv
+(
+    # The printer's pip.conf sends both the cache and verbose log to RAM.
+    # TMPDIR alone only moves temporary builds. Keep indexes and TLS settings,
+    # and let nested pip processes inherit the same storage policy.
+    export TMPDIR=/mnt/UDISK/tmp
+    mkdir -p "$TMPDIR"
+    export TMP="$TMPDIR" TEMP="$TMPDIR"
+    unset PIP_CACHE_DIR PIP_LOG_FILE PIP_LOCAL_LOG
+    export PIP_NO_CACHE_DIR=1 PIP_LOG=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1
+
+    install_virtualenv
+    remove_legacy_symlinks
+    fetch_moonraker
+    create_moonraker_venv
+)
 install_libs
 modify_moonraker_asvc
 replace_moonraker
