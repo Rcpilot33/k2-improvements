@@ -25,6 +25,7 @@ PENDING = Path("/var/run/k2-chamber-pacing.pending")
 class TimingError(RuntimeError):
     """Host timing failure with continuous camera timestamps and frame IDs."""
     pacing_listener = None
+    save_config = False
 
 
 def require_timing(ok, message):
@@ -534,6 +535,14 @@ def tracked_release(device):
                             else:
                                 json.dump({"device": device, "rebind": since}, file)
                         os.replace(tmp, PENDING)
+    except TimingError as exc:
+        # The independent recovery helper has already restored stock frames.
+        # Reconciliation may itself need a healthy Klipper to retire the old
+        # listener. Keep the recovery receipt and the original PID identities.
+        if exc.save_config and verified == [device] and not p.STOP:
+            import service
+            service.wait_for_save_config()
+        raise
     finally:
         try:
             require(verified == [device], "Stock frame recovery unverified")

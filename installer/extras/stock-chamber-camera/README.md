@@ -56,7 +56,15 @@ The service reuses a single automatically restarted WebRTC listener or starts a 
 
 After a timing fault the original WebRTC process may still have viewers when stock video starts its own listener. The service can close that original process only after matching its PID and start time during capture, immediately before the driver restart and again during recovery. Both processes must have distinct TCP 8000 listeners. The service keeps the stock listener. This applies to sessions started from the menu and at boot. A saved recovery record alone cannot authorize disconnecting viewers.
 
-A second failure leaves stock recovery in charge. A stop request, invalid camera timestamps or frame IDs, failed recovery, or a device error cannot trigger the retry.
+A second ordinary timing failure leaves stock recovery in charge. A stop request, invalid camera timestamps or frame IDs, failed recovery, or a device error cannot trigger the retry.
+
+### Recovery during SAVE_CONFIG
+
+If pacing continues normally, saving the configuration leaves it alone. If an established stream has a recoverable timing fault while K2 protected `SAVE_CONFIG` is armed, the service restores stock video first. It waits up to five minutes for the restart helper to finish both stages and for Klipper and the motor controller to report ready three times, two seconds apart. Option 4 reports the wait. Video may briefly disconnect during either camera handoff.
+
+Once the checks pass, the service verifies stock frames and WebRTC ownership and attempts one reconnect for that save. A later protected save can recover again. The separate limit of one ordinary timing retry per service start still applies. Recovery can run with an open viewer or a busy printer. Initial installation, updates and boot retain their idle checks. The camera service sends no motion or restart commands.
+
+Existing users of this extra receive the change through **Update installer / apply updates**. To verify it on the next planned save, check option 4 for **Hybrid pacing active** and one WebRTC process, then option 2 for advancing frames. The original timing error can remain visible. If the wait times out, check printer readiness and stock video before using the menu to restart pacing.
 
 ## Updates
 

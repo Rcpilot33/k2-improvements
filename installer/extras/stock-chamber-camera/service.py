@@ -21,6 +21,10 @@ require = p.require
 TARGET = Path("/mnt/UDISK/bin/k2-chamber-pacing.pyz")
 HEALTH = Path("/var/run/k2-chamber-pacing.json")
 LOCK = Path("/var/run/k2-chamber-pacing.lock")
+SAVE_LOCK = Path("/tmp/k2-save-config-restart.lock")
+SAVE_ARMED = Path("/tmp/k2-save-config-restart.armed")
+SAVE_WAIT = Path("/var/run/k2-chamber-pacing.wait")
+SAVE_TIMEOUT = 300
 CAM_HASH = "28273d14f09014116165984392123920703ebe42bfd9caaa44918c8be7b7203d"
 RTC_HASH = "1d0f55f03e8ef8ce1ba868a0a700a07dc195a2b5b473480cb53e3938c82de8b3"
 ADAPTER_HASH = "d28f1739c65b6c2fc1f49ff49d15e70ebe59c64580b888367ce24ba2e4cffea8"
@@ -344,7 +348,44 @@ def capture(api, device, size, choices, directory, library, *, boot=False, retry
                     # Keep the verified PID and start tick in memory for this
                     # handoff only, including sessions started from the menu.
                     exc.pacing_listener = listeners
+                    exc.save_config = SAVE_LOCK.is_dir() and SAVE_ARMED.is_file()
                     raise
+
+
+def restart_ready():
+    # The intermediate host can be ready before FIRMWARE_RESTART. The
+    # protected helper removes both markers on exit, even on failure.
+    if SAVE_LOCK.exists() or SAVE_ARMED.exists():
+        return False
+    url = ("http://127.0.0.1:7125/printer/objects/query?"
+           "webhooks=state&motor_control=motor_ready")
+    try:
+        with p.urlopen(url, timeout=2) as response:
+            status = json.load(response)["result"]["status"]
+        return (status["webhooks"]["state"] == "ready" and
+                status["motor_control"]["motor_ready"] is True)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def wait_for_save_config():
+    """Leave stock video running through both stages of a protected restart."""
+    global stage
+    stage = "waiting for Klipper and motors after SAVE_CONFIG"
+    until = time.monotonic() + SAVE_TIMEOUT
+    ready = 0
+    with SAVE_WAIT.open("x") as marker:
+        marker.write(str(os.getpid()))
+    try:
+        while not p.STOP and time.monotonic() < until:
+            ready = ready + 1 if restart_ready() else 0
+            if ready == 3 and not p.STOP:
+                return
+            time.sleep(2)
+        require(not p.STOP, "Cancelled while waiting for SAVE_CONFIG")
+        raise RuntimeError("Timed out waiting for SAVE_CONFIG and motor readiness")
+    finally:
+        SAVE_WAIT.unlink(missing_ok=True)
 
 
 def run(api, boot):
@@ -355,19 +396,26 @@ def run(api, boot):
     with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         FAILURE.unlink(missing_ok=True)
-        try:
-            run_once(api, boot)
-        except api.TimingError:
-            # tracked_release has already recovered the stock driver. Keep
-            # the lock across one retry, never respawn or retry a failed rebind.
-            if p.STOP or api.PENDING.exists():
-                raise
+        SAVE_WAIT.unlink(missing_ok=True)
+        retry = ordinary_retry_used = False
+        while True:
+            try:
+                return run_once(api, boot, retry=retry)
+            except api.TimingError as exc:
+                # A protected save must finish before another handoff. Never
+                # loop on an ordinary timing error or retry a failed rebind.
+                if p.STOP or api.PENDING.exists():
+                    raise
+                if not exc.save_config:
+                    if ordinary_retry_used:
+                        raise
+                    ordinary_retry_used = True
             stage = "stock verification before automatic retry"
             api.guard(require_idle=False)
             api.verify_stock(allow_viewers=True)
             require(not p.STOP, "Cancelled before automatic retry")
             print("Stock video verified. Retrying chamber pacing once.", flush=True)
-            run_once(api, boot=True, retry=True)
+            boot = retry = True
 
 
 def run_once(api, boot, *, retry=False):

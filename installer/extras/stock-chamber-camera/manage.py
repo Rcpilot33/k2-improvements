@@ -229,6 +229,14 @@ def diagnostics():
         print("Cannot verify pacing service", exc)
         return 1
     if instance and instance.get("running") is True and not service.health():
+        try:
+            waiting = service.SAVE_WAIT.read_text() == str(instance.get("pid"))
+        except OSError:
+            waiting = False
+        if waiting:
+            print("Stock camera rebound. Waiting for SAVE_CONFIG, Klipper and motor readiness.")
+            print("Pacing will retry automatically. Do not restart the service.")
+            return 0
         if waiting_for_storage(instance):
             print("Waiting up to 60s for UDISK and the camera package.")
         else:

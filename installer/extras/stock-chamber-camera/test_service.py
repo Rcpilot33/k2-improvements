@@ -277,7 +277,12 @@ class BootConnections(unittest.TestCase):
         use(patch.object(api, "Path", lambda path: root / Path(path).relative_to("/proc")))
         use(patch.object(api.os, "readlink", lambda path: "socket:[%s]" % path.name))
         self.info = dict(klippy_state="ready", warnings=[], failed_components=[], websocket_count=1)
+        self.motor = Mock(return_value=True)
         def response(url, timeout):
+            if url.endswith("webhooks=state&motor_control=motor_ready"):
+                status = dict(webhooks=dict(state=self.info["klippy_state"]),
+                              motor_control=dict(motor_ready=self.motor()))
+                return io.BytesIO(json.dumps({"result": {"status": status}}).encode())
             self.assertTrue(url.endswith("/server/info"))
             return io.BytesIO(json.dumps({"result": self.info}).encode())
         self.idle = Mock()
@@ -297,6 +302,7 @@ class BootConnections(unittest.TestCase):
         use(patch.object(service.signal, "signal"))
         use(patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}))
         use(patch.multiple(service, LOCK=root/"lock", HEALTH=root/"health", FAILURE=root/"error",
+                           SAVE_LOCK=root/"save.lock", SAVE_ARMED=root/"armed", SAVE_WAIT=root/"wait",
                            firmware=Mock(), adapter_check=Mock(),
                            camera=Mock(return_value=contextlib.nullcontext((Mock(), Mock())))))
         use(patch.object(service.tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext(str(root))))
@@ -341,6 +347,82 @@ class BootConnections(unittest.TestCase):
         api.p.check.assert_called_with(require_idle=False)
         self.assertIn("late frame", service.FAILURE.read_text())
 
+    def test_restart_needs_both_klipper_and_motors(self):
+        for state, motor, expected in (("shutdown", True, False), ("ready", False, False),
+                                       ("ready", "false", False), ("ready", True, True)):
+            with self.subTest(state=state, motor=motor):
+                self.info["klippy_state"] = state
+                self.motor.return_value = motor
+                self.assertIs(service.restart_ready(), expected)
+
+    def test_two_protected_saves_with_rehoming_and_viewer(self):
+        root = self.net.parent
+        (root/"driver").touch()
+        self.motor.side_effect = [OSError(), False, True, False, True, True, True] * 2
+        def capture(*args, **kwargs):
+            if self.sample.call_count <= 2:
+                service.SAVE_LOCK.mkdir()
+                service.SAVE_ARMED.touch()
+                self.info["klippy_state"] = "shutdown"
+                self.idle.side_effect = RuntimeError("homing or printing")
+                raise api.TimingError("queued frames during save")
+
+        def advance(seconds):
+            if not service.SAVE_WAIT.exists():
+                return
+            self.assertEqual(seconds, 2)
+            self.assertTrue(api.PENDING.exists())
+            if service.SAVE_ARMED.exists():
+                self.info["klippy_state"] = "ready"
+                service.SAVE_ARMED.unlink()
+            elif service.SAVE_LOCK.exists():
+                # Even an intermediate ready host must not cause a handoff.
+                self.assertEqual(self.motor.call_count, 7 * (self.sample.call_count - 1))
+                service.SAVE_LOCK.rmdir()
+
+        self.clock.sleep.side_effect = advance
+        self.sample.side_effect = capture
+        with patch.multiple(api, tracked_release=self.tracked_release,
+                            protected_release=lambda d: contextlib.nullcontext([d]),
+                            rtc_processes=lambda: {15: 1}), patch.object(api.time, "sleep"), \
+             patch.multiple(api.p, CONTROL=root, uvc_counts=Mock(side_effect=[(1, 0), (31, 0)] * 2)):
+            service.run(api, True)
+        self.assertEqual(self.sample.call_count, 3)
+        self.assertEqual(self.motor.call_count, 14)
+        self.assertEqual(self.idle.call_count, 4)
+        self.assertFalse(api.PENDING.exists() or service.SAVE_WAIT.exists())
+        self.assertIn("queued frames during save", service.FAILURE.read_text())
+
+    def test_save_timeout_stop_and_failed_rebind_do_not_restart(self):
+        root = self.net.parent
+        (root/"driver").touch()
+        service.SAVE_LOCK.mkdir()
+        service.SAVE_ARMED.touch()
+        for case in ("timeout", "stop", "unverified", "device error"):
+            with self.subTest(case=case), contextlib.ExitStack() as stack:
+                api.p.STOP = False
+                api.PENDING.unlink(missing_ok=True)
+                self.sample.reset_mock()
+                self.sample.side_effect = (RuntimeError(case) if case == "device error"
+                                           else api.TimingError("late"))
+                def advance(seconds):
+                    if service.SAVE_WAIT.exists() and case == "stop":
+                        api.p.STOP = True
+                self.clock.sleep.side_effect = advance
+                stack.enter_context(patch.object(service, "SAVE_TIMEOUT", 6))
+                stack.enter_context(patch.object(api.p, "CONTROL", root))
+                stack.enter_context(patch.multiple(api, tracked_release=self.tracked_release,
+                    protected_release=lambda d: contextlib.nullcontext([] if case == "unverified" else [d]),
+                    rtc_processes=lambda: {15: 1}, verify_stock=Mock()))
+                message = dict(timeout="Timed out", stop="Cancelled", unverified="unverified")
+                with self.assertRaisesRegex(RuntimeError, message.get(case, case)):
+                    service.run(api, True)
+                self.assertEqual(self.sample.call_count, 1)
+                self.assertEqual(api.PENDING.exists(), case == "unverified")
+                self.assertFalse(service.SAVE_WAIT.exists())
+                api.verify_stock.assert_not_called()
+                self.motor.assert_not_called()
+
     def test_manual_stream_timing_fault_with_viewer_on_surviving_listener(self):
         # Exercise the real release, reconciliation, verification and retry.
         # The original listener survives rebind with an active viewer. Stock
@@ -353,7 +435,7 @@ class BootConnections(unittest.TestCase):
         (self.net/"udp6").write_text("header\n")
         other = "4: 00000000:1F40 peer 0A q t r u m 104\n"
         tcp = self.net/"tcp"
-        for case in ("viewer", "changed", "missing port", "device", "cancelled"):
+        for case in ("viewer", "save", "changed", "missing port", "device", "cancelled"):
             with self.subTest(case=case), contextlib.ExitStack() as stack:
                 use = stack.enter_context
                 tcp.write_text(self.listener)
@@ -378,6 +460,10 @@ class BootConnections(unittest.TestCase):
                 def capture(*args, **kwargs):
                     if self.sample.call_count == 1:
                         self.idle.side_effect = RuntimeError("printing")
+                        if case == "save":
+                            service.SAVE_LOCK.mkdir()
+                            service.SAVE_ARMED.write_bytes(b"")
+                            self.info["klippy_state"] = "startup"
                         if case == "changed":
                             active[30] += 1
                         if case == "device":
@@ -402,7 +488,15 @@ class BootConnections(unittest.TestCase):
                 use(patch.object(api.signal, "pidfd_send_signal", send))
                 use(patch.object(api.select, "select", return_value=([30], [], [])))
                 use(patch.object(api.time, "sleep"))
-                if case == "viewer":
+                def complete_restart(seconds):
+                    if service.SAVE_ARMED.exists():
+                        self.assertEqual(signals, [])
+                        self.assertIn(15, active)
+                        self.info["klippy_state"] = "ready"
+                        service.SAVE_ARMED.unlink()
+                        service.SAVE_LOCK.rmdir()
+                self.clock.sleep.side_effect = complete_restart
+                if case in ("viewer", "save"):
                     service.run(api, False)
                     self.assertEqual(signals, [(30, api.signal.SIGTERM)])
                     self.assertEqual(self.sample.call_count, 2)
@@ -651,6 +745,7 @@ class ContinuousTests(unittest.TestCase):
             stack.enter_context(patch.multiple(api, preflight=Mock(return_value=(2, tasks, 26, {})),
                                 guard=Mock(), tracked_release=release, check_listeners=Mock()))
             stack.enter_context(patch.multiple(service, LOCK=root/"lock", HEALTH=root/"health", FAILURE=root/"error",
+                                SAVE_WAIT=root/"wait",
                                 firmware=Mock(), capture=Mock(side_effect=RuntimeError("lost frames"))))
             stack.enter_context(patch.multiple(api.p, stock=lambda: tasks, identify=lambda: 2,
                                 UVC=root, wait_removed=lambda _: events.append("unbound")))
@@ -692,6 +787,7 @@ class ContinuousTests(unittest.TestCase):
             root = Path(tmp)
             stack.enter_context(patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}))
             stack.enter_context(patch.multiple(service, LOCK=root/"lock", FAILURE=root/"error",
+                                SAVE_WAIT=root/"wait",
                                 firmware=Mock(), adapter_check=Mock(side_effect=RuntimeError("ABI mismatch"))))
             stack.enter_context(patch.object(service.signal, "SIGHUP", 1, create=True))
             stack.enter_context(patch.object(service.signal, "signal"))
@@ -746,6 +842,21 @@ class ContinuousTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_diagnostics_report_save_wait_only_for_current_worker(self):
+        cmd = ["/usr/bin/python3", "-B", manager.TARGET.as_posix(), "run", "boot"]
+        instance = dict(command=cmd, running=True, pid=455)
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.multiple(service, health=lambda: None, SAVE_WAIT=Path(tmp)/"wait"), \
+             patch.multiple(manager, service_instance=lambda: instance, enabled=lambda: True,
+                            state=lambda _: "Starting or recovery pending", show_errors=Mock(),
+                            probe=Mock()):
+            for owner in ("455", "454"):
+                service.SAVE_WAIT.write_text(owner)
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    manager.diagnostics()
+                self.assertEqual("Waiting for SAVE_CONFIG" in output.getvalue(), owner == "455")
+                manager.probe.assert_not_called()
+
     def test_procd_absent_foreign_and_owned(self):
         with patch.object(manager, "owns_init", return_value=True), \
                 patch.object(manager.subprocess, "check_output", return_value=b"{}") as query, \
@@ -967,6 +1078,23 @@ class InstallationTests(unittest.TestCase):
             manager.change("update")
         self.assertEqual(self.init.read_bytes(), custom)
         self.control.assert_not_called()
+
+    def test_save_recovery_is_packaged_for_fresh_and_existing_installs(self):
+        def control(action):
+            self.health.return_value = {"frames": 75} if action == "start" else None
+        self.control.side_effect = control
+        for action in ("install", "update"):
+            if action == "update":
+                manager.install(self.target, self.alternate())
+                self.assertFalse(manager.current())
+            manager.change(action)
+            self.assertTrue(manager.current() and manager.enabled())
+            with zipfile.ZipFile(self.target) as package:
+                self.assertIn(b"def wait_for_save_config(", package.read("service.py"))
+                self.assertIn(b"service.wait_for_save_config()", package.read("__main__.py"))
+            self.control.reset_mock()
+            manager.change("update")
+            self.control.assert_not_called()
 
     def test_fresh_install_active_upgrade_and_restore(self):
         def control(action):
