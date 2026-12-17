@@ -110,8 +110,10 @@ class Stream:
             # another payload to the complete frame held in self.frame.
             require(2 <= n < len(buf) and 2 <= buf[0] <= n and not buf[1] & 64,
                     "Invalid header after two queued frames")
-            require_timing(n == buf[0] and now - c.last_start < .3*c.period,
-                           "No immediate idle header after two queued frames at frame %d" % c.frames)
+            age = now - c.last_start
+            on_time = age < .3*c.period
+            if n != buf[0] or not on_time:
+                raise TimingError(self.queue_failure(buf, n, now, age, not on_time))
         offset = 0
         if not c.length and n:
             offset = buf[0]
@@ -142,6 +144,22 @@ class Stream:
         if not c.check_queue:
             self.queued = 0
         return delay
+
+    def queue_failure(self, buf, n, now, age, late):
+        """Describe the failed read before it enters the frame history."""
+        c = self.counts
+        flags = buf[1]
+        step = "n/a"
+        # Never interpret payload or leftover USB buffer bytes as a timestamp.
+        if flags & 4 and buf[0] >= 6:
+            stamp = struct.unpack_from("<I", buf, 2)[0]
+            step = (stamp - self.last_pts) & 0xffffffff
+        return ("No immediate idle header after two queued frames at frame %d | "
+                "next=%s n=%d header=%d flags=%02x step_us=%s toggle=%d "
+                "EOF_ms=%.2f probe_ms=%.2f age_ms=%.2f late=%d at=%.6f" %
+                (c.frames, "payload" if n > buf[0] else "idle", n, buf[0], flags,
+                 step, (flags & 1) != c.fids[-1], (self.held_eof - c.last_start)*1000,
+                 (now - self.held_eof)*1000, age*1000, late, now))
 
     def timing_summary(self):
         """Format the bounded history only if capture fails."""

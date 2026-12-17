@@ -29,9 +29,10 @@ EARLY_GAP_RECOVERY = "stock-chamber-camera-early-gap-recovery-v1"
 CLOCK_BASELINE = "stock-chamber-camera-clock-baseline-v1"
 HYBRID = "stock-chamber-camera-hybrid-v1"
 SAVE_CONFIG = "stock-chamber-camera-save-config-v1"
+QUEUE_DIAGNOSTICS = "stock-chamber-camera-queue-diagnostics-v1"
 ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN,
            WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS, BOOT_PORTS, TIMING_RETRY,
-           EARLY_GAP_RECOVERY, CLOCK_BASELINE, HYBRID, SAVE_CONFIG]
+           EARLY_GAP_RECOVERY, CLOCK_BASELINE, HYBRID, SAVE_CONFIG, QUEUE_DIAGNOSTICS]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")

@@ -247,8 +247,10 @@ class StreamTest(unittest.TestCase):
             manager.show_errors()
             report = menu.getvalue()
             self.assertIn("frame delivery", report)
+            self.assertIn("next=payload n=19 header=6 flags=07 step_us=66666 toggle=1", report)
+            self.assertIn("EOF_ms=0.00 probe_ms=4.00 age_ms=4.00 late=0 at=10.079000", report)
             self.assertIn("Recent frames", report)
-            self.assertIn("66666", report)
+            self.assertIn("8.0/0.0/66666/0/2", report)
             self.assertNotIn("private-video", report)
 
     def test_only_established_valid_stream_timing_errors_can_retry(self):
@@ -317,9 +319,35 @@ class StreamTest(unittest.TestCase):
         feed(st, uvc(1), 10.044)
         feed(st, uvc(2, end=False), 10.060)
         feed(st, uvc(2), 10.085)
-        with self.assertRaisesRegex(s.TimingError, "No immediate idle"):
+        with self.assertRaisesRegex(s.TimingError, "No immediate idle") as exc:
             feed(st, b"\x02\x00", 10.086)
+        self.assertIn("next=idle n=2 header=2 flags=00 step_us=n/a", str(exc.exception))
+        self.assertIn("EOF_ms=25.00 probe_ms=1.00 age_ms=26.00 late=1", str(exc.exception))
         self.assertEqual(st.delivered, 2)
+
+    def test_queue_probe_timing_and_header_bounds(self):
+        pts = 0xfffffff0
+        idle = b"\x02\x00"
+        for packet, wait, expected in [
+                (idle, .0199, None),
+                (idle, .0201, "next=idle"),
+                (stock_packet(0x8f, pts+66666, b"x"), .001, "step_us=66666 toggle=1"),
+                (stock_packet(0x8e, pts+133332, b"x"), .025, "step_us=133332 toggle=0"),
+                (b"\x02\x04data", .001, "step_us=n/a"),
+                (b"\x02\x04", .025, "step_us=n/a")]:
+            with self.subTest(packet=packet, wait=wait):
+                st = s.Stream(5120, PERIOD, Mock(), continuous=True)
+                for i in range(3):
+                    feed(st, uvc(i, pts=pts-(2-i)*66666), 10+i*.001)
+                if expected is None:
+                    feed(st, packet, 10.002+wait)
+                    self.assertEqual((st.delivered, st.confirmed_pairs), (3, 1))
+                    continue
+                with self.assertRaises(s.TimingError) as exc:
+                    feed(st, packet, 10.002+wait)
+                self.assertIn(expected, str(exc.exception))
+                self.assertIn("late=%d" % (wait >= .020), str(exc.exception))
+                self.assertEqual((st.delivered, st.confirmed_pairs), (2, 0))
 
     def test_ambiguous_second_queued_boundary_is_never_published(self):
         st = s.Stream(5120, PERIOD, Mock(), continuous=True)

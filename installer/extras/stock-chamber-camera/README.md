@@ -48,6 +48,12 @@ The reader delivers the first extra queued frame immediately. It holds a second 
 
 Option 2 reports **Hybrid pacing, 2 ms polling**, the extra frame count, peak number queued, confirmed pairs, late frames, longest gap and slowest delivery. A late count can increase during normal recovery. Option 4 displays the active reader and any previous error. On a frame delivery failure the diagnostic includes up to eight recent frames, oldest first. Each group gives the host gap and previous delivery time in milliseconds, camera timestamp step in microseconds, empty response count and queue depth. No image data is included.
 
+If option 4 reports **No immediate idle header after two queued frames**, check the next USB read.
+
+- `next=payload` means more data arrived. `next=idle` means only a header arrived. Either read can be late (`late=1`).
+- `EOF_ms` measures the held frame from its start to its end. `probe_ms` measures the wait from that end to the next read. Their sum, `age_ms`, must stay below 20 ms at 15 fps. The reader checks the limit before rounding. `at` gives the monotonic time of the read in seconds.
+- `n` and `header` are the read and header lengths in bytes. `flags` gives the hexadecimal USB video flags. `toggle=1` means the frame ID changed. `step_us` gives the camera timestamp difference from the held frame, or `n/a` if the header lacks a complete timestamp.
+
 Existing compatible installations receive this reader through **Update installer / apply updates**. An unselected extra stays uninstalled. An installed package with automatic startup disabled stays disabled. If the update cannot finish stock recovery, follow **Recover from the menu**. After removal, select option 1 to opt back in when idle.
 
 On the verified STD-9613V2, an empty 12-byte header can toggle the frame ID after a run of full 5120-byte USB payloads with the same camera timestamp. Continuous capture holds that frame until the original frame resumes or a data packet confirms the new ID and the next timestamp. It stops on ambiguous or late confirmation. **View camera performance** counts boundaries confirmed this way. A smooth picture alone cannot confirm pacing because stock video can resume after a service failure. If the menu shows recovery pending, check option 4 before retrying.
