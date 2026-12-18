@@ -6,12 +6,14 @@ _load_stock_nozzle_camera_helpers() {
         . "${INSTALLER_DIR:-${SCRIPT_DIR:-/mnt/UDISK/root/k2-improvements}}/scripts/stock_nozzle_camera.sh"
 }
 is_stock_nozzle_camera_available() {
+    [ "${K2_PRINTER_MODEL:-}" != F021 ] || return 1
     _load_stock_nozzle_camera_helpers && stock_nozzle_camera_available
 }
 is_nozzle_camera_mount_compatible() {
     _load_stock_nozzle_camera_helpers && stock_nozzle_camera_mount_compatible
 }
 is_nozzle_usb_cartographer() {
+    [ "${K2_PRINTER_MODEL:-}" != F021 ] || return 1
     local custom="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom"
     local klipper="${KLIPPER_DIR:-/usr/share/klipper}"
     [ -e "$custom/k2_nozzle_camera_guard.cfg" ] &&
@@ -42,8 +44,14 @@ is_cartographer() {
 }
 is_cartographer_setup_complete() {
     [ ! -e "$PRINTER_CFG_DIR/custom/.cartographer-install-pending" ] && cartographer_core_ready || return 1
-    [ "${K2_PRINTER_MODEL:-}" != F012 ] ||
-        grep -q '^\[gcode_macro _HOME_Z\]$' "$PRINTER_CFG_DIR/custom/cartographer.cfg"
+    local cfg="$PRINTER_CFG_DIR/custom/cartographer.cfg"
+    case "${K2_PRINTER_MODEL:-}" in
+        F021)
+            grep -Fxq 'zero_reference_position: 130, 130' "$cfg" &&
+            grep -Fxq 'mesh_max: 250, 240' "$cfg" &&
+            grep -Fxq '[gcode_macro _HOME_Z]' "$cfg" ;;
+        F012) grep -Fxq '[gcode_macro _HOME_Z]' "$cfg" ;;
+    esac
 }
 is_moonraker()     { [ -d /mnt/UDISK/printer_data/moonraker ] || [ -f /mnt/UDISK/printer_data/config/moonraker.conf ]; }
 cartographer_core_ready() {
@@ -76,7 +84,11 @@ is_macros() {
        grep -q '^\[include k2_prtouch_safe_xy\.cfg\]$' "$main" 2>/dev/null; then
         return 1
     fi
-    if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+        grep -Fxq '[gcode_macro _K2_STANDARD]' "$custom/m191.cfg" &&
+        ! grep -Eq '^\[include (m191_settings|k2_m141_guard)\.cfg\]$' "$main" || return 1
+    fi
+    if [ "${K2_PRINTER_MODEL:-}" = F012 ] || [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
         [ -e "$custom/start_print_pro.cfg" ] &&
             grep -q '^\[include start_print_pro\.cfg\]$' "$main" 2>/dev/null || return 1
     fi
@@ -119,6 +131,10 @@ is_kamp() {
     grep -rEhq '^\[exclude_object\]' "$PRINTER_CFG_DIR" 2>/dev/null
 }
 is_screws_tilt() {
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+        cmp -s "$PRINTER_CFG_DIR/custom/screws_tilt_adjust.cfg" \
+            "$INSTALLER_DIR/features/screws_tilt_adjust/screws_tilt_adjust_standard.cfg" || return 1
+    fi
     [ -f "$PRINTER_CFG_DIR/custom/screws_tilt_adjust.cfg" ] &&
     [ -L "$KLIPPER_DIR/klippy/extras/screws_tilt_adjust.py" ] &&
     [ -f "$KLIPPER_DIR/klippy/extras/screws_tilt_adjust.py" ] &&
@@ -129,6 +145,7 @@ is_screws_tilt_firmware_restart() {
     [ -f /mnt/UDISK/root/.k2-improvements/installer-state/screws-tilt-firmware-restart-v1 ]
 }
 is_r3men_bed() {
+    [ "${K2_PRINTER_MODEL:-}" != F021 ] || return 1
     grep -qE '^\[thermistor R3men_bed\]' "$PRINTER_CFG_DIR/printer.cfg" 2>/dev/null &&
     grep -qE '^[[:space:]]*sensor_type:[[:space:]]*R3men_bed' "$PRINTER_CFG_DIR/printer.cfg" 2>/dev/null
 }
@@ -155,6 +172,7 @@ is_3do_camera_controls() {
     grep -Fxq '[include nozzle_camera_3do.cfg]' "$custom/main.cfg"
 }
 is_nozzle_camera() {
+    [ "${K2_PRINTER_MODEL:-}" != F021 ] || return 1
     local custom="$PRINTER_CFG_DIR/custom"
     local klipper_dir="${KLIPPER_DIR:-/usr/share/klipper}"
     local bridge=gcode_shell_command

@@ -131,6 +131,48 @@ class MountActivationTests(unittest.TestCase):
         self.assertNotIn("[stepper_y]", self.overrides.read_text())
         self.assertEqual((self.custom / "cartographer.cfg").read_text(), baseline)
 
+    def test_standard_custom_mount_rejects_pro_travel(self):
+        original = self.overrides.read_bytes()
+        for bounds in ("290,280", "120,240"):
+            result = self.run_picker(f"5\n0\n-15\n10,5\n{bounds}\n2\n", TEST_PRINTER_MODEL="F021")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("K2 Standard mesh", result.stderr)
+            self.assertEqual(self.overrides.read_bytes(), original)
+
+    def test_standard_mount_limits_and_return_to_jamin(self):
+        # Exercise the managed baseline render used before the mount picker.
+        carto = ROOT / "features/cartographer"
+        script = ('get_sn_mac.sh() { echo F021; }\n. "$1/mesh_limits.sh" && '
+                  'render_cartographer_config "$1/cartographer.cfg" /dev/ttyACM0')
+        baseline = subprocess.check_output([BASH, "-c", script, "test", carto.as_posix()], text=True)
+        self.assertIn("mesh_max: 250, 240", baseline)
+        self.assertIn("zero_reference_position: 130, 130", baseline)
+        self.assertIn("[gcode_macro _HOME_Z]", baseline)
+        self.assertIn("printer.configfile.settings.bed_mesh.zero_reference_position", baseline)
+        plus = subprocess.check_output([BASH, "-c", script.replace("echo F021", "echo F008"),
+                                        "test", carto.as_posix()], text=True)
+        self.assertNotIn("[gcode_macro _HOME_Z]", plus)
+        self.assertIn("zero_reference_position: 175, 175", plus)
+        self.assertIn("[stepper_y]\nposition_endstop: 2.8\nposition_min: 2.8\n", baseline)
+        (self.custom.parent / "printer.cfg").write_text(
+            "[stepper_y]\nposition_endstop: -3\nposition_min: -3\n")
+        self.assertIn("mesh_min: 10, 5", baseline)
+        self.assertIn("serial: /dev/ttyACM0", baseline)
+        (self.custom / "cartographer.cfg").write_bytes(baseline.encode("utf-8"))
+        for choice, y in ((2, 36), (3, 12), (4, 17)):
+            result = self.run_picker(f"{choice}\n", TEST_PRINTER_MODEL="F021")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            saved = self.overrides.read_text()
+            self.assertIn("mesh_max: 255, 250", saved)
+            self.assertIn("position_endstop: -3\n", saved)
+            self.assertIn("position_min: -3\n", saved)
+            self.assertIn(f"mesh_min: 5, {y}\n", saved)
+        result = self.run_picker("1\n", TEST_PRINTER_MODEL="F021")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("mesh_max:", self.overrides.read_text())
+        self.assertNotIn("[stepper_y]", self.overrides.read_text())
+        self.assertEqual((self.custom / "cartographer.cfg").read_text(), baseline)
+
     def test_front_travel_is_opt_in_for_each_jimmyv_mount(self):
         for choice, offset, mesh_y, profile in (
                 ('2', 36, 30, 'jimmyv_legacy'),

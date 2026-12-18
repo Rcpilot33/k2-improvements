@@ -215,7 +215,7 @@ run_axis_twist_removal() {
 # Ordered allowlist: security, hardware conversion, removal and calibration
 # actions remain individual workflows. Plate selection precedes offset editors.
 extras_batch_names() {
-    printf '%s\n' r3men-bed
+    if [ "${K2_PRINTER_MODEL:-}" != F021 ]; then printf '%s\n' r3men-bed; fi
     if is_stock_nozzle_camera_available; then printf '%s\n' nozzle-camera; fi
     printf '%s\n' kamp-adaptive-purge
     if is_cartographer; then
@@ -361,10 +361,14 @@ menu_extras() {
     while :; do
         clear
         ui_heading 'OPTIONAL EXTRAS'
-        printf '\n Hardware\n'
-        ui_menu_item 1 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
+        if [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
+            printf '\n Hardware\n'
+            ui_menu_item 1 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
+        fi
         printf '\n Camera\n'
-        ui_menu_item 2 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
+        if [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
+            ui_menu_item 2 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
+        fi
         ui_menu_item 11 '3DO nozzle camera controls' "$(extra_state 3do-camera)"
         printf '\n Print workflow\n'
         ui_menu_item 3 'KAMP adaptive purge' "$(extra_state kamp-adaptive-purge)"
@@ -377,8 +381,10 @@ menu_extras() {
             ui_menu_item 7 'Material Z Offsets' "$(extra_state material-z-offsets)"
             printf '\n Security\n'
             ui_menu_item 8 'Secure Auth' "$(extra_state secure-auth)"
-            printf '\n Nozzle-camera replacement\n'
-            ui_menu_item 9 'JimmyV AI / nozzle USB power protection' "$(if is_nozzle_usb_cartographer; then state_installed; else state_not_installed; fi)"
+            if [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
+                printf '\n Nozzle-camera replacement\n'
+                ui_menu_item 9 'JimmyV AI / nozzle USB power protection' "$(if is_nozzle_usb_cartographer; then state_installed; else state_not_installed; fi)"
+            fi
             printf '\n Batch install\n'
             ui_menu_item 10 'Install multiple optional extras'
             printf '\n  0. Back\n\nSelect [0-11]: '
@@ -393,6 +399,9 @@ menu_extras() {
             printf '\n  0. Back\n\nSelect [0-8,10,11]: '
         fi
         read_prompt c
+        case "${K2_PRINTER_MODEL:-}:$c" in
+            F021:1|F021:2|F021:9) warn 'Unavailable on K2 Standard'; press_enter; continue ;;
+        esac
         case "$c" in
             10) run_extras_batch ;;
             11) menu_3do_camera ;;
@@ -470,7 +479,7 @@ install_extra() {
         case "$req" in
             is_cartographer)
                 printf '  This extra requires Cartographer to be installed first.\n'
-                printf '  On a fresh K2 Plus, install Cartographer via:\n\n'
+                printf '  On a fresh printer, install Cartographer via:\n\n'
                 printf '    - Install or change setup -> Cartographer setup\n'
                 printf '    - Maintenance -> Core component installer -> cartographer\n'
                 printf '    - Or Jacob10383'"'"'s original gimme-the-jamin.sh\n\n'
@@ -478,7 +487,7 @@ install_extra() {
                 printf '  new config, this extra will become available.\n\n'
                 ;;
             is_stock_probe)
-                printf '  This extra is for a K2 Plus using the stock PR Touch probe.\n'
+                printf '  This extra requires the stock PR Touch probe.\n'
                 printf '  Cartographer installations create adaptive meshes per print and use\n'
                 printf '  the separate Cartographer plate workflow.\n\n'
                 ;;

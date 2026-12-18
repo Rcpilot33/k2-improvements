@@ -19,8 +19,8 @@ python3 ${SCRIPT_DIR}/../../../scripts/ensure_included.py \
 sh "$SCRIPT_DIR/install_material_registration.sh" "$HOME/printer_data/config/custom" \
     "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras"
 
-if [ "$macro_model" = F012 ]; then
-    echo "I: installing K2 Pro (F012) startup settings"
+if [ "$macro_model" != F008 ]; then
+    echo "I: installing single-Z ($macro_model) startup settings"
     ln -sf "$SCRIPT_DIR/start_print_pro.cfg" ~/printer_data/config/custom/start_print_pro.cfg
     python3 "$SCRIPT_DIR/../../../scripts/ensure_included.py" \
         ~/printer_data/config/custom/main.cfg start_print_pro.cfg

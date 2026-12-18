@@ -9,10 +9,15 @@ test -f ~/printer_data/config/custom/main.cfg || touch ~/printer_data/config/cus
 # This file is intended to be user modified. Seed it only on first install;
 # rerunning the macro installer must not erase mount selections or user edits.
 if [ ! -f ~/printer_data/config/custom/overrides.cfg ]; then
-    cp "$SCRIPT_DIR/overrides.cfg" ~/printer_data/config/custom/overrides.cfg
+    if [ "$macro_model" = F021 ]; then
+        # The last section seeds the chamber heater settings on Plus and Pro.
+        sed '/^\[gcode_macro _M191_VARS\]$/,$d' "$SCRIPT_DIR/overrides.cfg" > ~/printer_data/config/custom/overrides.cfg
+    else
+        cp "$SCRIPT_DIR/overrides.cfg" ~/printer_data/config/custom/overrides.cfg
+    fi
 else
     echo "I: preserving existing custom/overrides.cfg"
-    if [ "$macro_model" = F012 ] && [ ! -f ~/printer_data/config/custom/cartographer.cfg ]; then
+    if [ "$macro_model" != F008 ] && [ ! -f ~/printer_data/config/custom/cartographer.cfg ]; then
         python3 "$SCRIPT_DIR/ensure_stock_probe_count.py" ~/printer_data/config/custom/overrides.cfg
     fi
 fi
@@ -23,8 +28,11 @@ python3 "${SCRIPT_DIR}/cleanup_managed_overrides.py" \
 sh "${SCRIPT_DIR}/ensure_bed_mesh_soak.sh" \
     ~/printer_data/config/custom/overrides.cfg
 
-python3 "${SCRIPT_DIR}/ensure_m191_settings.py" \
-    ~/printer_data/config/custom/overrides.cfg
+if [ "$macro_model" = F021 ]; then
+    python3 "$SCRIPT_DIR/ensure_m191_settings.py" ~/printer_data/config/custom/overrides.cfg --stc-only
+else
+    python3 "$SCRIPT_DIR/ensure_m191_settings.py" ~/printer_data/config/custom/overrides.cfg
+fi
 
 . "${SCRIPT_DIR}/../../../installer/detect/printer_fw.sh"
 PRINTER_FW="$(detect_printer_fw)"

@@ -24,7 +24,7 @@ read_prompt() { read -r "$1"; }
 is_cartographer() { test "${CARTO:-0}" = 1; }
 is_stock_probe() { test "${CARTO:-0}" = 0; }
 is_macros() { return 0; }
-is_stock_nozzle_camera_available() { return 0; }
+is_stock_nozzle_camera_available() { test "${K2_PRINTER_MODEL:-}" != F021; }
 check_3do_camera_installable() { test "${CAMERA_3DO:-0}" = 1; }
 migration_require_idle() { test "${BUSY:-0}" = 0; }
 migration_mark_component_current() { echo "MARK:$1"; }
@@ -45,6 +45,13 @@ exit "$result"
         result.stdout = result.stdout.decode()
         result.stderr = result.stderr.decode()
         return result
+
+    def test_standard_skips_unsupported_hardware(self):
+        result = self.run_batch("1\n", K2_PRINTER_MODEL="F021")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("INSTALL:kamp-adaptive-purge:", result.stdout)
+        self.assertNotIn("r3men-bed", result.stdout)
+        self.assertNotIn("nozzle-camera", result.stdout)
 
     def test_3do_camera_can_be_selected_when_present(self):
         result = self.run_batch("7\n", CAMERA_3DO="1")

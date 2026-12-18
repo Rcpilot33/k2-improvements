@@ -43,7 +43,12 @@ migration_component_installed() {
             python3 "$INSTALLER_DIR/features/moonraker/source.py" \
                 "${HOME:-/mnt/UDISK/root}/moonraker" --check
             ;;
-        cartographer) is_cartographer ;;
+        cartographer)
+            if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+                is_cartographer_setup_complete
+            else
+                is_cartographer
+            fi ;;
         macros) is_macros ;;
         save-config-restart) is_save_config_restart ;;
         virtual-sdcard-guard) is_virtual_sdcard_guard ;;
@@ -69,7 +74,15 @@ migration_component_installed() {
     esac
 }
 
+migration_model_compatible() {
+    case "${K2_PRINTER_MODEL:-}:$1" in
+        F021:r3men-bed|F021:nozzle-camera|F021:nozzle-camera-mount-compatibility|F021:nozzle-usb-cartographer) return 1 ;;
+    esac
+    return 0
+}
+
 migration_component_applicable() {
+    migration_model_compatible "$1" || return 1
     # Uninstall is an explicit Extras choice, never a recommended repair.
     # Keep its catalog ID only to record successful, user-requested removal.
     [ "$1" != axis-twist-removal ] || return 1
@@ -422,6 +435,7 @@ migration_repair_component() {
     [ -n "$pwd_home" ] || pwd_home="${HOME:-/mnt/UDISK/root}"
     [ -n "$pwd_home" ] || pwd_home=/mnt/UDISK/root
 
+    migration_model_compatible "$component" || return 1
     case "$component" in
         skip-setup|prtouch-cleanup|cartographer-registration)
             case "$component" in
@@ -644,6 +658,8 @@ migration_reconcile_fluidd_layout() {
             fi
             ;;
         macros)
+            # Standard retains factory M141 and has no Bed Assist editor.
+            [ "${K2_PRINTER_MODEL:-}" != F021 ] || return 0
             layout="$INSTALLER_DIR/features/macros/m191/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;

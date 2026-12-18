@@ -202,6 +202,13 @@ nozzle-camera-jimmyv-removal-v1|nozzle-camera-mount-compatibility|is_nozzle_came
 nozzle-usb-cartographer-protection-v1|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Refresh opted-in nozzle-camera AI and USB power protection without changing the selected wiring mode
 nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Order nozzle USB power after factory GPIO initialization and block Klipper startup until Cartographer USB is detected
 EOF
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+        cat <<'EOF'
+k2-standard-single-z-fan-v1|macros|is_macros|Use single-Z startup, fan-only chamber control and 260 mm handoff on K2 Standard
+k2-standard-screw-points-v1|screws_tilt_adjust|is_screws_tilt|Use K2 Standard screw sampling points without dual-Z tilt
+k2-standard-carto-center-v1|cartographer|is_cartographer|Install the K2 Standard 130,130 Cartographer reference and optical homing. Verify the mount and recalibrate before use.
+EOF
+    fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
         cat <<'EOF'
 k2-pro-r3men-bed-beta-v1|r3men-bed|is_r3men_bed|Apply the Pro beta 4157.62 thermistor profile to an installed R3MEN bed

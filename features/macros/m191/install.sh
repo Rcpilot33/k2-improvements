@@ -17,6 +17,18 @@ test -d "$CUSTOM" || mkdir -p "$CUSTOM"
 # add the main.cfg to printer.cfg
 "$PYTHON" ${SCRIPT_DIR}/../../../scripts/ensure_included.py \
     "$CFG_DIR/printer.cfg" custom/main.cfg
+# F021 has a thermostat and exhaust fan, no chamber heater or Bed Assist.
+if [ "$macro_model" = F021 ]; then
+    ln -sfn "$SCRIPT_DIR/m191_standard.cfg" "$CUSTOM/m191.cfg"
+    "$PYTHON" "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$CUSTOM/main.cfg" m191.cfg
+    for include in m191_settings.cfg k2_m141_guard.cfg; do
+        "$PYTHON" "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$CUSTOM/main.cfg" "$include" True
+    done
+    if [ "${1:-}" != "--no-restart" ]; then
+        sh "$SCRIPT_DIR/../../../scripts/klippy_code_restart.sh"
+    fi
+    exit 0
+fi
 # add the m191.cfg
 ln -sf ${SCRIPT_DIR}/m191.cfg \
     "$CUSTOM/m191.cfg"

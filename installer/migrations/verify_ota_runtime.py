@@ -1,5 +1,6 @@
 """Verify restored printer registrations through the local read-only API."""
 import json
+import os
 import sys
 import urllib.request
 
@@ -22,7 +23,7 @@ def verify(setup, options=(), request=query):
     if request("/printer/info").get("state") != "ready":
         raise ValueError("Klipper has not reached Ready")
     commands = {key.upper() for key in request("/printer/gcode/help")}
-    required = {"START_PRINT", "BED_ASSIST"}
+    required = {"START_PRINT", "M191" if os.environ.get("K2_PRINTER_MODEL") == "F021" else "BED_ASSIST"}
     required.update(OPTION_COMMANDS[option] for option in options if option in OPTION_COMMANDS)
     updaters = {"fluidd"}
     if setup == "cartographer":

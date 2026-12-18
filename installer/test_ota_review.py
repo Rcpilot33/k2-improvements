@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 
@@ -20,6 +21,16 @@ SPEC.loader.exec_module(runtime)
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_standard_runtime_requires_fan_macro_without_bed_assist(self):
+        api = {"/printer/info": {"state": "ready"},
+               "/printer/gcode/help": dict.fromkeys(("start_print", "m191")),
+               "/machine/update/status?refresh=false": {"version_info": {"fluidd": {}}}}
+        with patch.dict(os.environ, K2_PRINTER_MODEL="F021"):
+            runtime.verify("stock-probe", request=api.__getitem__)
+            del api["/printer/gcode/help"]["m191"]
+            with self.assertRaisesRegex(ValueError, "M191"):
+                runtime.verify("stock-probe", request=api.__getitem__)
+
     def test_only_accepts_registered_macros_and_updaters_for_selected_setup(self):
         api = {"/printer/info": {"state": "ready"},
                "/printer/gcode/help": dict.fromkeys(("start_print", "bed_assist")),
@@ -101,6 +112,7 @@ ota_review
         original = self.snapshot.read_bytes()
         repaired = self.state / "repaired"
         for model, fw, allowed in (
+            ("F021", "1.1.8.3", True), ("F021", "1.1.5.5", True), ("F021", "9.9.9", False),
             ("F012", "1.1.8.3", True), ("F012", "1.1.5.5", True),
             ("F008", "1.1.5.5", True), ("F008", "1.1.8.0", True),
             ("F008", "1.1.3.13", True), ("F008", "1.1.4.8", True),

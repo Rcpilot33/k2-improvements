@@ -147,6 +147,8 @@ show_cartographer_setup_checklist() {
      and home XY (G28 X Y). Calibrate the first Scan model before homing Z.
      On a K2 Pro with the Jamin mount, verify the loaded reference is 150,150,
      mesh bounds are 10,5 to 290,280 and Y endstop/minimum are both -0.7.
+     On K2 Standard with 5.8 mm Jamin spacers verify reference 130,130,
+     mesh 10,5 to 250,240 and Y endstop/minimum 2.8. Keep nozzle Y >= 2.8.
      Z_TILT_ADJUST applies only to the dual-Z Plus.
 EOF
     if is_carto_plate_workflow; then

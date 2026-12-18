@@ -1,6 +1,10 @@
 #!/bin/sh
 set -eu
 
+if [ "$(get_sn_mac.sh model 2>/dev/null || true)" = F021 ]; then
+    echo 'E: K2 Standard has no factory nozzle camera.' >&2
+    exit 1
+fi
 SCRIPT_DIR="$(readlink -f "$(dirname "$0")")"
 REPO_ROOT="$(readlink -f "$SCRIPT_DIR/../../..")"
 INSTALLER_BASE="${INSTALLER_DIR:-$REPO_ROOT}"

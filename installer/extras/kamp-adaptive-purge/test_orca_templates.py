@@ -47,6 +47,26 @@ class OrcaTemplateTests(unittest.TestCase):
                 self.assertLess(code.index("M109 S[nozzle_temperature_initial_layer]"), code.index(purge))
                 self.assertLess(code.index("M83"), code.index(purge))
 
+    def test_standard_templates_respect_spacers_and_stock_travel(self):
+        paths = sorted((TEMPLATES / "k2-standard").glob("*-start-material-*.gcode"))
+        self.assertEqual(len(paths), 8)
+        for path in paths:
+            code = path.read_text()
+            with self.subTest(template=path.name):
+                starts = [line for line in code.splitlines() if line.startswith("START_PRINT ")]
+                self.assertTrue(starts)
+                for line in starts:
+                    self.assertIn('MATERIAL="{filament_type[initial_tool]}"', line)
+                    self.assertNotIn("CHAMBER_TEMP", line)
+                    self.assertEqual("SURFACE=" in line, "surface-profiles" in path.stem)
+                self.assertEqual(code.count("T[initial_no_support_extruder]"), 1)
+                self.assertNotIn("M8200", code)
+                kamp = path.stem.endswith("-kamp")
+                self.assertEqual(code.count("LINE_PURGE"), int(kamp))
+                self.assertEqual("G1 X150 Y5 E" in code, not kamp)
+                for axis, value in re.findall(r"\b([XY])(-?\d+(?:\.\d+)?)", code):
+                    self.assertTrue((2.8 if axis == "Y" else 0) <= float(value) <= 260)
+
     def test_pro_stock_start_moves_and_purge(self):
         tool = "T[initial_no_support_extruder]"
         prepare = [tool, "M109 S[nozzle_temperature_initial_layer]", "M204 S2000", "G1 Z3 F600", "M83"]

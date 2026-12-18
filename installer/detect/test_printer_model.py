@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import sys
 import unittest
 
 
@@ -40,7 +41,7 @@ class ModelRoutingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tools = Path(tmp)
             for entry in ENTRIES:
-                for model in ("F008", "F012", "F021", ""):
+                for model in ("F008", "F012", "F021", "F099", ""):
                     with self.subTest(entry=entry, model=model):
                         result = self.run_entry(entry, model, tools)
                         if model in ("F008", "F012") and entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
@@ -49,8 +50,10 @@ class ModelRoutingTests(unittest.TestCase):
                         elif model == "F008":
                             self.assertIn("reached-install", result.stderr)
                             self.assertEqual(result.returncode, 73)
-                        elif model == "F012" and entry == "menu.sh":
-                            # Both models proceed to the normal menu lock.
+                        elif model == "F021" and entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
+                            self.assertIn("reached-install K2-standard-support", result.stderr)
+                            self.assertEqual(result.returncode, 73)
+                        elif model in ("F012", "F021") and entry == "menu.sh":
                             self.assertEqual(result.returncode, 73, result.stderr)
                         else:
                             self.assertEqual(result.returncode, 1, result.stderr)
@@ -58,6 +61,12 @@ class ModelRoutingTests(unittest.TestCase):
                             self.assertIn(model or "unknown", result.stdout + result.stderr)
 
     def test_pro_menu_browse_diagnostics_and_exit(self):
+        self.check_menu("F012", "K2 PRO INSTALLER")
+
+    def test_standard_menu_browse_diagnostics_and_exit(self):
+        self.check_menu("F021", "K2 STANDARD INSTALLER")
+
+    def check_menu(self, model, title):
         # Run the entry point with its lock and state confined to the fixture.
         menu = (ROOT / "menu.sh").read_text().replace(
             "INSTALLER_LOCK=/tmp/k2-improvements-installer.lock",
@@ -66,7 +75,7 @@ class ModelRoutingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             harness = """
             K2_MENU_LOCK_PID=$$
-            get_sn_mac.sh() { echo F012; }
+            get_sn_mac.sh() { echo "$MODEL"; }
             id() { echo 0; }
             clear() { :; }
             python3() {
@@ -80,15 +89,68 @@ class ModelRoutingTests(unittest.TestCase):
             result = subprocess.run(
                 [BASH, "-c", harness + menu, (ROOT / "menu.sh").as_posix()],
                 input=b"n\n2\n0\n1\n\n0\n", capture_output=True, timeout=30,
-                env=dict(os.environ, FIXTURE=Path(tmp).as_posix(), HOME=Path(tmp).as_posix(),
+                env=dict(os.environ, MODEL=model, FIXTURE=Path(tmp).as_posix(), HOME=Path(tmp).as_posix(),
                          MIGRATION_STATE_DIR=(Path(tmp) / "updates").as_posix()),
             )
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         output = result.stdout.decode()
-        self.assertLess(output.index("K2 PRO INSTALLER"), output.index("INSTALL OR CHANGE SETUP"))
+        self.assertLess(output.index(title), output.index("INSTALL OR CHANGE SETUP"))
         status = output.split("SYSTEM STATUS AND DIAGNOSTICS", 1)[1]
         self.assertNotIn("baseline-report", status)
-        self.assertLess(status.index("Setup profile"), status.index("K2 PRO INSTALLER"))
+        self.assertLess(status.index("Setup profile"), status.index(title))
+
+    def test_standard_fresh_and_upgrade_fan_profile(self):
+        for upgrade in (False, True):
+            with self.subTest(upgrade=upgrade), tempfile.TemporaryDirectory() as tmp:
+                cfg = Path(tmp) / "printer_data/config"
+                custom = cfg / "custom"
+                custom.mkdir(parents=True)
+                (Path(tmp) / "klipper/klippy/extras").mkdir(parents=True)
+                (custom / "start_print_pro.cfg").touch()
+                main = custom / "main.cfg"
+                main.write_bytes(b"[include start_print_pro.cfg]\n[include user.cfg]\n")
+                if upgrade:
+                    with main.open("ab") as out:
+                        out.write(b"[include m191_settings.cfg]\n[include k2_m141_guard.cfg]\n")
+                    (custom / "m191.cfg").write_bytes(b"[gcode_macro BED_ASSIST]\n")
+                    (custom / "overrides.cfg").write_bytes(
+                        b"[gcode_macro _START_PRINT_VARS]\nvariable_offset_PLA: -0.12\ngcode:\n")
+                harness = """
+                set -e
+                get_sn_mac.sh() { echo F021; }
+                python3() { "$K2_PYTHON" "$@"; }
+                ln() { cp "$2" "$3"; }
+                . "$0"
+                """
+                for _ in range(2):
+                    for part in ("m191", "overrides"):
+                        script = ROOT / "features/macros" / part / "install.sh"
+                        result = subprocess.run(
+                            [BASH, "-c", harness, script.as_posix(), "--no-restart"],
+                            env=dict(os.environ, HOME=Path(tmp).as_posix(),
+                                     PRINTER_CFG_DIR=cfg.as_posix(), K2_PYTHON=Path(sys.executable).as_posix()),
+                            text=True, capture_output=True, timeout=20)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                active = main.read_text().splitlines()
+                self.assertIn("[include user.cfg]", active)
+                self.assertEqual(active.count("[include m191.cfg]"), 1)
+                self.assertNotIn("[include m191_settings.cfg]", active)
+                self.assertNotIn("[include k2_m141_guard.cfg]", active)
+                self.assertIn("[gcode_macro _K2_STANDARD]", (custom / "m191.cfg").read_text())
+                overrides = (custom / "overrides.cfg").read_text()
+                self.assertNotIn("bed_assist", overrides)
+                self.assertEqual(overrides.count("probe_count:"), 1)
+                if upgrade:
+                    self.assertIn("variable_offset_PLA: -0.12", overrides)
+
+    def test_standard_bootstrap_is_pinned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
+                for branch in ("K2-standard-support", "main", "integration-testing", "k2-pro-support"):
+                    result = self.run_entry(entry, "F021", Path(tmp), "--branch", branch, branch="main")
+                    with self.subTest(entry=entry, branch=branch):
+                        self.assertEqual(result.returncode, 73 if branch == "K2-standard-support" else 1)
+                        self.assertEqual("reached-install" in result.stderr, branch == "K2-standard-support")
 
     def test_pro_bootstrap_branch_selection(self):
         with tempfile.TemporaryDirectory() as tmp:

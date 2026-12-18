@@ -1,5 +1,9 @@
 # Complete Installation and Recovery Guide
 
+> [!IMPORTANT]
+> **K2 Standard (F021) hardware test branch.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
+> The main-branch bootstrap below is for the Plus and Pro.
+
 For a first installation, [back up the printer](#before-installation),
 [run the bootstrap for your model](#bootstrap), then [choose your probe setup](#choose-the-setup-path).
 Before printing, follow the instructions for [stock PR Touch](#stock-pr-touch-first-print-preparation)
@@ -9,7 +13,7 @@ Already running K2 Improvements? Go directly to [optional extras](#optional-extr
 [installer updates](#updating), or [firmware OTA backup and recovery](#recover-after-a-firmware-ota).
 
 > [!IMPORTANT]
-> **The menu installer supports the Creality K2 Plus (F008) and K2 Pro (F012).**
+> **The main-branch menu supports the Creality K2 Plus (F008) and K2 Pro (F012).**
 > Both printers use the same install command. The installer detects the model.
 
 ## Safety and compatibility

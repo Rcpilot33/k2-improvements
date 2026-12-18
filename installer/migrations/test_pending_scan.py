@@ -92,6 +92,36 @@ migration_is_complete() {
                 self.assertEqual(output, ["a|macros|first", "b|macros|second|detail"])
                 self.assertEqual(calls, ["installed:macros"])
 
+    def test_standard_only_updates_existing_components_and_retries(self):
+        entries = (("k2-standard-single-z-fan-v1", "macros"),
+                   ("k2-standard-carto-center-v1", "cartographer"),
+                   ("k2-standard-screw-points-v1", "screws_tilt_adjust"))
+        for entry, component in entries:
+            for model in ("F021", "F012", "F008"):
+                with self.subTest(model=model, component=component):
+                    script = f'''
+K2_PRINTER_MODEL={model}
+. "${{UPDATE_SCRIPT%/menus/update.sh}}/migrations/catalog.sh"
+migration_catalog | awk -F '|' '$1 != "{entry}" {{ print $1 }}' > "$MIGRATION_COMPLETED"
+migration_pending_components
+migration_mark_component_current {component} >/dev/null || true
+migration_pending_components
+'''
+                    result, _ = self.run_scan([], installed=(component,), script=script)
+                    self.assertEqual(result, [component] if model == "F021" else [])
+                    result, _ = self.run_scan([], script=script)
+                    self.assertEqual(result, [])
+                    result, _ = self.run_scan([], present=(component,), script=script)
+                    self.assertEqual(result, [component, component] if model == "F021" else [])
+
+    def test_standard_excludes_unsupported_hardware_even_in_old_snapshot(self):
+        names = ("r3men-bed", "nozzle-camera", "nozzle-usb-cartographer",
+                 "nozzle-camera-mount-compatibility")
+        output, _ = self.run_scan([f"{n}-v1|{n}|check|refresh" for n in names],
+                                  installed=names, snapshot=names,
+                                  script="K2_PRINTER_MODEL=F021; migration_pending_components")
+        self.assertEqual(output, [])
+
     def test_pro_updates_are_offered_once_to_existing_installs(self):
         script = '''
 . "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"

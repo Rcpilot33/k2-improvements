@@ -190,6 +190,37 @@ class ProStockProfileTests(unittest.TestCase):
         })
         return ctx
 
+    def test_standard_fan_only_single_z_startup(self):
+        for probe in ("stock", "scan", "touch"):
+            for target in ("0", "60"):
+                with self.subTest(probe=probe, target=target):
+                    ctx = self.pro_context(False, 0, "")
+                    printer = ctx["printer"]
+                    printer["gcode_macro _K2_STANDARD"] = {}
+                    del printer["gcode_macro _M191_VARS"]
+                    ctx["params"]["CHAMBER_TEMP"] = target
+                    if probe == "stock":
+                        commands = expand_mesh(render(macro_body(
+                            HERE / "start_print_pro.cfg", "_K2_PRO_STOCK_START_PRINT"), ctx), ctx)
+                        self.assertIn("BED_MESH_PROFILE LOAD=70.0c_0.0c", commands)
+                        self.assertIn("_K2_PRO_FINAL_Z_HOME", commands)
+                    else:
+                        del printer["prtouch_v3"]
+                        printer["cartographer"] = {}
+                        printer["gcode_macro _START_PRINT_VARS"]["carto_final_z_mode"] = probe
+                        commands = render(macro_body(HERE / "start_print.cfg", "START_PRINT"), ctx)
+                        self.assertIn("G0 Y260", commands)
+                        self.assertIn(f"_CARTOGRAPHER_{probe.upper()}_HOME_WITH_TEMPS", commands)
+                    self.assertIn("_K2_STANDARD", commands)
+                    for cmd in commands:
+                        self.assertNotIn("chamber_heater", cmd)
+                        self.assertFalse(cmd.startswith(("M191 ", "Z_TILT_ADJUST")))
+        fan = HERE.parent / "m191" / "m191_standard.cfg"
+        self.assertIn("SET_TEMPERATURE_FAN_TARGET TEMPERATURE_FAN=chamber_fan TARGET=35",
+                      render(macro_body(fan, "_K2_STANDARD"), ctx))
+        ctx["params"] = {"S": 40}
+        self.assertEqual(render(macro_body(fan, "M191"), ctx), ["M141 S40.0"])
+
     def test_stock_preparation_and_chute_handoff(self):
         pro = HERE / "start_print_pro.cfg"
         for saved in (True, False):

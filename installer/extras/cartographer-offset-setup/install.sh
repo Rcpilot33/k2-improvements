@@ -86,6 +86,10 @@ echo "Stock printer.cfg stepper_y values:"
 echo "  position_endstop: $STOCK_ENDSTOP"
 echo "  position_min:     $STOCK_MIN"
 echo
+if [ "$CARTO_MODEL" = F021 ]; then
+    echo 'K2 Standard test profile. Verify the physical mount and clearance before homing.'
+    echo 'Jamin assumes 5.8 mm spacers and nozzle Y >= 2.8. JimmyV uses stock Y travel.'
+fi
 echo "Pick your mount:"
 echo "  1. Jamin/default - remove mount overrides and use cartographer.cfg"
 echo "  2. JimmyV legacy UNTESTED       - y=36, mesh=5,36 to $JIMMYV_MESH_MAX"
@@ -155,9 +159,23 @@ case "$choice" in
     *) echo "cancelled"; exit 0 ;;
 esac
 
+if [ "$CARTO_MODEL" = F021 ] && [ "$PROFILE" = custom ]; then
+    y_min="$CARTO_MIN"
+    if [ "$CUSTOM_STEPPER" = stock ]; then y_min="$STOCK_MIN"; fi
+    awk -v lo="$CUSTOM_MESH_MIN" -v hi="$CUSTOM_MESH_MAX" \
+        -v dx="$CUSTOM_X" -v dy="$CUSTOM_Y" -v ymin="$y_min" 'BEGIN {
+        split(lo, a, ","); split(hi, b, ",")
+        for (i = 1; i <= 2; i++)
+            if (a[i]+0 < 0 || b[i]+0 > 260 || a[i]+0 >= 130 || b[i]+0 <= 130) exit 1
+        if (a[1]-dx < -12 || b[1]-dx > 262 || a[2]-dy < ymin+0 || b[2]-dy > 296.5) exit 1
+    }' || { echo 'ERROR: K2 Standard mesh must cover 130,130 within bed and nozzle travel' >&2; exit 1; }
+fi
+
 FRONT_TRAVEL=0
-case "$PROFILE" in
-    jimmyv_*)
+# F021 homes at -3 mm. Never extend past factory travel.
+case "$CARTO_MODEL:$PROFILE" in
+    F021:*) ;;
+    *:jimmyv_*)
         FRONT_DEFAULT=n
         if [ "$CURRENT_MOUNT" = "$PROFILE" ] && [ "$CURRENT_FRONT_TRAVEL" = 6 ]; then
             FRONT_DEFAULT=y
@@ -321,7 +339,7 @@ fi
 REMOVE_STOCK_CAMERA=0
 case "$PROFILE" in
     jimmyv_*)
-        if stock_nozzle_camera_present; then
+        if [ "$CARTO_MODEL" != F021 ] && stock_nozzle_camera_present; then
             REMOVE_STOCK_CAMERA=1
             echo "I: JimmyV mounts replace the factory nozzle camera; its installed stream will be removed"
         fi

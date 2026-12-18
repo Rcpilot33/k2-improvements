@@ -1,4 +1,15 @@
-# Slicer templates for the K2 Plus and K2 Pro
+# Slicer templates for the K2 series
+
+## K2 Standard (F021)
+
+Use [K2 Standard templates](./k2-standard/) with the **Creality K2 0.4 mm** printer preset.
+Choose the file for your slicer. Use the surface variant only with the matching plate workflow
+and the KAMP variant only when LINE_PURGE is installed. The fixed purge uses Y5 to clear
+the calculated Jamin minimum of Y2.8. Keep models, brims and supports clear of the purge.
+Reslice after changing profiles. Pro and Plus wipe paths exceed Standard travel.
+Keep the factory K2 tool-change sequence for Creality Print. Test single material first.
+
+## K2 Plus and K2 Pro
 
 For **Machine start G-code**, choose your printer and slicer first.
 Use the [K2 Plus templates](#k2-plus), [K2 Pro Creality Print templates](#k2-pro-creality-print),

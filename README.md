@@ -1,4 +1,8 @@
-# K2 Improvements — K2 Plus and K2 Pro Menu Installer
+# K2 Improvements — K2 Standard hardware testing
+
+> [!IMPORTANT]
+> **K2 Standard (F021) hardware test branch.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
+> The main-branch bootstrap below is for the Plus and Pro.
 
 > [!TIP]
 > **Community and video guides**
@@ -7,7 +11,7 @@
 > - ▶️ [Watch Rcpilot33 K2 Improvements on YouTube](https://www.youtube.com/@Rcpilot33)
 
 > [!IMPORTANT]
-> **K2 Improvements supports the Creality K2 Plus (F008) and K2 Pro (F012).**
+> **Released models are Creality K2 Plus (F008) and K2 Pro (F012).**
 > Both models can use the stock PR Touch probe or Cartographer.
 
 This fork is built on the primary technical work maintained by

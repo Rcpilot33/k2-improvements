@@ -6,6 +6,7 @@ SCRIPT_DIR=$(readlink -f $(dirname ${0}))
 model=$(get_sn_mac.sh model)
 case "$model" in
     F008) screw_config=screws_tilt_adjust.cfg ;;
+    F021) screw_config=screws_tilt_adjust_standard.cfg ;;
     F012) screw_config=screws_tilt_adjust_pro.cfg ;;
     *) echo "E: no bed screw profile for printer model '${model}'" >&2; exit 1 ;;
 esac
