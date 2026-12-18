@@ -29,9 +29,9 @@ sh "${SCRIPT_DIR}/ensure_bed_mesh_soak.sh" \
     ~/printer_data/config/custom/overrides.cfg
 
 if [ "$macro_model" = F021 ]; then
-    python3 "$SCRIPT_DIR/ensure_m191_settings.py" ~/printer_data/config/custom/overrides.cfg --stc-only
+    python3 "${SCRIPT_DIR}/ensure_m191_settings.py" ~/printer_data/config/custom/overrides.cfg --stc-only
 else
-    python3 "$SCRIPT_DIR/ensure_m191_settings.py" ~/printer_data/config/custom/overrides.cfg
+    python3 "${SCRIPT_DIR}/ensure_m191_settings.py" ~/printer_data/config/custom/overrides.cfg
 fi
 
 . "${SCRIPT_DIR}/../../../installer/detect/printer_fw.sh"
