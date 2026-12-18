@@ -49,6 +49,7 @@ cartographer-scan-only-load-v1|cartographer-plate-workflow|is_carto_plate_workfl
 audit-cartographer-config-runtime-safety-v1|cartographer|is_cartographer|Back up managed Cartographer settings and restore configured motion limits automatically after an aborted mesh
 memory-diagnostics-disconnect-v1|memory-diagnostics|is_memory_diagnostics|Release the diagnostic worker when Klipper disconnects or restarts
 audit-memory-diagnostics-worker-v1|memory-diagnostics|is_memory_diagnostics|Move procfs sampling and UDISK logging off Klipper's motion reactor
+memory-diagnostics-transient-recovery-v1|memory-diagnostics|is_memory_diagnostics|Track short-lived Klippy and camera workers, contiguous memory lows and five-minute recovery
 audit-abort-homing-patcher-safety-v1|abort_homing|is_abort_homing|Back up webhooks.py, reject partial patches, and replace it atomically
 audit-cartographer-install-safety-v1|cartographer|is_cartographer|Preserve SAVE_CONFIG data, verify probe XY offsets, and tolerate a missing Cartographer object during patched homing
 audit-macro-motion-heater-safety-v1|macros|is_macros|Home XY before an unhomed Cartographer Z axis, limit M191 S0 to the chamber, and use robust Cartographer detection

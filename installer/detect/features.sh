@@ -231,13 +231,15 @@ is_virtual_sdcard_guard() {
     grep -q 'k2-improvements: terminal multipart upload boundary guard' \
         "$root_vsd" "$system_vsd" 2>/dev/null
 }
+memory_diagnostics_selected() {
+    grep -qxF '[include memory_diagnostics.cfg]' \
+        "$PRINTER_CFG_DIR/custom/main.cfg" 2>/dev/null
+}
 is_memory_diagnostics() {
-    local custom="$PRINTER_CFG_DIR/custom"
     local klipper_dir="${KLIPPER_DIR:-${HOME:-/mnt/UDISK/root}/klipper}"
-    [ -e "$custom/memory_diagnostics.cfg" ] &&
+    [ -e "$PRINTER_CFG_DIR/custom/memory_diagnostics.cfg" ] &&
     [ -e "$klipper_dir/klippy/extras/memory_diagnostics.py" ] &&
-    grep -q '^\[include memory_diagnostics\.cfg\]$' \
-        "$custom/main.cfg" 2>/dev/null
+    memory_diagnostics_selected
 }
 is_better_init()   { [ -f /etc/profile.d/better-init.sh ]; }
 

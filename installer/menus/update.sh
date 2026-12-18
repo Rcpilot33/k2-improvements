@@ -72,6 +72,13 @@ migration_component_installed() {
 }
 
 migration_component_applicable() {
+    # A stale snapshot must not reactivate a removed diagnostic recorder.
+    if [ "$1" = memory-diagnostics ]; then
+        case "${K2_PRINTER_MODEL:-}" in
+            F008|F012) memory_diagnostics_selected; return ;;
+            *) return 1 ;;
+        esac
+    fi
     # Uninstall is an explicit Extras choice, never a recommended repair.
     # Keep its catalog ID only to record successful, user-requested removal.
     [ "$1" != axis-twist-removal ] || return 1
@@ -274,7 +281,7 @@ migration_pending_components() {
     migration_pending_entries | awk -F '|' '
         NF >= 2 { pending[$2] = 1 }
         END {
-            count = split("moonraker-source fluidd cartographer save-config-restart virtual-sdcard-guard abort_homing " \
+            count = split("moonraker-source fluidd cartographer save-config-restart virtual-sdcard-guard memory-diagnostics abort_homing " \
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
                 "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
@@ -462,6 +469,11 @@ migration_repair_component() {
                 sh "$INSTALLER_DIR/features/virtual-sdcard-guard/install.sh"
             ;;
         memory-diagnostics)
+            # OTA recovery has its own saved opt-in list and can restore missing files.
+            case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+            if [ "${OTA_REVIEW_ACTIVE:-0}" != 1 ]; then
+                memory_diagnostics_selected || return 1
+            fi
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/features/memory-diagnostics/install.sh"
             ;;
