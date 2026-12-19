@@ -138,7 +138,7 @@ migration_pending_components
                                           "b|start-print-fast-stop|second"] if eligible else [])
                 self.assertEqual(calls, ["eligible"])
 
-    def test_bridge_upgrade_is_offered_once_after_v10_or_v11(self):
+    def test_bridge_upgrade_is_offered_once_after_v10_v11_or_v12(self):
         script = """
 . "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
 migration_catalog | cut -d '|' -f 1 | grep -Evx "$PENDING" > "$MIGRATION_COMPLETED"
@@ -147,14 +147,30 @@ migration_pending_components
 migration_mark_component_current fluidd
 grep -qxF fluidd-filament-bridge-v11 "$MIGRATION_COMPLETED"
 grep -qxF fluidd-bridge-notifications-v12 "$MIGRATION_COMPLETED"
+grep -qxF fluidd-bridge-on-demand-v13 "$MIGRATION_COMPLETED"
 migration_pending_components
 """
-        for pending in ('fluidd-filament-bridge-v11|fluidd-bridge-notifications-v12',
-                        'fluidd-bridge-notifications-v12'):
+        latest = 'fluidd-bridge-on-demand-v13'
+        for pending in ('fluidd-filament-bridge-v11|fluidd-bridge-notifications-v12|' + latest,
+                        'fluidd-bridge-notifications-v12|' + latest, latest):
             with self.subTest(pending=pending):
                 output, _ = self.run_scan([], installed=('fluidd',),
                                           script=f"PENDING='{pending}'\n" + script)
                 self.assertEqual(output, ['fluidd'])
+
+    def test_on_demand_bridge_skips_absent_fluidd_and_completed_upgrades(self):
+        script = """
+. "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
+migration_catalog | cut -d '|' -f 1 | grep -Evx "$PENDING" > "$MIGRATION_COMPLETED"
+migration_pending_components
+"""
+        for installed, pending in (((), 'fluidd-bridge-on-demand-v13'),
+                                   (('fluidd',), 'nothing-pending')):
+            with self.subTest(installed=installed):
+                output, calls = self.run_scan([], installed=installed,
+                                              script=f"PENDING='{pending}'\n" + script)
+                self.assertEqual(output, [])
+                self.assertTrue(all(call.endswith(':fluidd') for call in calls))
 
     def test_fluidd_precedes_dependent_components_and_count_stays_unique(self):
         catalog = ["f|fluidd|check|reason", "m|macros|check|reason",

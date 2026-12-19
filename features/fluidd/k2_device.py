@@ -29,8 +29,12 @@ SWATCHES = (
     "#FF8B1F", "#1B04AE", "#000000", "#7A92AC", "#00A3FF", "#72A530",
     "#3DDF57", "#FF37AF", "#FFF014", "#B2A1E1", "#8A43FF", "#FFA800",
 )
-QUERY = {"boxsInfo": 1, "boxConfig": 1, "state": 1, "feedState": 1, "materialDetector1": 1,
-         "modelFanPct": 1, "caseFanPct": 1, "auxiliaryFanPct": 1}
+# Creality supplies the other fields on connect and as deltas. Explicit
+# requests for those six keys produce "no support key" warnings on K2 Plus.
+QUERY = {"boxsInfo": 1, "boxConfig": 1}
+STATUS_KEYS = (*QUERY, "state", "feedState", "materialDetector1",
+               *(key for key, _ in FANS.values()))
+HTTP_IDLE_SECONDS = 10.
 
 
 def percentage(value):
@@ -159,6 +163,9 @@ class K2Device:
         self.ws = None
         self.task = None
         self.closing = False
+        self.viewers = set()
+        self.http_timer = None
+        self.snapshot_ready = asyncio.Event()
         self.raw = {}
         self.seen = {}
         self.last_message = 0.
@@ -173,9 +180,41 @@ class K2Device:
         self.server.register_endpoint("/server/k2_device/catalog", RequestType.GET,
                                       self._catalog_request)
         self.server.register_notification("k2_device:status_changed", "k2_device_status_changed")
+        self.server.register_event_handler("websockets:client_removed", self._client_removed)
 
-    async def component_init(self):
-        self.task = asyncio.create_task(self._connect())
+    def _in_use(self):
+        return not self.closing and (bool(self.viewers) or self.http_timer is not None)
+
+    def _start(self):
+        if self.task is None and self._in_use():
+            self.task = asyncio.create_task(self._connect())
+            self.task.add_done_callback(self._stopped)
+
+    def _stopped(self, task):
+        self.task = None
+        # Another viewer may have arrived while the last socket was closing.
+        self._start()
+
+    def _client_removed(self, client):
+        self.viewers.discard(client.uid)
+        self._stop_if_unused()
+
+    def _expire_http(self):
+        self.http_timer = None
+        self._stop_if_unused()
+
+    def _stop_if_unused(self):
+        if not self._in_use() and self.task is not None:
+            self.task.cancel()
+            self._disconnect()
+
+    def _disconnect(self):
+        socket, self.ws = self.ws, None
+        self.raw, self.seen = {}, {}
+        self.last_message = 0.
+        self.snapshot_ready.clear()
+        if socket is not None:
+            socket.close()
 
     def _fresh(self, key):
         # Native status is a full snapshot on connect followed by deltas.
@@ -192,6 +231,7 @@ class K2Device:
         pending = time.monotonic() < self.pending_until
         can_feed = bool(idle and not pending and self._fresh("boxsInfo"))
         return {
+            "bridge_version": 13,
             "connected": self.ws is not None,
             "fans": {name: percentage(self.raw.get(key)) if self._fresh(key) else None
                      for name, (key, _) in FANS.items()},
@@ -205,17 +245,29 @@ class K2Device:
         }
 
     def _notify(self):
-        # Keep the native snapshot current, but skip building every slot and
-        # hashing its revision when nobody can receive the notification.
-        # Fluidd requests a fresh status on connect. Older Moonraker versions
-        # without a client count keep the existing notification behavior.
-        manager = getattr(self.server, "websocket_manager", None)
-        count = getattr(manager, "get_count", None)
-        if callable(count) and count() == 0:
+        if not self.viewers:
             return
         self.server.send_event("k2_device:status_changed", self.status())
 
     async def _status_request(self, request):
+        # Fluidd requests status when it connects. Unrelated Moonraker clients
+        # (including background services) do not need a native socket.
+        client = request.get_client_connection()
+        if self.closing or (client is not None and client.is_closed):
+            return self.status()
+        if client is not None:
+            self.viewers.add(client.uid)
+        else:
+            # REST clients cannot receive later notifications. Give them a
+            # bounded wait for the initial snapshot and a short reuse window.
+            if self.http_timer is not None:
+                self.http_timer.cancel()
+            self.http_timer = asyncio.get_running_loop().call_later(
+                HTTP_IDLE_SECONDS, self._expire_http)
+        self._start()
+        if client is None and not self.snapshot_ready.is_set():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.snapshot_ready.wait(), 2.)
         return self.status()
 
     def _path_clear(self):
@@ -351,12 +403,17 @@ class K2Device:
 
     async def _poll(self):
         while self.ws is not None:
-            await self.ws.write_message(json.dumps({"method": "get", "params": QUERY}))
+            try:
+                await self.ws.write_message(json.dumps({"method": "get", "params": QUERY}))
+            except Exception:
+                # A dead writer must not leave a live reader serving old slots.
+                self._disconnect()
+                return
             self._notify()  # Also expires stale fields if only some keys arrive.
             await asyncio.sleep(3.)
 
     async def _connect(self):
-        while not self.closing:
+        while self._in_use():
             poll = None
             try:
                 # Fixed loopback destination: follows the selected Moonraker
@@ -366,9 +423,9 @@ class K2Device:
                 self.raw, self.seen = {}, {}
                 self.last_message = 0.
                 poll = asyncio.create_task(self._poll())
-                while True:
+                while self.ws is not None:
                     message = await asyncio.wait_for(self.ws.read_message(), 12.)
-                    if message is None:
+                    if message is None or self.ws is None:
                         break
                     try:
                         data = json.loads(message)
@@ -378,10 +435,12 @@ class K2Device:
                         if not isinstance(data, dict):
                             continue
                         self.last_message = time.monotonic()
-                        for key in QUERY:
+                        for key in STATUS_KEYS:
                             if key in data and (key != "boxConfig" or isinstance(data[key], dict)):
                                 self.raw[key] = data[key]
                                 self.seen[key] = time.monotonic()
+                        if all(key in self.seen for key in ("state", "feedState", *QUERY)):
+                            self.snapshot_ready.set()
                         self._notify()
                     except (ValueError, TypeError):
                         continue
@@ -391,21 +450,20 @@ class K2Device:
                 # Service may be absent during boot. Reconnect without flooding logs.
                 pass
             finally:
+                self._disconnect()
                 if poll is not None:
                     poll.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await poll
-                if self.ws is not None:
-                    self.ws.close()
-                self.ws = None
-                self.raw, self.seen = {}, {}
-                self.last_message = 0.
+                    await asyncio.gather(poll, return_exceptions=True)
                 self._notify()
-            if not self.closing:
+            if self._in_use():
                 await asyncio.sleep(5.)
 
     async def close(self):
         self.closing = True
+        self.viewers.clear()
+        if self.http_timer is not None:
+            self.http_timer.cancel()
+            self.http_timer = None
         if self.task is not None:
             self.task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
