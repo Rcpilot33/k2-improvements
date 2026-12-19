@@ -33,7 +33,9 @@ does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements &&
 4. Make and save a new default mesh, wait for the protected restart, and check
    homing again. Use the [K2 Standard templates](installer/extras/kamp-adaptive-purge/slicer-templates/k2-standard/)
    in a **Creality K2 0.4 mm** preset. Start with the material-only file for your
-   slicer and a small centered single-material cube. Reslice and supervise the first layer.
+   slicer and a small centered single-material cube. In OrcaSlicer, also replace
+   **Change filament G-code** with the [Standard Y140 template](installer/extras/kamp-adaptive-purge/slicer-templates/k2-standard/orca-change-filament.gcode).
+   Reslice and supervise the first layer.
 5. Power-cycle while idle. Repeat homing and the same print from cold to check that
    the probe and saved setup survive a reboot. Save the installer log and klippy.log
    from `/mnt/UDISK/printer_data/logs/` if anything fails. Include which step failed.
@@ -56,13 +58,18 @@ All presets assume X offset 0 and a 130,130 reference. These limits need physica
 validation. The Jamin Y minimum is calculated from the factory −3 mm endstop
 plus 5.8 mm spacers. Confirm spacer thickness and keep **all** nozzle paths at
 Y ≥ 2.8 mm with that mount, including brims and startup moves. The fixed purge
-uses Y5. JimmyV retains factory Y limits with no extra front travel. Check probe,
+uses Y2.8 for Jamin and Y0 for JimmyV and the stock probe. Check probe,
 brush, chute and cable clearances. Verify the live probe and calibrate Scan before
 Z homing, then calibrate Touch and mesh. Repeat the cold-start check.
 
 ## Updates
 
 Stay on this branch. Use **Update installer / apply updates** for later revisions.
+For the fixed purge, apply the **Macros** update before using the new
+[Standard start templates](installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-standard-f021).
+Replace the machine start block in saved slicer presets and reslice. Earlier
+fixed-purge exports keep their original coordinates. KAMP presets still use `LINE_PURGE`.
+
 The Standard migrations refresh installed single-Z macros, screw points and the
 managed Cartographer baseline where present. Check custom offsets, mesh limits and
 calibration after an upgrade. Existing user overrides take precedence. A manually

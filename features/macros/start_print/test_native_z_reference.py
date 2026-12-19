@@ -59,6 +59,48 @@ def render(body, ctx):
             if line.split("#", 1)[0].strip()]
 
 
+class StandardFixedPurgeTests(unittest.TestCase):
+    body = macro_body(HERE / "k2_standard_purge.cfg", "_K2_STANDARD_FIXED_PURGE")
+
+    def purge(self, minimum, *, live=None, slicer="ORCA", feed=2400,
+              axes="xyz", hot=True, xmax=262, ymax=262, cartographer=False):
+        ctx = context(cartographer=cartographer)
+        ctx["params"] = {"SLICER": slicer, "FEED": feed}
+        printer = ctx["printer"]
+        printer["configfile"]["settings"]["stepper_y"] = {"position_min": minimum}
+        printer["toolhead"] = {
+            "homed_axes": axes,
+            "axis_minimum": dict(x=-7.3, y=minimum if live is None else live, z=-10),
+            "axis_maximum": dict(x=xmax, y=ymax, z=270),
+        }
+        printer["extruder"] = {"can_extrude": hot}
+        return render(self.body, ctx)
+
+    def test_no_carto_jimmyv_jamin_and_stricter_limits(self):
+        for carto, minimum, live, front in (
+            (False, -3.0, -3.0, 0.0), (True, -3.0, -3.0, 0.0),
+            (True, 2.8, 2.8, 2.8), (True, 2.8, -3.0, 2.8),
+            (True, 2.8, 4.25, 4.25),
+        ):
+            for slicer in ("ORCA", "CREALITY"):
+                with self.subTest(carto=carto, minimum=minimum, live=live, slicer=slicer):
+                    moves = self.purge(minimum, live=live, cartographer=carto, slicer=slicer)
+                    prime = ["G1 E0.8 F300"] if slicer == "CREALITY" else []
+                    extrusion = "E9 F2400.0" if prime else "E15 F6000"
+                    self.assertEqual(moves, [
+                        "G90", "M83", "G1 Z3 F600", "G1 Y150 F12000",
+                        "G1 X0 F12000", "G1 Z0.2 F600", *prime,
+                        f"G1 X0 Y{front} {extrusion}", f"G1 X150 Y{front} {extrusion}",
+                        "G92 E0", "G1 Z1 F600",
+                    ])
+
+    def test_refuses_invalid_purge_before_motion(self):
+        for args in (dict(axes="xy"), dict(hot=False), dict(xmax=149), dict(ymax=149),
+                     dict(live=150), dict(slicer="CREALITY", feed=0), dict(slicer="")):
+            with self.subTest(args=args), self.assertRaises(AssertionError):
+                self.purge(2.8, **args)
+
+
 def expand_mesh(commands, ctx):
     result = []
     for command in commands:

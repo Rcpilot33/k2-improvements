@@ -94,6 +94,7 @@ migration_is_complete() {
 
     def test_standard_only_updates_existing_components_and_retries(self):
         entries = (("k2-standard-single-z-fan-v1", "macros"),
+                   ("k2-standard-fixed-purge-v1", "macros"),
                    ("k2-standard-carto-center-v1", "cartographer"),
                    ("k2-standard-screw-points-v1", "screws_tilt_adjust"))
         for entry, component in entries:

@@ -21,6 +21,18 @@ PLATES = [
 
 
 class OrcaTemplateTests(unittest.TestCase):
+    def test_change_filament_guards_lift_and_model_park(self):
+        for model, park_y in (("k2-standard", 140), ("k2-pro", 160), ("k2-plus", 245)):
+            with self.subTest(model=model):
+                code = (TEMPLATES / model / "orca-change-filament.gcode").read_text()
+                commands = [line.split(";", 1)[0].strip() for line in code.splitlines()]
+                expected = ["{if layer_num >= 0}", "G2 Z{z_after_toolchange + 0.4} I0.86 J0.86 P1 F10000"]
+                if model != "k2-plus":
+                    expected.extend(['{if print_sequence == "by object"}',
+                                     "G0 Z{max_layer_z + 0.8} F900", "{endif}"])
+                expected.extend([f"G1 X0 Y{park_y} F30000", "{endif}"])
+                self.assertEqual(commands, expected)
+
     def templates(self, pattern, count):
         for model in ("k2-plus", "k2-pro"):
             files = sorted((TEMPLATES / model).glob(pattern))
@@ -63,9 +75,14 @@ class OrcaTemplateTests(unittest.TestCase):
                 self.assertNotIn("M8200", code)
                 kamp = path.stem.endswith("-kamp")
                 self.assertEqual(code.count("LINE_PURGE"), int(kamp))
-                self.assertEqual("G1 X150 Y5 E" in code, not kamp)
-                for axis, value in re.findall(r"\b([XY])(-?\d+(?:\.\d+)?)", code):
-                    self.assertTrue((2.8 if axis == "Y" else 0) <= float(value) <= 260)
+                self.assertEqual(code.count("_K2_STANDARD_FIXED_PURGE"), int(not kamp))
+                self.assertNotRegex(code, r"(?m)^G[01] .*\b[XY]")
+                purge = "LINE_PURGE" if kamp else "_K2_STANDARD_FIXED_PURGE SLICER="
+                self.assertLess(code.index("M109 S[nozzle_temperature_initial_layer]"), code.index(purge))
+                if not kamp:
+                    args = ("ORCA" if path.name.startswith("orca-") else
+                            "CREALITY FEED={filament_max_volumetric_speed[initial_extruder]/0.3*60}")
+                    self.assertEqual(code.strip().splitlines()[-1], purge + args)
 
     def test_pro_stock_start_moves_and_purge(self):
         tool = "T[initial_no_support_extruder]"

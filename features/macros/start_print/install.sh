@@ -26,6 +26,20 @@ if [ "$macro_model" != F008 ]; then
         ~/printer_data/config/custom/main.cfg start_print_pro.cfg
 fi
 
+if [ "$macro_model" = F021 ]; then
+    purge=k2_standard_purge.cfg
+    custom="$macro_config_dir/custom"
+    if [ -e "$custom/$purge" ] || [ -L "$custom/$purge" ]; then
+        cmp -s "$SCRIPT_DIR/$purge" "$custom/$purge" || {
+            echo "E: existing $custom/$purge differs from the managed macro. Review it before updating." >&2
+            exit 1
+        }
+    else
+        ln -s "$SCRIPT_DIR/$purge" "$custom/$purge"
+    fi
+    python3 "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$custom/main.cfg" "$purge"
+fi
+
 # Stock PR Touch may stop Creality's artificial-Z approach at the nozzle and
 # then enter _HOME_Z at an artificial coordinate near Z=20. Install a
 # no-Cartographer-only command wrapper that retreats to Z=30 before _HOME_Z

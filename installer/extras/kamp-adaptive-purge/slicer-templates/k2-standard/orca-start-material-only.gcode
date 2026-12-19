@@ -10,13 +10,4 @@ START_PRINT EXTRUDER_TEMP=[nozzle_temperature_initial_layer] BED_TEMP=[bed_tempe
 T[initial_no_support_extruder]
 M109 S[nozzle_temperature_initial_layer]
 M204 S2000
-G1 Z3 F600
-M83
-G1 Y150 F12000
-G1 X0 F12000
-G1 Z0.2 F600
-G1 X0 Y150 F6000
-G1 X0 Y5 E15 F6000
-G1 X150 Y5 E15 F6000
-G92 E0
-G1 Z1 F600
+_K2_STANDARD_FIXED_PURGE SLICER=ORCA

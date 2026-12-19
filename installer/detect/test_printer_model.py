@@ -99,6 +99,63 @@ class ModelRoutingTests(unittest.TestCase):
         self.assertNotIn("baseline-report", status)
         self.assertLess(status.index("Setup profile"), status.index(title))
 
+    def test_fixed_purge_fresh_upgrade_and_model_scope(self):
+        harness = """
+        set -e
+        get_sn_mac.sh() { echo "$K2_PRINTER_MODEL"; }
+        python3() { "$K2_PYTHON" "$@"; }
+        # Isolate Klipper extras, unrelated installers and restart markers.
+        ln() {
+            case "$3" in
+                /usr/share/klipper/*) return 0 ;;
+                */printer_data/config/custom/*) cp "$2" "$3" ;;
+                *) exit 33 ;;
+            esac
+        }
+        rm() { :; }
+        touch() { :; }
+        sh() { :; }
+        . "$0"
+        . "$INSTALLER_DIR/installer/detect/features.sh"
+        is_macros
+        """
+        for model, upgrade in (("F021", False), ("F021", True), ("F012", False), ("F008", False)):
+            with self.subTest(model=model, upgrade=upgrade), tempfile.TemporaryDirectory() as tmp:
+                cfg = Path(tmp) / "printer_data/config"
+                custom = cfg / "custom"
+                custom.mkdir(parents=True)
+                main = custom / "main.cfg"
+                main.write_bytes(b"[include bed_mesh.cfg]\n[include m191.cfg]\n[include overrides.cfg]\n")
+                (custom / "bed_mesh.cfg").touch()
+                (custom / "m191.cfg").write_bytes(b"[gcode_macro _K2_STANDARD]\n" if model == "F021" else b"")
+                (custom / "overrides.cfg").write_bytes(b"# keep my settings\n")
+                if upgrade:
+                    (custom / "cartographer.cfg").touch()
+                    (custom / "start_print.cfg").touch()
+                    with main.open("ab") as out:
+                        out.write(b"[include start_print.cfg]\n[include start_print_pro.cfg]\n")
+                script = ROOT / "features/macros/start_print/install.sh"
+                def install():
+                    return subprocess.run(
+                        [BASH, "-c", harness, script.as_posix(), "--no-restart"],
+                        env=dict(os.environ, HOME=Path(tmp).as_posix(), INSTALLER_DIR=ROOT.as_posix(),
+                                 K2_PRINTER_MODEL=model, PRINTER_CFG_DIR=cfg.as_posix(),
+                                 K2_PYTHON=Path(sys.executable).as_posix()),
+                        text=True, capture_output=True, timeout=25)
+                for _ in range(2):
+                    result = install()
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                purge = custom / "k2_standard_purge.cfg"
+                self.assertEqual(purge.exists(), model == "F021")
+                self.assertEqual(main.read_text().splitlines().count("[include k2_standard_purge.cfg]"),
+                                 int(model == "F021"))
+                self.assertEqual((custom / "overrides.cfg").read_bytes(), b"# keep my settings\n")
+                self.assertFalse((custom / "Line_Purge.cfg").exists())
+                if upgrade:
+                    purge.write_bytes(b"# custom content\n")
+                    self.assertNotEqual(install().returncode, 0)
+                    self.assertEqual(purge.read_bytes(), b"# custom content\n")
+
     def test_standard_fresh_and_upgrade_fan_profile(self):
         for upgrade in (False, True):
             with self.subTest(upgrade=upgrade), tempfile.TemporaryDirectory() as tmp:

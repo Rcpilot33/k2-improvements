@@ -86,6 +86,8 @@ is_macros() {
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
         grep -Fxq '[gcode_macro _K2_STANDARD]' "$custom/m191.cfg" &&
+        grep -Fxq '[include k2_standard_purge.cfg]' "$main" &&
+        cmp -s "$custom/k2_standard_purge.cfg" "$INSTALLER_DIR/features/macros/start_print/k2_standard_purge.cfg" &&
         ! grep -Eq '^\[include (m191_settings|k2_m141_guard)\.cfg\]$' "$main" || return 1
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ] || [ "${K2_PRINTER_MODEL:-}" = F021 ]; then

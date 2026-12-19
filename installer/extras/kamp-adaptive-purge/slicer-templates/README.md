@@ -3,10 +3,26 @@
 ## K2 Standard (F021)
 
 Use [K2 Standard templates](./k2-standard/) with the **Creality K2 0.4 mm** printer preset.
-Choose the file for your slicer. Use the surface variant only with the matching plate workflow
-and the KAMP variant only when LINE_PURGE is installed. The fixed purge uses Y5 to clear
-the calculated Jamin minimum of Y2.8. Keep models, brims and supports clear of the purge.
-Reslice after changing profiles. Pro and Plus wipe paths exceed Standard travel.
+Choose the surface variant only with the matching plate workflow.
+
+| Purge | OrcaSlicer | Creality Print |
+|---|---|---|
+| Fixed | [Material](k2-standard/orca-start-material-only.gcode) · [Material + surface](k2-standard/orca-start-material-surface-profiles.gcode) | [Material](k2-standard/creality-start-material-only.gcode) · [Material + surface](k2-standard/creality-start-material-surface-profiles.gcode) |
+| Adaptive with KAMP installed | [Material](k2-standard/orca-start-material-kamp.gcode) · [Material + surface](k2-standard/orca-start-material-surface-profiles-kamp.gcode) | [Material](k2-standard/creality-start-material-kamp.gcode) · [Material + surface](k2-standard/creality-start-material-surface-profiles-kamp.gcode) |
+
+The fixed templates call `_K2_STANDARD_FIXED_PURGE` from the Standard **Macros** bundle.
+On an existing printer, use **Update installer / apply updates** and complete the
+Macros update first. Replace the entire machine start block in your slicer and reslice.
+Confirm the export calls the macro after `M109`. KAMP templates still use `LINE_PURGE`.
+
+The fixed line runs from X0 Y150 along the left edge, then across the front to X150.
+The front Y is the greater of zero and the applicable Y minimum. Stock and JimmyV
+normally use Y0. Jamin with 5.8 mm spacers uses Y2.8. Keep models, brims and supports
+clear of both legs and verify physical clearance on the first run.
+Pro and Plus wipe paths exceed Standard travel.
+For OrcaSlicer, also replace **Change filament G-code** with the
+[K2 Standard change-filament template](./k2-standard/orca-change-filament.gcode).
+If you copied the earlier Standard template with Y160, replace it and reslice.
 Keep the factory K2 tool-change sequence for Creality Print. Test single material first.
 
 ## K2 Plus and K2 Pro
@@ -15,7 +31,7 @@ For **Machine start G-code**, choose your printer and slicer first.
 Use the [K2 Plus templates](#k2-plus), [K2 Pro Creality Print templates](#k2-pro-creality-print),
 or [K2 Pro OrcaSlicer templates](#k2-pro-orcaslicer).
 
-OrcaSlicer has separate preset fields for [filament changes and temperatures](#orcaslicer-filament-changes-k2-plus-and-k2-pro-04-mm)
+OrcaSlicer has separate preset fields for [filament changes and temperatures](#orcaslicer-filament-changes-k2-series-04-mm)
 and [layer reporting in Fluidd](#orcaslicer-layer-reporting-in-fluidd).
 
 ## OrcaSlicer layer reporting in Fluidd
@@ -31,17 +47,23 @@ reslice. In a 60-layer export, the first layer should contain
 `SET_PRINT_STATS_INFO CURRENT_LAYER=1 TOTAL_LAYER=60` and the last should
 report `CURRENT_LAYER=60 TOTAL_LAYER=60`.
 
-## OrcaSlicer filament changes (K2 Plus and K2 Pro, 0.4 mm)
+## OrcaSlicer filament changes (K2 series, 0.4 mm)
 
 In your **printer preset → Machine G-code → Change filament G-code**, use
-the template for your model. Both guard the travel moves with
-`{if layer_num >= 0}`. The Plus parks at Y245. The Pro parks at Y160 and
-includes extra Z clearance when printing by object.
-Both templates end at the park position with the spiral lift still in effect.
-Orca's subsequent print moves handle the return to printing height.
+replace the entire field with the template for your model. Use the same
+change-filament block with fixed or adaptive purging.
 
-- [K2 Plus change filament G-code](./k2-plus/orca-change-filament.gcode)
-- [K2 Pro change filament G-code](./k2-pro/orca-change-filament.gcode)
+| Template | Park position | Extra lift when printing by object |
+|---|---|---|
+| [K2 Standard / K2 Combo](./k2-standard/orca-change-filament.gcode) | X0 Y140 | Yes |
+| [K2 Pro](./k2-pro/orca-change-filament.gcode) | X0 Y160 | Yes |
+| [K2 Plus](./k2-plus/orca-change-filament.gcode) | X0 Y245 | No |
+
+Keep the outer `{if layer_num >= 0}` and matching `{endif}` around the
+entire sequence. The inner condition on Standard and Pro controls only the
+extra lift. Each template ends at the park position with the lift still in
+effect. Leave out the stock `G1 Z{z_after_toolchange} F600` line so Orca's
+subsequent print moves handle the return to printing height.
 
 If a CFS tool change leaves the nozzle at its flush temperature, add the
 [temperature snippet](./orca-filament-start-temperature.gcode) to **Filament
