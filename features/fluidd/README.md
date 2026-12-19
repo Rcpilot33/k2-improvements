@@ -24,10 +24,19 @@ the installer updater. It installs the combined Fluidd release if needed, update
 the bridge, and participates in the updater's Moonraker restart. Later UI-only
 updates continue through Fluidd's existing Moonraker web updater.
 
-The installer update `fluidd-bridge-notifications-v12` reduces Moonraker CPU
-use when no WebSocket clients are connected. The bridge keeps fan and filament
-readings current while skipping the work of preparing notifications. Fluidd
-requests the latest readings when it reconnects.
+With `fluidd-bridge-on-demand-v13`, the first Fluidd K2 status request opens
+the native connection. Multiple dashboards share it. Closing the last dashboard
+clears cached readings and closes the connection, even if other Moonraker
+clients are connected. A direct HTTP status check keeps the bridge awake for
+ten seconds after the last check. Commands require fresh readings.
+
+While connected, the bridge requests only `boxsInfo` and `boxConfig` every
+three seconds. Creality sends fan speeds, printer state, feed state and the
+filament detector on connection and as they change. Requesting those six
+fields explicitly caused repeated unsupported-key warnings on K2 Plus.
+Printers that completed `fluidd-bridge-notifications-v12` receive the new
+bridge through the Fluidd action below. The updater checks the live bridge
+version after restarting Moonraker.
 
 ## Update Fluidd from the installer
 
