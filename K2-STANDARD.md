@@ -70,6 +70,24 @@ For the fixed purge, apply the **Macros** update before using the new
 Replace the machine start block in saved slicer presets and reslice. Earlier
 fixed-purge exports keep their original coordinates. KAMP presets still use `LINE_PURGE`.
 
+### Cancel from Fluidd
+
+With a positive Y minimum, Creality's Fast Stop recovery can try to reach X0 Y0
+when a print has a coordinate offset. On the Standard, the managed Fast Stop
+helper now resets the coordinate origin in place before the factory heater
+shutdown and `END_PRINT`. The factory end routine can still lift and park.
+Profiles that can reach Y0 keep the original recovery.
+
+Fresh installations include this change. On existing installations, apply
+**START_PRINT Fast Stop** from **Update installer / apply updates** and wait
+for the protected restart. The cancel fix needs no slicer change. Verify
+`K2 Standard: in-place cancel recovery enabled` in `klippy.log` on a positive-Y
+setup. During a supervised small print, cancel from Fluidd and check for
+heater targets at zero, normal end-of-print cleanup and no `key586` error.
+Keep the configured Y minimum and spacers in place.
+
+### Other updates
+
 The Standard migrations refresh installed single-Z macros, screw points and the
 managed Cartographer baseline where present. Check custom offsets, mesh limits and
 calibration after an upgrade. Existing user overrides take precedence. A manually

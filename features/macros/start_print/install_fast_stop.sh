@@ -38,6 +38,19 @@ if ! grep -q 'def _process_commands.*check_cancel=' "$GCODE_SOURCE" 2>/dev/null 
     exit 1
 fi
 
+# An existing managed symlink follows the installer update automatically.
+# Do not replace a locally customized Standard helper during a refresh.
+if [ "${K2_PRINTER_MODEL:-$(get_sn_mac.sh model 2>/dev/null || true)}" = F021 ]; then
+    for file in "$KLIPPER_EXTRAS/k2_start_print_fast_stop.py" "$CUSTOM/k2_start_print_fast_stop.cfg"; do
+        if [ -e "$file" ] || [ -L "$file" ]; then
+            cmp -s "$SCRIPT_DIR/${file##*/}" "$file" || {
+                echo "ERROR: $file differs from the managed Fast Stop helper. Review before updating." >&2
+                exit 1
+            }
+        fi
+    done
+fi
+
 ln -sfn "$SCRIPT_DIR/k2_start_print_fast_stop.py" \
     "$KLIPPER_EXTRAS/k2_start_print_fast_stop.py"
 ln -sfn "$SCRIPT_DIR/k2_start_print_fast_stop.cfg" \

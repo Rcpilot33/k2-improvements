@@ -114,6 +114,11 @@ is_start_print_fast_stop_eligible() {
 is_start_print_fast_stop() {
     local custom="$PRINTER_CFG_DIR/custom"
     local klipper_dir="${KLIPPER_DIR:-/usr/share/klipper}"
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+        cmp -s "$klipper_dir/klippy/extras/k2_start_print_fast_stop.py" \
+            "$INSTALLER_DIR/features/macros/start_print/k2_start_print_fast_stop.py" &&
+        grep -Fxq '[k2_start_print_fast_stop]' "$custom/k2_start_print_fast_stop.cfg" || return 1
+    fi
     is_start_print_fast_stop_eligible &&
     [ -e "$custom/k2_start_print_fast_stop.cfg" ] &&
     [ -e "$klipper_dir/klippy/extras/k2_start_print_fast_stop.py" ] &&

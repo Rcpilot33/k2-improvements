@@ -92,6 +92,41 @@ migration_is_complete() {
                 self.assertEqual(output, ["a|macros|first", "b|macros|second|detail"])
                 self.assertEqual(calls, ["installed:macros"])
 
+    def test_standard_cancel_upgrade_retry_and_fresh_install(self):
+        component = "start-print-fast-stop"
+        for model, eligible in (("F021", True), ("F021", False),
+                                ("F008", True), ("F012", True)):
+            with self.subTest(model=model, eligible=eligible):
+                script = f'''
+K2_PRINTER_MODEL={model}
+. "${{UPDATE_SCRIPT%/menus/update.sh}}/migrations/catalog.sh"
+migration_catalog | awk -F '|' '$1 != "k2-standard-cancel-front-limit-v1" {{ print $1 }}' > "$MIGRATION_COMPLETED"
+migration_pending_components
+warn() {{ :; }}
+migration_mark_component_current {component} || true
+migration_pending_components
+'''
+                expected = [component] if model == "F021" and eligible else []
+                # A stale snapshot cannot bypass the firmware or macros gate.
+                result, _ = self.run_scan([], eligible=eligible, snapshot=(component,),
+                                          script=script)
+                self.assertEqual(result, expected * 2)
+                result, _ = self.run_scan([], eligible=eligible, installed=(component,),
+                                          script=script)
+                self.assertEqual(result, expected)
+
+        # Fresh macros install includes Fast Stop. No separate repair remains.
+        result, _ = self.run_scan([], eligible=True, installed=("macros", component),
+                                  script='''
+K2_PRINTER_MODEL=F021
+. "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
+migration_mark_component_current macros
+migration_mark_component_current macros
+grep -xc k2-standard-cancel-front-limit-v1 "$MIGRATION_COMPLETED"
+migration_pending_components
+''')
+        self.assertEqual(result, ["1"])
+
     def test_standard_only_updates_existing_components_and_retries(self):
         entries = (("k2-standard-single-z-fan-v1", "macros"),
                    ("k2-standard-fixed-purge-v1", "macros"),
