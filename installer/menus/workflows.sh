@@ -283,7 +283,54 @@ EOF
     press_enter
 }
 
+menu_page_cache() {
+    local flag mode choice
+    flag="$MIGRATION_STATE_DIR/clear-page-cache-after-restart"
+    while :; do
+        clear
+        ui_heading 'PAGE CACHE MAINTENANCE'
+        mode=OFF
+        if [ -d "$flag" ]; then mode=ON; fi
+        printf '\n  Clear after successful protected restarts   %s\n\n' "$mode"
+        cat <<'EOF'
+  This experimental action syncs writes and frees clean file cache once.
+  Expect a brief CPU and disk load while the cache refills. It does not
+  compact memory. Use only when idle with all heater targets at zero.
+
+  Automatic mode includes protected SAVE_CONFIG and installer restarts.
+  A busy printer or an unavailable status check skips the clear.
+
+EOF
+        ui_menu_item 1 'Clear page cache once now'
+        if [ "$mode" = ON ]; then
+            ui_menu_item 2 'Disable automatic clear'
+        else
+            ui_menu_item 2 'Enable automatic clear'
+        fi
+        printf '\n  0. Back\n\nSelect [0-2]: '
+        read_prompt choice
+        case "$choice" in
+            1)
+                if confirm 'Clear clean page cache once now?'; then
+                    python3 -B "$INSTALLER_DIR/scripts/page_cache.py" --clear-once ||
+                        warn 'Page-cache clear skipped or unverified.'
+                    press_enter
+                fi
+                ;;
+            2)
+                if [ "$mode" = ON ]; then
+                    rmdir "$flag" || { warn 'Could not disable automatic clear.'; press_enter; }
+                elif confirm 'Clear page cache after each successful protected restart when idle?'; then
+                    mkdir -p "$flag" || { warn 'Could not enable automatic clear.'; press_enter; }
+                fi
+                ;;
+            0|b|B|q|Q) return ;;
+        esac
+    done
+}
+
 menu_maintenance() {
+    local last
     while :; do
         clear
         ui_heading 'MAINTENANCE AND RECOVERY'
@@ -301,13 +348,16 @@ menu_maintenance() {
         if is_cartographer; then
             ui_menu_item 5 'PR Touch SAVE_CONFIG cleanup' "$(if is_prtouch_clean; then state_complete; else state_available; fi)"
             ui_menu_item 6 'Factory reset and cleanup tools' "$(state_destructive)"
-            printf '\n  0. Back\n\nSelect [0-6]: '
+            last=6
         else
             ui_menu_item 5 'Factory reset and cleanup tools' "$(state_destructive)"
-            printf '\n  0. Back\n\nSelect [0-5]: '
+            last=5
         fi
+        ui_menu_item C 'Page cache maintenance'
+        printf '\n  0. Back\n\nSelect [0-%s, C]: ' "$last"
         read_prompt c
         case "$c" in
+            c|C) menu_page_cache ;;
             1) menu_features ;;
             2) run_protected_firmware_restart ;;
             3) run_protected_klippy_code_restart ;;

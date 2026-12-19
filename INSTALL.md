@@ -450,6 +450,28 @@ so they do not block later updates.
 Factory-reset workflows clear the updater completion records so a replacement
 installation does not inherit the previous installation's migration state.
 
+### Page cache maintenance
+
+Open **Maintenance and recovery > C. Page cache maintenance**. Option 1
+runs a single clear after confirmation. Option 2 turns automatic clearing
+on or off. It starts **off**. Enabling it does not run a clear immediately.
+
+Automatic mode runs once after the final successful protected firmware
+restart, including installer code reloads and protected SAVE_CONFIG.
+Deferred or failed restarts skip it. A skipped or failed clear does not
+change the restart result. There is no timer or print-end trigger.
+
+Both modes require Klipper and the motors to be ready, the printer idle,
+no active or paused print, and zero heater targets. The tool checks again
+after syncing writes. It drops only clean file cache and reports the
+Normal zone's free 16 KiB blocks and capacity before and after. Capacity
+includes potential splits of larger blocks. It is an upper bound.
+
+Use this experimental option for troubleshooting. It can briefly increase
+CPU and disk activity. It does not compact memory or guarantee protection
+from out-of-memory failures. The [Linux kernel documentation](https://docs.kernel.org/admin-guide/sysctl/vm.html#drop-caches)
+describes the cost of rebuilding cache.
+
 ### Recover after a firmware OTA
 
 After a firmware OTA on a configured K2 Plus or Pro, open the existing installer.

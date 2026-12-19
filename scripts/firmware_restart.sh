@@ -125,7 +125,8 @@ if [ "$WAIT_FOR_STARTUP" = "1" ]; then
     esac
 fi
 
-. "$(dirname "$(readlink -f "$0")")/stock_nozzle_camera.sh"
+SCRIPT_DIR=$(dirname "$(readlink -f "$0")")
+. "$SCRIPT_DIR/stock_nozzle_camera.sh"
 
 # Moonraker rejects "Klippy Host not connected" before writing the command.
 # Other 503s and transport errors can occur after delivery. Never replay those.
@@ -243,3 +244,11 @@ if ! printf '%s' "$INFO" | \
 fi
 
 echo "I: Klipper ready and K2 motor controller reports ready"
+
+# Only the final successful reset reaches here, including host reloads and
+# protected SAVE_CONFIG. Maintenance must never fail a successful recovery.
+STATE_DIR="${MIGRATION_STATE_DIR:-/mnt/UDISK/root/.k2-improvements/installer-state/updater}"
+if [ -d "$STATE_DIR/clear-page-cache-after-restart" ]; then
+    python3 -B "$SCRIPT_DIR/page_cache.py" --clear-once ||
+        echo "W: page-cache clear skipped or unverified. Protected restart succeeded." >&2 || :
+fi
