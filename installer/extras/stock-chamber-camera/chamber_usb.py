@@ -1,11 +1,15 @@
 """USB controls and bulk payload pacing for the stock STD-9613V2 camera."""
 from array import array
 from collections import deque
+import contextlib
+import ctypes
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import struct
 import time
@@ -125,6 +129,109 @@ def uvc_counts(device):
     return int(vals["frames"]), int(vals["empty"])
 
 
+# Linux usbdevice_fs.h. The ioctl sizes depend on the native pointer ABI.
+class _BulkUrb(ctypes.Structure):
+    _fields_ = [
+        ("type", ctypes.c_ubyte), ("endpoint", ctypes.c_ubyte),
+        ("status", ctypes.c_int), ("flags", ctypes.c_uint),
+        ("buffer", ctypes.c_void_p), ("buffer_length", ctypes.c_int),
+        ("actual_length", ctypes.c_int), ("start_frame", ctypes.c_int),
+        ("number_of_packets", ctypes.c_int), ("error_count", ctypes.c_int),
+        ("signr", ctypes.c_uint), ("usercontext", ctypes.c_void_p),
+    ]
+
+
+_SUBMIT = 0x8000550a | (ctypes.sizeof(_BulkUrb) << 16)
+_DISCARD = 0x550b
+_REAP = 0x4000550d | (ctypes.sizeof(ctypes.c_void_p) << 16)  # REAPURBNDELAY
+# Leave room for the short packet following a full 5120-byte UVC payload.
+_TRANSFER = 8192
+
+
+def _check_mapping(fd):
+    import fcntl
+    caps = array("I", [0])
+    fcntl.ioctl(fd, 0x8004551a, caps, True)  # USBDEVFS_GET_CAPABILITIES
+    require(caps[0] & 0x20, "Camera pacing requires usbfs mmap support")
+
+
+def _usb_ioctl():
+    # SUBMITURB retains the address until reap. Python's fcntl.ioctl may
+    # substitute a temporary copy for small mutable arguments.
+    ioctl = ctypes.CDLL(None, use_errno=True).ioctl
+    ioctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p)
+    ioctl.restype = ctypes.c_int
+
+    def call(fd, request, arg):
+        if ioctl(fd, request, arg) < 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+
+    return call
+
+
+@contextlib.contextmanager
+def mapped_reader(fd):
+    """One shared usbfs mapping and at most one submitted EP83 transfer.
+
+    The caller owns a dedicated USB descriptor and closes it on every exit.
+    Never fall back to USBDEVFS_BULK, which allocates a buffer on each read.
+    """
+    _check_mapping(fd)
+    ioctl = _usb_ioctl()
+    poller = select.poll()
+    poller.register(fd, select.POLLOUT)
+    with mmap.mmap(fd, _TRANSFER, access=mmap.ACCESS_WRITE) as buf:
+        urb = _BulkUrb(type=3, endpoint=0x83, buffer_length=_TRANSFER,
+                       buffer=ctypes.addressof(ctypes.c_ubyte.from_buffer(buf)))
+        address = ctypes.addressof(urb)
+        completed = ctypes.c_void_p()
+        result = ctypes.byref(completed)
+
+        def read():
+            require(not STOP, "Cancelled or idle guard failed")
+            deadline = time.monotonic() + .450
+            ioctl(fd, _SUBMIT, address)
+            pending = True
+            try:
+                while True:
+                    require(not STOP, "Cancelled or idle guard failed")
+                    left = deadline - time.monotonic()
+                    require(left > 0, "Camera USB read timed out")
+                    try:
+                        events = poller.poll(int(left * 1000) + 1)
+                        require(events, "Camera USB read timed out")
+                        flags = events[0][1]
+                        require(flags & select.POLLOUT and not flags & (
+                            select.POLLERR | select.POLLHUP | select.POLLNVAL),
+                            "Camera USB disconnected")
+                        ioctl(fd, _REAP, result)
+                    except (InterruptedError, BlockingIOError):
+                        continue
+                    require(completed.value == address, "Unexpected camera USB completion")
+                    pending = False
+                    require(not STOP, "Cancelled or idle guard failed")
+                    if urb.status or urb.error_count:
+                        raise RuntimeError("Camera USB transfer failed (%d)" % urb.status)
+                    require(0 <= urb.actual_length <= 5120, "Invalid camera USB length")
+                    return urb.actual_length
+            finally:
+                if pending:
+                    # Completion can race DISCARD. Always try a nonblocking
+                    # reap, even when unplug or completion made DISCARD fail.
+                    with contextlib.suppress(OSError):
+                        ioctl(fd, _DISCARD, address)
+                    with contextlib.suppress(OSError):
+                        ioctl(fd, _REAP, result)
+
+        yield read, buf
+
+
+def check_mapping(device):
+    with open("/dev/bus/usb/003/%03d" % device, "r+b", buffering=0) as usb:
+        _check_mapping(usb.fileno())
+
+
 def camera_compatibility():
     identify()
     for path, digest in (
@@ -143,6 +250,7 @@ def check(require_idle=True):
         idle()
     pids = stock()
     size, choices = camera_compatibility()
+    check_mapping(device)
     require(Path("/tmp/.video_3-1:1.0").read_text().strip() == str(LINK),
             "Stock hotplug tracking missing")
     require(all(os.access(UVC / f, os.W_OK) for f in ("bind", "unbind"))

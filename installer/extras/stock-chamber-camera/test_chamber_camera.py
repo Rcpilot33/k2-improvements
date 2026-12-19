@@ -52,7 +52,196 @@ def feed(stream, payload, when):
     return stream.feed(payload+bytes(16), len(payload), when)
 
 
+def mock_reader(usb):
+    return patch.object(s.p, "mapped_reader",
+                        return_value=contextlib.nullcontext((usb.ioctl, bytearray(8192))))
+
+
+class MappedReaderTest(unittest.TestCase):
+    def setUp(self):
+        self.usb = s.p
+        self.mapping = self.usb.mmap.mmap(-1, 8192)
+        self.addCleanup(self.mapping.close)
+        self.calls = []
+        self.pending = None
+        self.pointers = set()
+        self.packet = b"\x02\x00"
+        self.status = 0
+        self.poll = Mock()
+        self.poll.poll.return_value = [(7, 4)]
+        select = Mock(POLLOUT=4, POLLERR=8, POLLHUP=16, POLLNVAL=32)
+        select.poll.return_value = self.poll
+        self.fcntl = Mock()
+        self.fcntl.ioctl.side_effect = self.capabilities
+        self.map = Mock(return_value=self.mapping)
+        for patcher in (patch.dict(sys.modules, {"fcntl": self.fcntl}),
+                        patch.object(self.usb, "STOP", False),
+                        patch.object(self.usb, "select", select),
+                        patch.object(self.usb.mmap, "mmap", self.map),
+                        patch.object(self.usb, "_usb_ioctl", return_value=self.ioctl)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def capabilities(self, fd, request, caps, mutable):
+        self.assertEqual((fd, request, mutable), (7, 0x8004551a, True))
+        caps[0] = 0x20
+
+    def ioctl(self, fd, request, arg):
+        self.assertEqual(fd, 7)
+        self.assertFalse(self.mapping.closed)
+        self.calls.append(request)
+        u = self.usb
+        if request == u._SUBMIT:
+            self.assertIsNone(self.pending)
+            self.pending = arg
+            urb = u._BulkUrb.from_address(arg)
+            self.assertEqual((urb.type, urb.endpoint, urb.buffer_length), (3, 0x83, 8192))
+            self.pointers.add((arg, urb.buffer))
+        elif request == u._DISCARD:
+            self.assertEqual(arg, self.pending)
+        else:
+            self.assertEqual(request, u._REAP)
+            urb = u._BulkUrb.from_address(self.pending)
+            urb.status = self.status
+            urb.actual_length = len(self.packet)
+            u.ctypes.memmove(urb.buffer, self.packet, len(self.packet))
+            u.ctypes.cast(arg, u.ctypes.POINTER(u.ctypes.c_void_p))[0] = self.pending
+            self.pending = None
+
+    def test_reuse_across_full_short_and_empty_reads(self):
+        u = self.usb
+        arm32 = u.ctypes.sizeof(u.ctypes.c_void_p) == 4
+        self.assertEqual(u._SUBMIT, 0x802c550a if arm32 else 0x8038550a)
+        self.assertEqual(u._REAP, 0x4004550d if arm32 else 0x4008550d)
+        with u.mapped_reader(7) as (read, buf):
+            for i in range(3000):
+                self.packet = (b"x"*5120, b"\x02\x00", b"")[i % 3]
+                self.assertEqual(buf[:read()], self.packet)
+        self.map.assert_called_once_with(7, 8192, access=u.mmap.ACCESS_WRITE)
+        self.assertEqual(len(self.pointers), 1)
+        self.assertEqual(self.calls, [u._SUBMIT, u._REAP] * 3000)
+        self.assertTrue(self.mapping.closed)
+
+    def test_unexpected_payload_size_fails_before_mapping(self):
+        with self.assertRaisesRegex(RuntimeError, "negotiation changed"):
+            s.sample(7, PERIOD, 4096, Mock())
+        self.map.assert_not_called()
+
+    def test_full_reader_drain_and_raw_delivery_share_the_mapping(self):
+        packets = iter((b"\x02\x00", uvc(0, b"x"*5114, False), uvc(0, b"end")))
+        def complete(timeout):
+            self.packet = next(packets)
+            return [(7, 4)]
+
+        frames = []
+        def consume(frame):
+            frames.append(bytes(frame))
+            self.usb.cancel()
+
+        self.poll.poll.side_effect = complete
+        with self.assertRaisesRegex(RuntimeError, "Cancelled"):
+            s.sample(7, PERIOD, 5120, consume, continuous=True, raw_frames=True)
+        self.assertEqual(frames, [b"x"*5114 + b"end"])
+        self.assertEqual(len(self.pointers), 1)
+        self.assertEqual(self.calls, [self.usb._SUBMIT, self.usb._REAP] * 3)
+        self.assertTrue(self.mapping.closed)
+
+    def test_unsupported_and_failed_mapping_never_submit(self):
+        self.fcntl.ioctl.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "mmap support"), self.usb.mapped_reader(7):
+            self.fail()
+        self.map.assert_not_called()
+        self.fcntl.ioctl.side_effect = self.capabilities
+        self.map.side_effect = OSError("mapping failed")
+        with self.assertRaisesRegex(OSError, "mapping failed"), self.usb.mapped_reader(7):
+            self.fail()
+        self.assertEqual(self.calls, [])
+
+    def test_poll_retries_without_resubmitting(self):
+        self.poll.poll.side_effect = [InterruptedError(), BlockingIOError(), [(7, 0x104)]]
+        with self.usb.mapped_reader(7) as (read, buf):
+            self.assertEqual(read(), 2)
+        self.assertEqual(self.calls, [self.usb._SUBMIT, self.usb._REAP])
+
+    def check_cancel(self, reason):
+        u = self.usb
+        with self.assertRaisesRegex(RuntimeError, reason), u.mapped_reader(7) as (read, buf):
+            read()
+        self.assertEqual(self.calls, [u._SUBMIT, u._DISCARD, u._REAP])
+        self.assertTrue(self.mapping.closed)
+
+    def test_timeout_discards(self):
+        self.poll.poll.return_value = []
+        self.check_cancel("timed out")
+
+    def test_disconnect_discards(self):
+        self.poll.poll.return_value = [(7, 12)]
+        self.check_cancel("disconnected")
+
+    def test_stop_discards(self):
+        def interrupt(timeout):
+            self.usb.cancel()
+            raise InterruptedError()
+        self.poll.poll.side_effect = interrupt
+        self.check_cancel("Cancelled")
+
+    def test_completion_racing_discard_still_reaped(self):
+        self.poll.poll.return_value = []
+        def race(fd, request, arg):
+            self.ioctl(fd, request, arg)
+            if request == self.usb._DISCARD:
+                raise OSError("already completed")
+
+        with patch.object(self.usb, "_usb_ioctl", return_value=race):
+            self.check_cancel("timed out")
+
+    def test_wrong_completion_is_discarded(self):
+        u = self.usb
+        def wrong(fd, request, arg):
+            if request == u._REAP and self.calls == [u._SUBMIT]:
+                self.calls.append(request)
+                return
+            self.ioctl(fd, request, arg)
+
+        with patch.object(u, "_usb_ioctl", return_value=wrong), \
+                self.assertRaisesRegex(RuntimeError, "Unexpected camera USB completion"), \
+                u.mapped_reader(7) as (read, buf):
+            read()
+        self.assertEqual(self.calls, [u._SUBMIT, u._REAP, u._DISCARD, u._REAP])
+
+    def test_oversized_completion_rejected(self):
+        self.packet = b"x"*5121
+        with self.assertRaisesRegex(RuntimeError, "USB length"), self.usb.mapped_reader(7) as (read, buf):
+            read()
+        self.assertEqual(self.calls, [self.usb._SUBMIT, self.usb._REAP])
+
+    def test_invalid_completion_never_reaches_parser(self):
+        self.status = -71
+        with self.assertRaisesRegex(RuntimeError, "transfer failed"), self.usb.mapped_reader(7) as (read, buf):
+            read()
+        self.assertEqual(self.calls, [self.usb._SUBMIT, self.usb._REAP])
+        self.assertTrue(self.mapping.closed)
+
+
 class StreamTest(unittest.TestCase):
+    def test_adapter_borrows_only_current_frame_and_reuses_storage(self):
+        seen = []
+        def receive(view):
+            self.assertIsInstance(view, memoryview)
+            self.assertIs(view.obj, stream.frame)
+            seen.append(bytes(view))
+
+        stream = s.Stream(5120, PERIOD, receive, continuous=True, raw_frames=True)
+        storage = stream.frame
+        packets = [b"a"*5000, b"b", b"c"*2500]
+        for i, packet in enumerate(packets):
+            feed(stream, uvc(i, packet), 10+i*PERIOD)
+            feed(stream, b"\x02\x00", 10+i*PERIOD+.001)
+            self.assertIs(stream.frame, storage)
+            self.assertEqual(len(storage), 5000)
+            self.assertEqual(stream.frame_size, 0)
+        self.assertEqual(seen, packets)
+
     def setUp(self):
         self.output = BytesIO()
         self.stream = s.Stream(5120, PERIOD, self.output.write)
@@ -206,12 +395,12 @@ class StreamTest(unittest.TestCase):
                 def receive(*args):
                     when, payload = next(packets)
                     clock.monotonic.return_value = when
-                    buf[:len(payload)] = s.array("B", payload)
+                    buf[:len(payload)] = payload
                     return len(payload)
                 usb.ioctl.side_effect = receive
                 return 0
             output = []
-            with patch.dict(sys.modules, {"fcntl": usb}), patch.object(s, "time", clock), \
+            with mock_reader(usb), patch.object(s, "time", clock), \
                     patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "stopped producing"):
                 s.sample(0, PERIOD, 5120, output.append, continuous=True)
             self.assertEqual(len(output), 1)
@@ -229,13 +418,13 @@ class StreamTest(unittest.TestCase):
                 i, when = next(arrivals)
                 clock.monotonic.return_value = when
                 payload = uvc(i, b"private-video")
-                buf[:len(payload)] = s.array("B", payload)
+                buf[:len(payload)] = payload
                 return len(payload)
             usb.ioctl.side_effect = receive
             return 0
 
         output = BytesIO()
-        with patch.dict(sys.modules, {"fcntl": usb}), patch.object(s, "time", clock), \
+        with mock_reader(usb), patch.object(s, "time", clock), \
                 patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "No immediate idle") as exc:
             s.sample(0, PERIOD, 5120, output.write, continuous=True)
         self.assertEqual(output.getvalue().count(b"private-video"), 2)
@@ -270,12 +459,12 @@ class StreamTest(unittest.TestCase):
                 def receive(*args):
                     when, payload = packets.pop(0)
                     clock.monotonic.return_value = when
-                    buf[:len(payload)] = s.array("B", payload)
+                    buf[:len(payload)] = payload
                     return len(payload)
                 usb.ioctl.side_effect = receive
                 return 0
             output = []
-            with patch.dict(sys.modules, {"fcntl": usb}), patch.object(s, "time", clock), \
+            with mock_reader(usb), patch.object(s, "time", clock), \
                     patch.object(s.p, "drain", drain), self.assertRaises(RuntimeError) as exc:
                 s.sample(0, PERIOD, 5120, output.append, continuous=True)
             self.assertEqual(len(output), 60)

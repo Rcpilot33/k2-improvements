@@ -296,7 +296,8 @@ def health_worker(check):
             raise failed[0]
         try:
             updates.put_nowait(dict(at=time.monotonic(), frames=stream.delivered,
-                                    reader="hybrid", extra_frames=stream.counts.extra_frames,
+                                    reader="hybrid", usb_buffer="mapped",
+                                    extra_frames=stream.counts.extra_frames,
                                     peak_queue=stream.peak_queue,
                                     max_gap_ms=round(stream.counts.max_gap*1000, 1),
                                     confirmed_boundaries=stream.confirmed_boundaries,
@@ -332,9 +333,6 @@ def capture(api, device, size, choices, directory, library, *, boot=False, retry
             stage = "frame delivery"
             started = time.monotonic()
 
-            def deliver(record):
-                consumer.deliver(memoryview(record)[api.HEADER.size:])
-
             def check(event):
                 require(cam.poll() is None and api.rtc_processes() == listeners and
                         p.identify() == device, "Camera or WebRTC changed")
@@ -343,7 +341,8 @@ def capture(api, device, size, choices, directory, library, *, boot=False, retry
 
             with health_worker(check) as report:
                 try:
-                    api.sample(usb.fileno(), period, maximum, deliver, continuous=True, report=report)
+                    api.sample(usb.fileno(), period, maximum, consumer.deliver,
+                               continuous=True, report=report, raw_frames=True)
                 except api.TimingError as exc:
                     # Keep the verified PID and start tick in memory for this
                     # handoff only, including sessions started from the menu.
@@ -512,6 +511,7 @@ def action(name, api):
     adapter()
     if health():
         p.camera_compatibility()
+        p.check_mapping(p.identify())
         if name == "validate":
             api.guard()
             listeners = api.rtc_processes()

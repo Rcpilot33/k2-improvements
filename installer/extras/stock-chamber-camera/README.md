@@ -38,6 +38,14 @@ At boot, OpenWrt starts a separate process that waits up to 60 seconds for `/mnt
 
 The reader releases the stock UVC binding only for this device, negotiates the stock mode and paces bulk reads. The unchanged cam_app runs with a private V4L2 adapter. Three 1 MiB buffers in a private RAM-backed directory are mapped by cam_app. It requests frames through a local socket. No video is written to persistent storage by the adapter. The regular camera application still handles its own outputs. The adapter is loaded only for this child process. No system loader settings, kernel files or vendor scripts are changed.
 
+### Reusable camera buffers
+
+Pacing checks for usbfs mapping support before releasing stock video. Each capture session maps one 8 KiB USB buffer and submits one transfer at a time. The buffer leaves room beyond the camera's 5,120-byte payload for the USB short packet. The reader waits for completion before touching the data or reusing the buffer. The previous synchronous bulk read requested a fresh 16 KiB kernel buffer on every read. Linux still allocates smaller transfer bookkeeping objects.
+
+The worker reuses one frame assembly buffer up to the largest frame seen, capped at 1 MiB. The adapter writes only the current frame length into its existing slots. If mapping fails or a USB transfer fails, the worker follows stock recovery without retrying the old synchronous reader.
+
+After installation or **Update installer / apply updates**, option 4 should show **Reusing one mapped USB buffer and one frame buffer** while pacing is active. Check that the picture moves and option 2 shows advancing frames. To compare memory behavior, keep viewers and touchscreen state consistent and check the memory diagnostics through idle, print start, print end and cooldown. Compare the available 16 KiB and larger blocks and any allocation failures. This change does not compact memory or guarantee that other processes can allocate contiguous blocks.
+
 ### Hybrid pacing
 
 The continuous reader checks for another USB payload immediately after each frame. It keeps reading while video data is available. Once a header-only response confirms the queue is empty, it sleeps until about 2 ms before the next expected frame, then polls every 2 ms. It estimates arrival using the earlier of one frame period after the last start and two periods after the preceding start. This limits the effect of one late read. No USB controller, interrupt or CPU scheduling settings change.

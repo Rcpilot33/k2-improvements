@@ -673,6 +673,7 @@ class ContinuousTests(unittest.TestCase):
         self.assertTrue(exited.is_set())
         self.assertEqual(events[0]["frames"], 15)
         self.assertEqual(events[0]["reader"], "hybrid")
+        self.assertEqual(events[0]["usb_buffer"], "mapped")
         self.assertEqual(events[0]["confirmed_pairs"], 3)
         self.assertEqual(events[0]["extra_frames"], 7)
         self.assertEqual(events[0]["peak_queue"], 2)
@@ -683,7 +684,7 @@ class ContinuousTests(unittest.TestCase):
     def test_hybrid_reader_identified_in_performance_and_diagnostics(self):
         first = dict(at=10, since=0, frames=150)
         last = dict(at=15, since=0, frames=225, rtc=30, camera=16,
-                    reader="hybrid", extra_frames=9, peak_queue=2, confirmed_pairs=3)
+                    reader="hybrid", usb_buffer="mapped", extra_frames=9, peak_queue=2, confirmed_pairs=3)
         output = io.StringIO()
         with patch.object(service, "health", side_effect=[first, last, last]), \
                 patch.object(service.p, "system"), patch.object(service.p, "resources"), \
@@ -693,6 +694,7 @@ class ContinuousTests(unittest.TestCase):
                 contextlib.redirect_stdout(output):
             service.action("live", api)
             api.main()
+        self.assertIn("Reusing one mapped USB buffer", output.getvalue())
         self.assertIn("Hybrid pacing, 2 ms polling", output.getvalue())
         self.assertIn("Extra frames read: 9, peak queued: 2", output.getvalue())
         self.assertIn("Hybrid pacing active. Confirmed queued pairs: 3", output.getvalue())
@@ -1079,7 +1081,7 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(self.init.read_bytes(), custom)
         self.control.assert_not_called()
 
-    def test_save_recovery_is_packaged_for_fresh_and_existing_installs(self):
+    def test_mapped_usb_and_save_recovery_packaged_for_fresh_and_existing_installs(self):
         def control(action):
             self.health.return_value = {"frames": 75} if action == "start" else None
         self.control.side_effect = control
@@ -1090,6 +1092,9 @@ class InstallationTests(unittest.TestCase):
             manager.change(action)
             self.assertTrue(manager.current() and manager.enabled())
             with zipfile.ZipFile(self.target) as package:
+                self.assertIn(b"def mapped_reader(", package.read("chamber_usb.py"))
+                self.assertIn(b"with p.mapped_reader(", package.read("__main__.py"))
+                self.assertIn(b"raw_frames=True", package.read("service.py"))
                 self.assertIn(b"def wait_for_save_config(", package.read("service.py"))
                 self.assertIn(b"service.wait_for_save_config()", package.read("__main__.py"))
             self.control.reset_mock()

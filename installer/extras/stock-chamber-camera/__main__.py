@@ -1,5 +1,4 @@
 """K2 chamber camera service and offline development diagnostics."""
-from array import array
 from collections import deque
 import contextlib
 import json
@@ -35,9 +34,11 @@ def require_timing(ok, message):
 
 class Stream:
     """Validate camera frames and keep continuous reads on the camera cadence."""
-    def __init__(self, maximum, period, sink, continuous=False):
+    def __init__(self, maximum, period, sink, continuous=False, raw_frames=False):
         self.counts = p.Payloads(maximum, period, True, continuous)
         self.frame = bytearray()
+        self.frame_size = 0
+        self.raw_frames = raw_frames
         self.sink = sink
         self.last_pts = self.first_time = None
         self.elapsed_pts = self.peak_lag = self.peak_lead = 0
@@ -121,8 +122,15 @@ class Stream:
                     "Truncated header")
             if self.continuous and self.check_boundary(buf, n, now):
                 return .001
-        require(len(self.frame) + n - offset <= LIMIT, "Frame too large")
-        self.frame.extend(memoryview(buf)[offset:n])
+        end = self.frame_size + n - offset
+        require(end <= LIMIT, "Frame too large")
+        if n > offset:
+            # Keep capacity at the largest frame seen. Avoid bytearray slice
+            # assignment's temporary payload copy on the steady-state path.
+            if end > len(self.frame):
+                self.frame.extend(bytes(end - len(self.frame)))
+            memoryview(self.frame)[self.frame_size:end] = memoryview(buf)[offset:n]
+            self.frame_size = end
         before, checking = c.frames, c.check_queue
         old_fid, partial = c.fid, c.size
         delay = c.feed(buf, n, now)
@@ -172,7 +180,7 @@ class Stream:
     def deliver(self, now, checking, delay):
         c = self.counts
         pts = c.pts[-1]
-        require(pts is not None and self.frame, "Missing timestamp or data")
+        require(pts is not None and self.frame_size, "Missing timestamp or data")
         gap = step = 0
         if self.last_pts is None:
             self.first_time = c.last_start
@@ -215,17 +223,20 @@ class Stream:
 
     def publish(self, now):
         c = self.counts
-        record = HEADER.pack(b"K2CF", c.frames, self.last_pts, len(self.frame),
-                             c.last_start, now) + self.frame
-        if self.continuous:
-            start = time.monotonic()
-            self.sink(record)
-            self.sink_ms = (time.monotonic() - start)*1000
-            self.max_sink_ms = max(self.max_sink_ms, self.sink_ms)
-        else:
-            self.sink(record)
+        # Only the synchronous camera adapter borrows this view. Diagnostic
+        # clients keep their independently owned, timestamped K2CF records.
+        with memoryview(self.frame)[:self.frame_size] as payload:
+            record = payload if self.raw_frames else HEADER.pack(
+                b"K2CF", c.frames, self.last_pts, self.frame_size, c.last_start, now) + payload
+            if self.continuous:
+                start = time.monotonic()
+                self.sink(record)
+                self.sink_ms = (time.monotonic() - start)*1000
+                self.max_sink_ms = max(self.max_sink_ms, self.sink_ms)
+            else:
+                self.sink(record)
         self.delivered += 1
-        self.frame.clear()
+        self.frame_size = 0
 
 
 def send(fd, data):
@@ -264,19 +275,16 @@ def monitor(done):
         p.cancel()
 
 
-def sample(fd, period, maximum, sink, continuous=False, report=None):
-    import fcntl
+def sample(fd, period, maximum, sink, continuous=False, report=None, raw_frames=False):
     require(maximum == 5120, "Payload negotiation changed")
-    buf = array("B", bytes(16384))
-    msg = bytearray(struct.pack("@IIIP", 0x83, len(buf), 450, buf.buffer_info()[0]))
-    request = 0xc0005502 | len(msg) << 16
+    stream = Stream(maximum, period, sink, continuous, raw_frames)
+    with p.mapped_reader(fd) as (read, buf):
+        return _sample(read, buf, stream, report)
 
-    def read():
-        require(not p.STOP, "Cancelled or idle guard failed")
-        return fcntl.ioctl(fd, request, msg, True)
 
-    stream = Stream(maximum, period, sink, continuous=continuous)
+def _sample(read, buf, stream, report):
     c = stream.counts
+    continuous, period, maximum = stream.continuous, c.period, c.maximum
     before = None if continuous else p.system()
     startup = p.drain(read, buf, period, maximum)
     reported = 0
@@ -325,7 +333,7 @@ def sample(fd, period, maximum, sink, continuous=False, report=None):
           startup=startup, final_queue=queued, reads=c.reads, empty=c.empty, zero=c.zero)),
           flush=True)
     p.resources(before, after)
-    require(c.valid(age) and queued <= 1 and not stream.frame and not p.STOP,
+    require(c.valid(age) and queued <= 1 and not stream.frame_size and not p.STOP,
             "Invalid final queue, timing or frame")
     return c.frames
 
@@ -668,6 +676,8 @@ def main():
         paced = service.health()
         if paced:
             require(set(tasks) == {paced["rtc"]}, "Check WebRTC ownership during pacing")
+            if paced.get("usb_buffer") == "mapped":
+                print("Reusing one mapped USB buffer and one frame buffer")
             if paced.get("reader") == "hybrid":
                 print("Hybrid pacing active. Confirmed queued pairs:", paced["confirmed_pairs"])
             print("Pacing active. Camera PID %d, frames delivered %d." %
