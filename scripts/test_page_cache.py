@@ -125,23 +125,38 @@ clear() { :; }
 migration_pending_component_count() { echo 0; }
 is_cartographer() { test "$CARTO" = 1; }
 is_prtouch_clean() { return 0; }
+menu_factory_reset() { echo "OPEN_RESET"; }
+run_extra_name() { echo "EXTRA $1"; }
 python3() { echo "called $*"; }
 menu_maintenance
 """, answers, CARTO=str(int(carto)))
 
+    def test_cache_entry_follows_existing_maintenance_actions(self):
+        for carto in (False, True):
+            with self.subTest(carto=carto):
+                reset = 6 if carto else 5
+                output = self.menu("5\n6\n7\n0\n0\n" if carto else "5\n6\n0\n0\n", carto)
+                self.assertIn(f"{reset}. Factory reset and cleanup tools", output)
+                self.assertEqual(output.count("OPEN_RESET"), 1)
+                self.assertEqual(output.count("EXTRA prtouch-cleanup"), int(carto))
+                self.assertEqual(output.count("PAGE CACHE MAINTENANCE"), 1)
+
     def test_menu_preserves_opt_in_and_manual_clear_is_independent(self):
         for carto in (False, True):
             with self.subTest(carto=carto):
-                denied = self.menu("c\n1\nn\n2\nn\n0\n0\n", carto)
+                option = 7 if carto else 6
+                denied = self.menu(f"{option}\n1\nn\n2\nn\n0\n0\n", carto)
+                self.assertIn(f"{option}. Page cache maintenance", denied)
+                self.assertIn(f"Select [0-{option}]", denied)
                 self.assertNotIn("called", denied)
                 self.assertFalse(self.flag.exists())
-                once = self.menu("C\n1\ny\n\n0\n0\n", carto)
+                once = self.menu(f"{option}\n1\ny\n\n0\n0\n", carto)
                 self.assertEqual(once.count("page_cache.py --clear-once"), 1, once)
                 self.assertFalse(self.flag.exists())
-                enabled = self.menu("C\n2\ny\n0\n0\n", carto)
+                enabled = self.menu(f"{option}\n2\ny\n0\n0\n", carto)
                 self.assertNotIn("called", enabled)
                 self.assertTrue(self.flag.is_dir())
-                disabled = self.menu("C\n2\n0\n0\n", carto)
+                disabled = self.menu(f"{option}\n2\n0\n0\n", carto)
                 self.assertIn("Disable automatic clear", disabled)
                 self.assertFalse(self.flag.exists())
 

@@ -330,7 +330,7 @@ EOF
 }
 
 menu_maintenance() {
-    local last
+    local reset_option cache_option
     while :; do
         clear
         ui_heading 'MAINTENANCE AND RECOVERY'
@@ -347,33 +347,23 @@ menu_maintenance() {
         ui_menu_item 4 'Review installer update actions' "$update_state"
         if is_cartographer; then
             ui_menu_item 5 'PR Touch SAVE_CONFIG cleanup' "$(if is_prtouch_clean; then state_complete; else state_available; fi)"
-            ui_menu_item 6 'Factory reset and cleanup tools' "$(state_destructive)"
-            last=6
+            reset_option=6
         else
-            ui_menu_item 5 'Factory reset and cleanup tools' "$(state_destructive)"
-            last=5
+            reset_option=5
         fi
-        ui_menu_item C 'Page cache maintenance'
-        printf '\n  0. Back\n\nSelect [0-%s, C]: ' "$last"
+        cache_option=$((reset_option + 1))
+        ui_menu_item "$reset_option" 'Factory reset and cleanup tools' "$(state_destructive)"
+        ui_menu_item "$cache_option" 'Page cache maintenance'
+        printf '\n  0. Back\n\nSelect [0-%s]: ' "$cache_option"
         read_prompt c
         case "$c" in
-            c|C) menu_page_cache ;;
             1) menu_features ;;
             2) run_protected_firmware_restart ;;
             3) run_protected_klippy_code_restart ;;
             4) menu_update_results ;;
-            5)
-                if is_cartographer; then
-                    run_extra_name prtouch-cleanup
-                else
-                    menu_factory_reset
-                fi
-                ;;
-            6)
-                if is_cartographer; then
-                    menu_factory_reset
-                fi
-                ;;
+            "$cache_option") menu_page_cache ;;
+            "$reset_option") menu_factory_reset ;;
+            5) run_extra_name prtouch-cleanup ;;
             0|b|B|q|Q) return ;;
             *) ;;
         esac

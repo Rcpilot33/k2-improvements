@@ -1029,12 +1029,12 @@ menu_extras
             for model in ("F008","F012",""):
                 plus = model == "F008"
                 proc = subprocess.run([bash,"-c",script],cwd=ROOT,
-                    input=b"12\n1\ny\n2\n2\n4\n3\nn\n3\ny\n0\n0\n" if plus else b"12\n0\n",
+                    input=b"4\n1\ny\n2\n2\n4\n3\nn\n3\ny\n0\n0\n" if plus else b"12\n0\n",
                     env=dict(os.environ, INSTALLER_DIR=ROOT.as_posix(), CARTO=carto, K2_PRINTER_MODEL=model),
                     capture_output=True,timeout=12)
                 proc.stdout = proc.stdout.decode()
                 self.assertEqual(proc.returncode,0,(proc.stdout,proc.stderr))
-                self.assertEqual("12 Stock Chamber Camera Optimization" in proc.stdout,plus)
+                self.assertEqual("4 Stock Chamber Camera Optimization" in proc.stdout,plus)
                 self.assertEqual(proc.stdout.count("ACTION diagnostics"), int(plus))
                 self.assertEqual(proc.stdout.count("ACTION trial"), 0)
                 self.assertEqual(proc.stdout.count("ACTION install"), int(plus))

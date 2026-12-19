@@ -1,6 +1,6 @@
 # Stock Chamber Camera Optimization
 
-Choose **Optional extras > 12. Stock Chamber Camera Optimization**. This experimental K2 Plus extra runs continuously through viewing and printing. It can start after a power cycle. There is no two-minute limit on the installed service.
+Choose **Optional extras > 4. Stock Chamber Camera Optimization**. This experimental K2 Plus extra runs continuously through viewing and printing. It can start after a power cycle. There is no two-minute limit on the installed service.
 
 The normal Fluidd camera registration and WebRTC endpoint stay in place. The extra does not change Klipper, Moonraker, nozzle cameras or the printer configuration. It works independently of the stock probe or Cartographer selection. The menu is hidden on K2 Pro.
 
@@ -22,7 +22,7 @@ During startup the service waits for a firmware WebRTC listener before launching
 If diagnostics report a permission error reading `/proc/<pid>/exe`, pacing stopped during a process identity check. The service retries the full scan after 20 ms and again after 80 ms. If access remains denied it stops and attempts stock recovery. Check the recovery state and stock frame count before retrying. Existing installations receive this change through **Update installer / apply updates**.
 
 1. Leave the printer idle with heater targets off. Close camera viewers. Leave the installer open.
-2. Under **Optional extras > 12**, select **4. Camera diagnostics and last error**. This checks service and listener state without changing anything. Look for a running process and its PID, or a stopped service with its exit code. During startup, keep viewers closed and check again after the storage and printer checks finish. Startup and recovery errors from this version are kept separately until the next start or reboot. Previous versions may have lost the original error.
+2. Under **Optional extras > 4**, select **4. Camera diagnostics and last error**. This checks service and listener state without changing anything. Look for a running process and its PID, or a stopped service with its exit code. During startup, keep viewers closed and check again after the storage and printer checks finish. Startup and recovery errors from this version are kept separately until the next start or reboot. Previous versions may have lost the original error.
 3. Select **3. Recover stock video and remove pacing**. Confirm once. An absent pacing service is normal after a failed start. The installer can still restore the stock driver and remove a verified idle duplicate listener. It checks that one managed listener remains stable and stock frames advance before clearing pending recovery and removing the managed package.
 4. Reopen Fluidd and check for live motion. If recovery remains pending, use option 4 to check the reason. For a busy printer or connected viewer, clear that condition and retry option 3. If the camera identity or listener ownership cannot be verified, leave pacing off and save the diagnostics for review. Do not guess which process to stop or start a print while recovery is uncertain.
 

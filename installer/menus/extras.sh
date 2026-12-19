@@ -185,8 +185,7 @@ run_carto_plate_workflow() {
 }
 
 run_axis_twist_removal() {
-    # Recheck at selection time: ATC may have been removed since the menu was
-    # drawn, or the user may have entered the hidden legacy option number.
+    # ATC may have been removed since the menu was drawn.
     if ! has_legacy_axis_twist; then
         info 'Legacy Axis Twist was not detected; nothing to remove.'
         press_enter
@@ -404,84 +403,71 @@ menu_stock_chamber_camera() {
     done
 }
 
+# Register each visible action as it is printed. These local variables belong
+# to menu_extras and are reset on each redraw, including after ATC removal.
+extra_menu_item() {
+    extra_count=$((extra_count + 1))
+    extra_actions="$extra_actions $1"
+    ui_menu_item "$extra_count" "$2" "$3"
+}
+
 menu_extras() {
-    local chamber_option
+    local extra_count extra_actions carto c action index
     while :; do
+        extra_count=0
+        extra_actions=''
+        carto=no
+        if is_cartographer; then carto=yes; fi
         clear
         ui_heading 'OPTIONAL EXTRAS'
         printf '\n Hardware\n'
-        ui_menu_item 1 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
+        extra_menu_item r3men-bed 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
         printf '\n Camera\n'
-        ui_menu_item 2 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
-        ui_menu_item 11 '3DO nozzle camera controls' "$(extra_state 3do-camera)"
-        chamber_option=''
+        extra_menu_item nozzle-camera 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
+        extra_menu_item 3do-camera '3DO nozzle camera controls' "$(extra_state 3do-camera)"
         if chamber_camera_supported_model; then
-            ui_menu_item 12 'Stock Chamber Camera Optimization' "$(chamber_camera_action state)"
-            chamber_option=',12'
+            extra_menu_item stock-chamber-camera 'Stock Chamber Camera Optimization' "$(chamber_camera_action state)"
         fi
         printf '\n Print workflow\n'
-        ui_menu_item 3 'KAMP adaptive purge' "$(extra_state kamp-adaptive-purge)"
+        extra_menu_item kamp-adaptive-purge 'KAMP adaptive purge' "$(extra_state kamp-adaptive-purge)"
         if has_legacy_axis_twist; then
-            ui_menu_item 4 'Remove legacy Axis Twist' "$(c_yellow 'REMOVAL AVAILABLE')"
+            extra_menu_item axis-twist-removal 'Remove legacy Axis Twist' "$(c_yellow 'REMOVAL AVAILABLE')"
         fi
-        if is_cartographer; then
-            ui_menu_item 5 'Cartographer plate workflow' "$(carto_plate_workflow_state)"
-            ui_menu_item 6 'Global Carto Z Offsets' "$(extra_state global-touch-offsets)"
-            ui_menu_item 7 'Material Z Offsets' "$(extra_state material-z-offsets)"
-            printf '\n Security\n'
-            ui_menu_item 8 'Secure Auth' "$(extra_state secure-auth)"
-            printf '\n Nozzle-camera replacement\n'
-            ui_menu_item 9 'JimmyV AI / nozzle USB power protection' "$(if is_nozzle_usb_cartographer; then state_installed; else state_not_installed; fi)"
-            printf '\n Batch install\n'
-            ui_menu_item 10 'Install multiple optional extras'
-            printf '\n  0. Back\n\nSelect [0-11%s]: ' "$chamber_option"
+        if [ "$carto" = yes ]; then
+            extra_menu_item cartographer-plate-workflow 'Cartographer plate workflow' "$(carto_plate_workflow_state)"
+            extra_menu_item global-touch-offsets 'Global Carto Z Offsets' "$(extra_state global-touch-offsets)"
         else
-            ui_menu_item 5 'Plate-aware saved meshes' "$(extra_state plate-aware-mesh)"
-            ui_menu_item 6 'Global No-Carto Z Offsets' "$(extra_state global-prtouch-offsets)"
-            ui_menu_item 7 'Material Z Offsets' "$(extra_state material-z-offsets)"
-            printf '\n Security\n'
-            ui_menu_item 8 'Secure Auth' "$(extra_state secure-auth)"
-            printf '\n Batch install\n'
-            ui_menu_item 10 'Install multiple optional extras'
-            printf '\n  0. Back\n\nSelect [0-8,10,11%s]: ' "$chamber_option"
+            extra_menu_item plate-aware-mesh 'Plate-aware saved meshes' "$(extra_state plate-aware-mesh)"
+            extra_menu_item global-prtouch-offsets 'Global No-Carto Z Offsets' "$(extra_state global-prtouch-offsets)"
         fi
+        extra_menu_item material-z-offsets 'Material Z Offsets' "$(extra_state material-z-offsets)"
+        printf '\n Security\n'
+        extra_menu_item secure-auth 'Secure Auth' "$(extra_state secure-auth)"
+        if [ "$carto" = yes ]; then
+            printf '\n Nozzle-camera replacement\n'
+            extra_menu_item nozzle-usb-cartographer 'JimmyV AI / nozzle USB power protection' "$(if is_nozzle_usb_cartographer; then state_installed; else state_not_installed; fi)"
+        fi
+        printf '\n Batch install\n'
+        extra_menu_item batch 'Install multiple optional extras' ''
+        printf '\n  0. Back\n\nSelect [0-%s]: ' "$extra_count"
         read_prompt c
-        case "$c" in
-            10) run_extras_batch ;;
-            11) menu_3do_camera ;;
-            12) menu_stock_chamber_camera ;;
-            1) run_extra_name r3men-bed ;;
-            2) run_extra_name nozzle-camera ;;
-            3) run_extra_name kamp-adaptive-purge ;;
-            4) run_axis_twist_removal ;;
-            5)
-                if is_cartographer; then
-                    run_carto_plate_workflow
-                else
-                    run_extra_name plate-aware-mesh
-                fi
-                ;;
-            6)
-                if is_cartographer; then
-                    run_extra_name global-touch-offsets
-                else
-                    run_extra_name global-prtouch-offsets
-                fi
-                ;;
-            7)
-                if is_cartographer; then
-                    run_extra_name material-z-offsets
-                else
-                    run_extra_name material-z-offsets
-                fi
-                ;;
-            8)
-                run_extra_name secure-auth
-                ;;
-            9)
-                if is_cartographer; then
+        case "$c" in 0|b|B|q|Q) return ;; esac
+
+        # Only dispatch an action from the displayed list, never raw input.
+        index=0
+        for action in $extra_actions; do
+            index=$((index + 1))
+            [ "$c" = "$index" ] || continue
+            case "$action" in
+                batch) run_extras_batch ;;
+                3do-camera) menu_3do_camera ;;
+                stock-chamber-camera) menu_stock_chamber_camera ;;
+                axis-twist-removal) run_axis_twist_removal ;;
+                cartographer-plate-workflow) run_carto_plate_workflow ;;
+                nozzle-usb-cartographer)
+                    is_cartographer || break
                     show_feature_readme nozzle-usb-cartographer "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/README.md"
-                    migration_require_idle || continue
+                    migration_require_idle || break
                     if sh "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/install.sh"; then
                         if is_nozzle_usb_cartographer; then
                             migration_mark_component_current nozzle-usb-cartographer
@@ -491,11 +477,11 @@ menu_extras() {
                         fi
                     fi
                     press_enter
-                fi
-                ;;
-            0|b|B|q|Q) return ;;
-            *) ;;
-        esac
+                    ;;
+                *) run_extra_name "$action" ;;
+            esac
+            break
+        done
     done
 }
 

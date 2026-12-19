@@ -174,6 +174,11 @@ unavailable.
 | Install an optional feature | **Optional extras** | Shows its current state and runs only that installer. |
 | Repair a core component | **Maintenance and recovery → Core component installer** | Opens the advanced individual-component menu. |
 
+**Optional extras** numbers the visible choices in order within the grouped
+menu. Numbers can change with the printer model, probe setup or removal of
+legacy Axis Twist. Use the labels on the current screen. Batch install has
+its own numbered list.
+
 The guided installers run dependencies in order. Before each step, the menu
 checks the installed state and skips completed components. The final summary
 reports installed, skipped, and failed steps.
@@ -452,7 +457,8 @@ installation does not inherit the previous installation's migration state.
 
 ### Page cache maintenance
 
-Open **Maintenance and recovery > C. Page cache maintenance**. Option 1
+Open **Maintenance and recovery > Page cache maintenance** (7 with
+Cartographer, 6 with the stock probe). Option 1
 runs a single clear after confirmation. Option 2 turns automatic clearing
 on or off. It starts **off**. Enabling it does not run a clear immediately.
 
