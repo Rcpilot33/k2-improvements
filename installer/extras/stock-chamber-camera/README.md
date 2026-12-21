@@ -42,9 +42,9 @@ The reader releases the stock UVC binding only for this device, negotiates the s
 
 Pacing checks for usbfs mapping support before releasing stock video. Each capture session maps one 8 KiB USB buffer and submits one transfer at a time. The buffer leaves room beyond the camera's 5,120-byte payload for the USB short packet. The reader waits for completion before touching the data or reusing the buffer. The previous synchronous bulk read requested a fresh 16 KiB kernel buffer on every read. Linux still allocates smaller transfer bookkeeping objects.
 
-The worker reuses one frame assembly buffer up to the largest frame seen, capped at 1 MiB. The adapter writes only the current frame length into its existing slots. If mapping fails or a USB transfer fails, the worker follows stock recovery without retrying the old synchronous reader.
+The worker reuses one frame assembly buffer up to the largest frame seen, capped at 1 MiB. Only a third queued frame needs a temporary second buffer with the same cap. After delivery the reader keeps the larger buffer for reuse. The adapter writes only the current frame length into its existing slots. If mapping fails or a USB transfer fails, the worker follows stock recovery without retrying the old synchronous reader.
 
-After installation or **Update installer / apply updates**, option 4 should show **Reusing one mapped USB buffer and one frame buffer** while pacing is active. Check that the picture moves and option 2 shows advancing frames. To compare memory behavior, keep viewers and touchscreen state consistent and check the memory diagnostics through idle, print start, print end and cooldown. Compare the available 16 KiB and larger blocks and any allocation failures. This change does not compact memory or guarantee that other processes can allocate contiguous blocks.
+After installation or **Update installer / apply updates**, option 4 should show **Reusing one mapped USB buffer and a frame buffer** while pacing is active. Check that the picture moves and option 2 shows advancing frames. To compare memory behavior, keep viewers and touchscreen state consistent and check the memory diagnostics through idle, print start, print end and cooldown. Compare the available 16 KiB and larger blocks and any allocation failures. This change does not compact memory or guarantee that other processes can allocate contiguous blocks.
 
 ### Hybrid pacing
 
@@ -52,14 +52,21 @@ The continuous reader checks for another USB payload immediately after each fram
 
 A gap of at least 1.7 frame periods (about 113 ms at 15 fps) adds to the late count. A gap alone does not restart pacing. Each new frame must still have the next camera timestamp (a step of 65000 to 68000 microseconds, allowing wraparound) and an alternating frame ID. Missing data, device errors, a stalled consumer or 450 ms without frame progress stop capture.
 
-The reader delivers the first extra queued frame immediately. It holds a second extra frame until the very next USB response confirms an idle header within 20 ms of that frame's start at 15 fps. Further video data, a late confirmation or an ambiguous frame boundary stops the attempt. Only an established session with a recoverable timing failure can retry, as described below.
+The reader delivers the first extra queued frame immediately. It holds the second until it confirms the queue is empty. Normally the next read is an idle header within 20 ms of the second frame's start at 15 fps. Two additional cases can now finish without restarting video.
+
+- **Late idle header.** The next read must be a 12-byte stock idle header with the same timestamp and a toggled frame ID. It must arrive less than 6.67 ms (one tenth of a frame period) after the end of the second frame and less than half a frame period (about 33.3 ms) after its start.
+- **Third queued frame.** A full 5,120-byte stock payload with the next timestamp and frame ID must arrive within the original 20 ms. The reader holds both frames until the third has a consistent timestamp and frame ID, an explicit end and a matching stock idle header. The same one-tenth-period limit applies after the third frame ends. The half-period deadline still runs from the start of the second frame.
+
+A fourth queued frame, an ambiguous boundary or a missed deadline stops the attempt. Only an established session with a recoverable timing failure can retry, as described below.
+
+Options 2 and 4 show **Pairs confirmed late** (included in confirmed pairs) and **confirmed triples** (counted separately). Each counter advances only after successful delivery and resets when the reader restarts.
 
 Option 2 reports **Hybrid pacing, 2 ms polling**, the extra frame count, peak number queued, confirmed pairs, late frames, longest gap and slowest delivery. A late count can increase during normal recovery. Option 4 displays the active reader and any previous error. On a frame delivery failure the diagnostic includes up to eight recent frames, oldest first. Each group gives the host gap and previous delivery time in milliseconds, camera timestamp step in microseconds, empty response count and queue depth. No image data is included.
 
-If option 4 reports **No immediate idle header after two queued frames**, check the next USB read.
+If option 4 reports **No immediate idle header** after two or three queued frames, check the next USB read.
 
 - `next=payload` means more data arrived. `next=idle` means only a header arrived. Either read can be late (`late=1`).
-- `EOF_ms` measures the held frame from its start to its end. `probe_ms` measures the wait from that end to the next read. Their sum, `age_ms`, must stay below 20 ms at 15 fps. The reader checks the limit before rounding. `at` gives the monotonic time of the read in seconds.
+- `EOF_ms` measures the last held frame from its start to its end. `probe_ms` measures the wait from that end to the next read. `age_ms` always starts at the second queued frame. The reader checks the limits before rounding. `late=1` means the original 20 ms window has elapsed. `at` gives the monotonic time of the read in seconds.
 - `n` and `header` are the read and header lengths in bytes. `flags` gives the hexadecimal USB video flags. `toggle=1` means the frame ID changed. `step_us` gives the camera timestamp difference from the held frame, or `n/a` if the header lacks a complete timestamp.
 
 Existing compatible installations receive this reader through **Update installer / apply updates**. An unselected extra stays uninstalled. An installed package with automatic startup disabled stays disabled. If the update cannot finish stock recovery, follow **Recover from the menu**. After removal, select option 1 to opt back in when idle.

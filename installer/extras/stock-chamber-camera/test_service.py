@@ -659,6 +659,8 @@ class ContinuousTests(unittest.TestCase):
             try:
                 stream.delivered = 15
                 stream.confirmed_pairs = 3
+                stream.late_idle_pairs = 1
+                stream.confirmed_triples = 2
                 stream.counts.extra_frames = 7
                 stream.peak_queue = 2
                 report(stream)
@@ -675,6 +677,8 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(events[0]["reader"], "hybrid")
         self.assertEqual(events[0]["usb_buffer"], "mapped")
         self.assertEqual(events[0]["confirmed_pairs"], 3)
+        self.assertEqual(events[0]["late_idle_pairs"], 1)
+        self.assertEqual(events[0]["confirmed_triples"], 2)
         self.assertEqual(events[0]["extra_frames"], 7)
         self.assertEqual(events[0]["peak_queue"], 2)
         self.assertNotIn("cadence_empty", events[0])
@@ -684,7 +688,8 @@ class ContinuousTests(unittest.TestCase):
     def test_hybrid_reader_identified_in_performance_and_diagnostics(self):
         first = dict(at=10, since=0, frames=150)
         last = dict(at=15, since=0, frames=225, rtc=30, camera=16,
-                    reader="hybrid", usb_buffer="mapped", extra_frames=9, peak_queue=2, confirmed_pairs=3)
+                    reader="hybrid", usb_buffer="mapped", extra_frames=9, peak_queue=3,
+                    confirmed_pairs=3, late_idle_pairs=1, confirmed_triples=1)
         output = io.StringIO()
         with patch.object(service, "health", side_effect=[first, last, last]), \
                 patch.object(service.p, "system"), patch.object(service.p, "resources"), \
@@ -696,7 +701,8 @@ class ContinuousTests(unittest.TestCase):
             api.main()
         self.assertIn("Reusing one mapped USB buffer", output.getvalue())
         self.assertIn("Hybrid pacing, 2 ms polling", output.getvalue())
-        self.assertIn("Extra frames read: 9, peak queued: 2", output.getvalue())
+        self.assertIn("Extra frames read: 9, peak queued: 3", output.getvalue())
+        self.assertEqual(output.getvalue().count("Pairs confirmed late: 1, confirmed triples: 1"), 2)
         self.assertIn("Hybrid pacing active. Confirmed queued pairs: 3", output.getvalue())
         self.assertNotIn("Cadence adjustments", output.getvalue())
 
@@ -715,6 +721,7 @@ class ContinuousTests(unittest.TestCase):
             self.assertIn("Paced 15.00 fps", output.getvalue())
             self.assertEqual("Cadence adjustments" in output.getvalue(), updated)
             self.assertEqual("confirmed by an idle header: 3" in output.getvalue(), updated)
+            self.assertNotIn("confirmed triples", output.getvalue())
             if updated:
                 self.assertIn("7 after empty reads, 3 after sustained delay", output.getvalue())
                 self.assertIn("17.4 ms, peak extra frames queued 1", output.getvalue())
@@ -1081,7 +1088,7 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(self.init.read_bytes(), custom)
         self.control.assert_not_called()
 
-    def test_mapped_usb_and_save_recovery_packaged_for_fresh_and_existing_installs(self):
+    def test_camera_reader_and_save_recovery_packaged_for_fresh_and_existing_installs(self):
         def control(action):
             self.health.return_value = {"frames": 75} if action == "start" else None
         self.control.side_effect = control
@@ -1094,6 +1101,8 @@ class InstallationTests(unittest.TestCase):
             with zipfile.ZipFile(self.target) as package:
                 self.assertIn(b"def mapped_reader(", package.read("chamber_usb.py"))
                 self.assertIn(b"with p.mapped_reader(", package.read("__main__.py"))
+                self.assertIn(b"def probe_queue(", package.read("__main__.py"))
+                self.assertIn(b"confirmed_triples=stream.confirmed_triples", package.read("service.py"))
                 self.assertIn(b"raw_frames=True", package.read("service.py"))
                 self.assertIn(b"def wait_for_save_config(", package.read("service.py"))
                 self.assertIn(b"service.wait_for_save_config()", package.read("__main__.py"))

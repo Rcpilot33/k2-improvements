@@ -230,6 +230,7 @@ stock-chamber-camera-hybrid-v1|stock-chamber-camera|is_stock_chamber_camera|Use 
 stock-chamber-camera-save-config-v1|stock-chamber-camera|is_stock_chamber_camera|Resume chamber pacing after protected SAVE_CONFIG once Klipper and the motors are ready. Video may briefly restart
 stock-chamber-camera-queue-diagnostics-v1|stock-chamber-camera|is_stock_chamber_camera|Report whether more camera data or a late idle header stopped pacing after two queued frames. Video may briefly restart
 stock-chamber-camera-mapped-usb-v1|stock-chamber-camera|is_stock_chamber_camera|Reuse USB and frame buffers for chamber camera pacing. Video may briefly restart
+stock-chamber-camera-bounded-queue-v1|stock-chamber-camera|is_stock_chamber_camera|Handle late idle headers and short three-frame camera queues. Video may briefly restart
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

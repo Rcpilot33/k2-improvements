@@ -1,5 +1,5 @@
 """K2 chamber camera service and offline development diagnostics."""
-from collections import deque
+from collections import deque, namedtuple
 import contextlib
 import json
 import os
@@ -19,6 +19,7 @@ HEADER = struct.Struct("!4sIIIdd")  # tag, sequence, raw PTS, bytes, start, EOF
 LIMIT = 1024 * 1024
 SECONDS = 120
 PENDING = Path("/var/run/k2-chamber-pacing.pending")
+HeldFrame = namedtuple("HeldFrame", "buffer size number pts start eof")
 
 
 class TimingError(RuntimeError):
@@ -44,7 +45,9 @@ class Stream:
         self.elapsed_pts = self.peak_lag = self.peak_lead = 0
         self.queued = self.peak_queue = 0
         self.held_eof = None
+        self.held_second = None
         self.confirmed_pairs = 0
+        self.late_idle_pairs = self.confirmed_triples = 0
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
         self.frame_times = deque(maxlen=8)
         self.previous_empty = 0
@@ -103,18 +106,48 @@ class Stream:
                                 (c.start is None or stamp == c.frame_pts))
         return False
 
+    def probe_queue(self, buf, n, now):
+        """Validate the read after a held EOF. Return True for a late pair."""
+        c = self.counts
+        require(2 <= n < len(buf) and 2 <= buf[0] <= n and not buf[1] & 64,
+                "Invalid header after queued frames")
+        # A third frame never restarts the budget for draining the queue.
+        start = self.held_second.start if self.held_second else c.last_start
+        on_time = now < start + .3*c.period
+        if self.held_second is None and on_time and n == buf[0]:
+            return False
+        # Beyond the normal 20 ms window accept only an exact stock idle
+        # signature, promptly after EOF and within 33.3 ms of frame two.
+        if buf[0] == 12 and buf[1] == (0x8c | (1-c.fids[-1])):
+            stamp = struct.unpack_from("<I", buf, 2)[0]
+            if (n == 12 and stamp == self.last_pts and now < start + .5*c.period
+                    and now < self.held_eof + .1*c.period):
+                return self.held_second is None
+            step = (stamp - self.last_pts) & 0xffffffff
+            if (self.held_second is None and on_time and n == c.maximum == 5120
+                    and 65000 <= step <= 68000):
+                # Keep the complete second frame intact. The normal parser
+                # consumes this first payload of the third frame exactly once.
+                self.held_second = HeldFrame(self.frame, self.frame_size, c.frames,
+                                             self.last_pts, start, self.held_eof)
+                self.held_eof = None
+                self.frame, self.frame_size = bytearray(), 0
+                return False
+        raise TimingError(self.queue_failure(buf, n, now, now-start, not on_time))
+
     def feed(self, buf, n, now):
         c = self.counts
         require(0 <= n <= len(buf) and c.length + n <= c.maximum, "USB overrun")
+        late_pair = False
         if self.held_eof is not None:
-            # The very next read must prove the queue drained. Never append
-            # another payload to the complete frame held in self.frame.
-            require(2 <= n < len(buf) and 2 <= buf[0] <= n and not buf[1] & 64,
-                    "Invalid header after two queued frames")
-            age = now - c.last_start
-            on_time = age < .3*c.period
-            if n != buf[0] or not on_time:
-                raise TimingError(self.queue_failure(buf, n, now, age, not on_time))
+            late_pair = self.probe_queue(buf, n, now)
+        elif self.held_second is not None:
+            require_timing(now < self.held_second.start + .5*c.period,
+                           "Timed out reading third queued frame")
+            require(12 < n < len(buf) and buf[0] == 12 and
+                    buf[1] in (0x8c | c.fid, 0x8e | c.fid) and
+                    struct.unpack_from("<I", buf, 2)[0] == c.frame_pts,
+                    "Invalid third queued frame payload")
         offset = 0
         if not c.length and n:
             offset = buf[0]
@@ -144,11 +177,19 @@ class Stream:
                 extra_queued=c.extra_frames, recent=list(self.recent))))
         if c.frames != before:
             delay = self.deliver(now, checking, delay)
-        elif self.continuous and c.start is None and not c.length and n and n == offset:
-            if self.held_eof is not None:
-                self.publish(self.held_eof)
-                self.held_eof = None
+        elif self.held_eof is not None and not c.check_queue:
+            if self.held_second is not None:
+                self.write_frame(*self.held_second)
+            self.publish(self.held_eof)
+            self.held_eof = None
+            if self.held_second is not None:
+                if len(self.held_second.buffer) > len(self.frame):
+                    self.frame = self.held_second.buffer
+                self.held_second = None
+                self.confirmed_triples += 1
+            else:
                 self.confirmed_pairs += 1
+                self.late_idle_pairs += int(late_pair)
         if not c.check_queue:
             self.queued = 0
         return delay
@@ -162,10 +203,11 @@ class Stream:
         if flags & 4 and buf[0] >= 6:
             stamp = struct.unpack_from("<I", buf, 2)[0]
             step = (stamp - self.last_pts) & 0xffffffff
-        return ("No immediate idle header after two queued frames at frame %d | "
+        return ("No immediate idle header after %s queued frames at frame %d | "
                 "next=%s n=%d header=%d flags=%02x step_us=%s toggle=%d "
                 "EOF_ms=%.2f probe_ms=%.2f age_ms=%.2f late=%d at=%.6f" %
-                (c.frames, "payload" if n > buf[0] else "idle", n, buf[0], flags,
+                ("three" if self.held_second else "two", c.frames,
+                 "payload" if n > buf[0] else "idle", n, buf[0], flags,
                  step, (flags & 1) != c.fids[-1], (self.held_eof - c.last_start)*1000,
                  (now - self.held_eof)*1000, age*1000, late, now))
 
@@ -201,9 +243,9 @@ class Stream:
             # completed frame already requests an immediate queue probe.
             if gap >= 1.7*c.period:
                 self.late += 1
-            if self.queued == 2:
-                # The next read must confirm idle before this frame can be
-                # published. A pending FID change already has another payload.
+            if self.queued in (2, 3):
+                # Hold until idle. A pending FID change already has another
+                # payload and cannot be used to confirm an explicit EOF.
                 require_timing(not self.pending_boundary,
                                "Ambiguous boundary after two queued frames")
                 self.held_eof = now
@@ -223,11 +265,15 @@ class Stream:
 
     def publish(self, now):
         c = self.counts
+        self.write_frame(self.frame, self.frame_size, c.frames, self.last_pts, c.last_start, now)
+        self.frame_size = 0
+
+    def write_frame(self, buffer, size, number, pts, start_time, eof):
         # Only the synchronous camera adapter borrows this view. Diagnostic
         # clients keep their independently owned, timestamped K2CF records.
-        with memoryview(self.frame)[:self.frame_size] as payload:
+        with memoryview(buffer)[:size] as payload:
             record = payload if self.raw_frames else HEADER.pack(
-                b"K2CF", c.frames, self.last_pts, self.frame_size, c.last_start, now) + payload
+                b"K2CF", number, pts, size, start_time, eof) + payload
             if self.continuous:
                 start = time.monotonic()
                 self.sink(record)
@@ -236,7 +282,6 @@ class Stream:
             else:
                 self.sink(record)
         self.delivered += 1
-        self.frame_size = 0
 
 
 def send(fd, data):
@@ -305,7 +350,8 @@ def _sample(read, buf, stream, report):
                 raise failure(str(exc) + stream.timing_summary()) from exc
             raise
         if continuous:
-            if report and stream.delivered >= reported + 15 and stream.held_eof is None:
+            if (report and stream.delivered >= reported + 15
+                    and stream.held_eof is None and stream.held_second is None):
                 report(stream)
                 reported = stream.delivered
             if c.frames == 0:
@@ -677,9 +723,10 @@ def main():
         if paced:
             require(set(tasks) == {paced["rtc"]}, "Check WebRTC ownership during pacing")
             if paced.get("usb_buffer") == "mapped":
-                print("Reusing one mapped USB buffer and one frame buffer")
+                print("Reusing one mapped USB buffer and a frame buffer")
             if paced.get("reader") == "hybrid":
                 print("Hybrid pacing active. Confirmed queued pairs:", paced["confirmed_pairs"])
+                service.show_queue_recoveries(paced)
             print("Pacing active. Camera PID %d, frames delivered %d." %
                   (paced["camera"], paced["frames"]))
             return

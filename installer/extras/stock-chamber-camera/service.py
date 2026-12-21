@@ -302,6 +302,8 @@ def health_worker(check):
                                     max_gap_ms=round(stream.counts.max_gap*1000, 1),
                                     confirmed_boundaries=stream.confirmed_boundaries,
                                     confirmed_pairs=stream.confirmed_pairs,
+                                    late_idle_pairs=stream.late_idle_pairs,
+                                    confirmed_triples=stream.confirmed_triples,
                                     late=stream.late, max_delivery_ms=round(stream.max_sink_ms, 1)))
         except queue.Full:
             raise RuntimeError("Camera health check stalled") from None
@@ -458,6 +460,12 @@ def run_once(api, boot, *, retry=False):
                 HEALTH.unlink(missing_ok=True)
 
 
+def show_queue_recoveries(record):
+    if "confirmed_triples" in record:
+        print("Pairs confirmed late: %d, confirmed triples: %d" %
+              (record["late_idle_pairs"], record["confirmed_triples"]))
+
+
 def action(name, api):
     if name == "run":
         return run(api, sys.argv[2:] == ["boot"])
@@ -490,6 +498,7 @@ def action(name, api):
             print("Rapid two-frame recoveries after late reads: %d" % last["rapid_recoveries"])
         if "confirmed_pairs" in last:
             print("Queued pairs confirmed by an idle header: %d" % last["confirmed_pairs"])
+        show_queue_recoveries(last)
         if "cadence_empty" in last:
             print("Cadence adjustments: %d after empty reads, %d after sustained delay" %
                   (last["cadence_empty"], last["cadence_lag"]))

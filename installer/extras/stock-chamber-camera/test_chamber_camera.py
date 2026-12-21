@@ -538,6 +538,97 @@ class StreamTest(unittest.TestCase):
                 self.assertIn("late=%d" % (wait >= .020), str(exc.exception))
                 self.assertEqual((st.delivered, st.confirmed_pairs), (2, 0))
 
+    def held_pair(self, output, eof, fid=0, pts=133332, raw=False):
+        st = s.Stream(5120, PERIOD, lambda frame: output.append(bytes(frame)),
+                      continuous=True, raw_frames=raw)
+        feed(st, uvc(fid, pts=pts-133332), 9.950)
+        feed(st, uvc(1-fid, pts=pts-66666), 9.980)
+        feed(st, stock_packet(0x8c | fid, pts, b"sec"), 10.)
+        feed(st, stock_packet(0x8e | fid, pts, b"ond"), 10.+eof)
+        self.assertEqual(st.delivered, 2)
+        return st
+
+    def test_late_stock_idle_from_camera_diagnostics(self):
+        # RC1 frames 48142 and 258725, RC2 frame 38600. Times in ms.
+        for eof, age, flags in [(15.43, 20.74, 0x8c), (18.20, 20.78, 0x8d),
+                                (29.46, 30.53, 0x8c)]:
+            with self.subTest(age=age):
+                output = []
+                st = self.held_pair(output, eof/1000, 1-(flags & 1))
+                feed(st, stock_packet(flags, 133332), 10.+age/1000)
+                self.assertEqual((st.confirmed_pairs, st.late_idle_pairs, st.confirmed_triples),
+                                 (1, 1, 0))
+                self.assertEqual(output[-1][s.HEADER.size:], b"second")
+                self.assertEqual(s.HEADER.unpack_from(output[-1])[-1], 10.+eof/1000)
+                self.assertEqual(st.queued, 0)
+
+    def test_extended_pair_requires_prompt_exact_idle_and_shared_deadline(self):
+        idle = stock_packet(0x8d, 133332)
+        for eof, age, packet in [
+                (.030, .5*PERIOD, idle), (.015, .022, idle),
+                (.018, .021, stock_packet(0x8c, 133332)),
+                (.018, .021, stock_packet(0x8d, 133333)),
+                (.018, .021, stock_packet(0x8f, 133332)),
+                (.018, .021, stock_packet(0x8d, 199998, bytes(5108))),
+                (.005, .010, stock_packet(0x8d, 199998, bytes(5107))),
+                (.005, .010, stock_packet(0x8c, 199998, bytes(5108))),
+                (.005, .010, stock_packet(0x8d, 199998+2000, bytes(5108)))]:
+            with self.subTest(eof=eof, age=age, header=packet[:6]):
+                output = []
+                st = self.held_pair(output, eof)
+                with self.assertRaises(s.TimingError):
+                    feed(st, packet, 10.+age)
+                self.assertEqual((len(output), st.confirmed_pairs, st.late_idle_pairs), (2, 0, 0))
+
+    def test_rc2_third_payload_kept_once_and_published_in_order(self):
+        # Frame 114877 had a full payload at 10.09 ms. The rest of the
+        # third frame and its confirmation are simulated, including PTS wrap.
+        for raw in (False, True):
+            output = []
+            pts = 0xfffffff0
+            st = self.held_pair(output, .00547, pts=pts, raw=raw)
+            buf = bytearray(8192)
+            for age, flags, data in [(.01009, 0x8d, b"a"*5108), (.015, 0x8d, b"b"*5108),
+                                     (.028, 0x8f, b"tail"), (.031, 0x8c, b"")]:
+                self.assertEqual(len(output), 2)
+                packet = stock_packet(flags, pts+66666, data)
+                buf[:len(packet)] = packet
+                st.feed(buf, len(packet), 10.+age)
+            self.assertEqual((st.delivered, st.queued, st.peak_queue), (4, 0, 3))
+            self.assertEqual((st.confirmed_pairs, st.late_idle_pairs, st.confirmed_triples),
+                             (0, 0, 1))
+            self.assertIsNone(st.held_second)
+            self.assertIsNone(st.held_eof)
+            feed(st, uvc(4, b"next", pts=pts+133332), 10.070)
+            if not raw:
+                self.assertEqual(s.HEADER.unpack_from(output[2]),
+                                 (b"K2CF", 3, pts, 6, 10., 10.+.00547))
+                self.assertEqual(s.HEADER.unpack_from(output[3]),
+                                 (b"K2CF", 4, 66650, 10220, 10.01009, 10.028))
+            offset = 0 if raw else s.HEADER.size
+            self.assertEqual([r[offset:] for r in output[2:]],
+                             [b"second", b"a"*5108+b"b"*5108+b"tail", b"next"])
+
+    def test_invalid_third_or_fourth_frame_never_releases_either_held_frame(self):
+        eof = stock_packet(0x8f, 199998, b"tail")
+        idle = stock_packet(0x8c, 199998)
+        for reads in [
+                [(.015, b"")], [(.015, idle)], [(.015, stock_packet(0x8f, 199998))],
+                [(.015, stock_packet(0x8e, 199998, b"x"))],
+                [(.015, stock_packet(0x8f, 199999, b"x"))],
+                [(.015, stock_packet(0xcf, 199998, b"x"))],
+                [(.034, eof)], [(.031, eof), (.034, idle)], [(.015, eof), (.022, idle)],
+                [(.015, eof), (.016, b"\x02\x00")],
+                [(.015, eof), (.016, stock_packet(0x8c, 266664, bytes(5108)))]]:
+            with self.subTest(age=reads[-1][0], header=reads[-1][1][:6]):
+                output = []
+                st = self.held_pair(output, .00547)
+                feed(st, stock_packet(0x8d, 199998, bytes(5108)), 10.01009)
+                with self.assertRaises(RuntimeError):
+                    for age, packet in reads:
+                        feed(st, packet, 10.+age)
+                self.assertEqual((len(output), st.confirmed_pairs, st.confirmed_triples), (2, 0, 0))
+
     def test_ambiguous_second_queued_boundary_is_never_published(self):
         st = s.Stream(5120, PERIOD, Mock(), continuous=True)
         feed(st, uvc(0), 10)
