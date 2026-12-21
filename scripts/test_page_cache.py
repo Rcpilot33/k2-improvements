@@ -133,6 +133,36 @@ class PageCacheTest(unittest.TestCase):
             cache.clear_once(True, stop)
             self.assertFalse(self.drop.exists())
 
+    def test_verify_rejects_missing_or_old_running_timer(self):
+        for interval in (None, 1800, 900):
+            status = dict(monitor=True, batching=True, print_buffer=None)
+            if interval is not None:
+                status["idle_interval"] = interval
+            cache.urlopen.return_value = reply(k2_memory=status)
+            with self.subTest(interval=interval):
+                if interval == 900:
+                    cache.verify()
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "running idle interval"):
+                        cache.verify()
+
+    def test_idle_timer_first_deadline_and_repeat(self):
+        now = [1230]
+        attempts = []
+        class Clock:
+            def wait(self, seconds):
+                now[0] += seconds
+                return now[0] > 3030
+        def action(managed, stop):
+            attempts.append(now[0])
+            return True
+        with patch.object(cache, "enabled", return_value=True), \
+                patch.object(cache, "last_clear", return_value=0), \
+                patch.object(cache.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(cache, "locked_clear", side_effect=action):
+            cache.monitor(Clock(), lambda: True)
+        self.assertEqual(attempts, [2130, 3030])
+
     def test_timer_defers_coalesces_and_honors_manual_clear(self):
         now = [0]
         attempts = []
@@ -150,7 +180,7 @@ class PageCacheTest(unittest.TestCase):
                 patch.object(cache.time, "monotonic", side_effect=lambda: now[0]), \
                 patch.object(cache, "locked_clear", side_effect=action):
             cache.monitor(Clock(), lambda: now[0] >= 5400)
-        self.assertEqual(attempts, [5400, 5410, 9000])
+        self.assertEqual(attempts, [5400, 5410, 6310, 8100, 9000])
 
     def test_offline_or_sync_error_leaves_cache_untouched(self):
         cache.urlopen.side_effect = [TimeoutError(), reply()]
@@ -419,6 +449,8 @@ menu_maintenance
             option = 7 if carto else 6
             output = self.menu(f"{option}\n1\nn\n\n0\n0\n", carto, "F008")
             self.assertIn(f"{option}. Memory management", output)
+            self.assertIn("Automatic idle clear (15 minutes)", output)
+            self.assertIn("Clear during printing (15 minutes)", output)
             self.assertNotIn("called", output)
             self.assertFalse(state.exists())
         (state / "selected").mkdir(parents=True)

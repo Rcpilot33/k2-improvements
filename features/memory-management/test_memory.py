@@ -80,7 +80,7 @@ class Fixture(unittest.TestCase):
         state = self.root / "memory"
         state.mkdir()
         # Load the shipped helper at each ready event. Its first deadline
-        # is 30 minutes away, and disconnect wakes it without a cache drop.
+        # is 15 minutes away, and disconnect wakes it without a cache drop.
         (state / "page_cache.py").write_bytes(
             (configure.ROOT / "scripts/page_cache.py").read_bytes())
         with patch.object(mm, "STATE", state):
@@ -93,6 +93,7 @@ class Fixture(unittest.TestCase):
                     time.sleep(.01)
                 self.assertTrue(active.get_status(1.)["batching"])
                 self.assertTrue(active.get_status(11.)["monitor"])
+                self.assertEqual(active.get_status(11.)["idle_interval"], 900)
                 self.assertEqual(active.get_status(11.)["quiet_seconds"], 10.)
                 for args in ((10., 21., False), (22., 21., True)):
                     tool.check_busy.return_value = args

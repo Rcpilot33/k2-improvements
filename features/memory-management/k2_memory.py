@@ -135,6 +135,7 @@ class MemoryManagement:
         self.batch = self.worker = self.timer = None
         self.stop = threading.Event()
         self.helper_ready = False
+        self.idle_interval = None
         self.motion_available = False
         self.quiet_since = None
         self.print_job = self.print_buffer = None
@@ -193,6 +194,7 @@ class MemoryManagement:
     def get_status(self, eventtime):
         self.sample(eventtime)
         return {"batching": bool(self.batch and self.batch.active),
+                "idle_interval": self.idle_interval,
                 "print_buffer": self.print_buffer,
                 "monitor": bool(self.helper_ready and self.motion_available
                                 and self.worker and self.worker.is_alive()
@@ -208,6 +210,7 @@ class MemoryManagement:
             spec = importlib.util.spec_from_file_location("k2_cache_helper", str(path))
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
+            self.idle_interval = helper.INTERVAL
             self.helper_ready = True
             helper.monitor(self.stop, lambda: self.quiet_since is not None,
                            lambda: self.print_job)

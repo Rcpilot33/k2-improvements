@@ -24,12 +24,19 @@ class MemoryUpgrade(unittest.TestCase):
                 path = base / name
                 path.parent.mkdir(exist_ok=True, parents=True)
                 path.write_bytes((ROOT / name).read_bytes().replace(b"/tmp/k2-", b"$TEST_DIR/k2-"))
-            (base / "scripts/page_cache.py").write_bytes(b'''
-import os
+            # Exercise the shipped verifier against a simulated running worker.
+            helper = (ROOT / "scripts/page_cache.py").read_bytes()
+            stub = b'''
+import io
 def require_idle(): pass
-if __name__ == "__main__":
-    raise SystemExit(int(os.environ["FAIL_VERIFY"]))
-''')
+def urlopen(*args, **kwargs):
+    worker = dict(monitor=True, batching=True, print_buffer=None,
+                  idle_interval=1800 if os.environ["FAIL_VERIFY"] == "1" else 900)
+    return io.StringIO(json.dumps({"result": {"status": {"k2_memory": worker}}}))
+'''
+            entry = b'if __name__ == "__main__":'
+            self.assertIn(entry, helper)
+            (base / "scripts/page_cache.py").write_bytes(helper.replace(entry, stub + entry))
             (base / "scripts/klippy_code_restart.sh").write_bytes(b'''
 echo restart >> "$TEST_DIR/restarts"
 test "$FAIL_RESTART" = 0
@@ -54,7 +61,7 @@ K2_PRINTER_MODEL=F008
 fw=1.1.8.0
 detect_printer_fw() { echo "$fw"; }
 migration_catalog | awk -F'|' '$2=="memory-management"' > entries
-test "$(wc -l < entries)" -eq 2
+test "$(wc -l < entries)" -eq 3
 migration_catalog() { cat entries; }
 echo prior-id > "$MIGRATION_COMPLETED"
 echo memory-management > "$MIGRATION_INSTALLED_SNAPSHOT"
@@ -66,6 +73,8 @@ is_memory_management
 test -z "$(migration_pending_components)"
 test ! -e state/memory-management/print-enabled
 grep -qx k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED"
+grep -qx k2-plus-memory-idle-clear-v3 "$MIGRATION_COMPLETED"
+grep -qx 'INTERVAL = 900' state/memory-management/page_cache.py
 test "$(wc -l < restarts)" -eq 1
 test -d state/clear-page-cache-after-restart
 mkdir state/memory-management/disabled
@@ -91,17 +100,34 @@ FAIL_VERIFY=1
 if migration_apply_components plan; then exit 14; fi
 test "$(migration_pending_components)" = memory-management
 if grep -qx k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED"; then exit 16; fi
+if grep -qx k2-plus-memory-idle-clear-v3 "$MIGRATION_COMPLETED"; then exit 18; fi
 FAIL_VERIFY=0
 migration_apply_components plan
 test -z "$(migration_pending_components)"
 is_memory_management
 test ! -e state/memory-management/print-enabled
 mkdir state/memory-management/print-enabled
+# Existing users who already completed both earlier migrations still get v3.
+printf '%s\n' prior-id k2-plus-memory-management-v1 k2-plus-memory-print-clear-v2 > "$MIGRATION_COMPLETED"
+sed 's/^INTERVAL = 900$/INTERVAL = 1800/' scripts/page_cache.py > state/memory-management/page_cache.py
+test "$(migration_pending_entries | cut -d'|' -f1)" = k2-plus-memory-idle-clear-v3
+test "$(migration_pending_components)" = memory-management
+FAIL_VERIFY=1
+if migration_apply_components plan; then exit 19; fi
+test "$(migration_pending_components)" = memory-management
+FAIL_VERIFY=0
+migration_apply_components plan
+grep -qx 'INTERVAL = 900' state/memory-management/page_cache.py
+test -d state/clear-page-cache-after-restart
+test -d state/memory-management/disabled
+test -d state/memory-management/print-enabled
+test -z "$(migration_pending_components)"
 migration_repair_component memory-management || exit 17
 test -d state/memory-management/print-enabled
 migration_mark_component_current memory-management
 test "$(grep -c k2-plus-memory-management-v1 "$MIGRATION_COMPLETED")" -eq 1
 test "$(grep -c k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED")" -eq 1
+test "$(grep -c k2-plus-memory-idle-clear-v3 "$MIGRATION_COMPLETED")" -eq 1
 test -z "$(migration_pending_components)"
 grep -qx prior-id "$MIGRATION_COMPLETED"
 test -d state/memory-management/disabled

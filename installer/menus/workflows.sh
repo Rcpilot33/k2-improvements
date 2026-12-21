@@ -377,7 +377,7 @@ menu_memory_management() {
         clear
         ui_heading 'MEMORY MANAGEMENT'
         printf '\n  %-43s %s\n' 'Log batching and motion monitor' "$package"
-        printf '  %-43s %s\n' 'Automatic idle clear (30 minutes)' "$timer"
+        printf '  %-43s %s\n' 'Automatic idle clear (15 minutes)' "$timer"
         printf '  %-43s %s\n' 'Clear during printing (15 minutes)' "$printing"
         printf '  %-43s %s\n\n' 'Clear after successful protected restarts' "$restart"
         cat <<'EOF'

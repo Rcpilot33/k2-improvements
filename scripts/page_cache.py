@@ -19,7 +19,7 @@ QUERY = ("http://127.0.0.1:7125/printer/objects/query?webhooks=state"
 HEATERS = ("extruder", "heater_bed", "heater_generic chamber_heater")
 STATE = Path("/mnt/UDISK/root/.k2-improvements/installer-state/updater/memory-management")
 HISTORY = Path("/var/run/k2-memory-history")
-INTERVAL = 1800
+INTERVAL = 900
 PRINT_INTERVAL = 900
 KLIPPY_LOG = Path("/mnt/UDISK/printer_data/logs/klippy.log")
 EXTRA = "&k2_memory&motion_report=live_velocity,live_extruder_velocity"
@@ -286,6 +286,16 @@ def diagnostics():
             print(line)
 
 
+def verify():
+    with urlopen(QUERY + EXTRA, timeout=3) as response:
+        state = json.load(response)["result"]["status"]["k2_memory"]
+    if (state["monitor"] is not True or state["batching"] is not True
+            or "print_buffer" not in state):
+        raise RuntimeError("memory management did not start")
+    if state.get("idle_interval") != INTERVAL:
+        raise RuntimeError("running idle interval does not match the installed helper")
+
+
 def main():
     model = subprocess.check_output(["get_sn_mac.sh", "model"], timeout=3).strip()
     if model not in (b"F008", b"F012"):
@@ -303,11 +313,7 @@ if __name__ == "__main__":
             print("Uptime (s), time, source, 16 KiB capacity before -> after")
             print("\n".join(history()) or "No verified clears this boot.")
         elif sys.argv[1:] == ["--verify"]:
-            with urlopen(QUERY + EXTRA, timeout=3) as response:
-                state = json.load(response)["result"]["status"]["k2_memory"]
-            if (state["monitor"] is not True or state["batching"] is not True
-                    or "print_buffer" not in state):
-                raise RuntimeError("memory management did not start")
+            verify()
         else:
             sys.exit("Unknown page cache operation")
     except (OSError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError, ValueError) as exc:

@@ -464,7 +464,7 @@ the page cache submenu on that firmware. An installer update alone leaves
 the option uninstalled. Keep the printer idle with heater targets at zero
 for installation and removal. Both perform a protected Klipper restart.
 
-1. **Install or update** enables Klipper log batching and a 30-minute idle
+1. **Install or update** enables Klipper log batching and a 15-minute idle
    clear unless previously disabled. It keeps the protected restart setting.
 2. **Statistics** shows the current Normal-zone block counts and capacity.
 3. **Clear once** requests one guarded clear.
@@ -488,7 +488,7 @@ other messages to the stock handler immediately. Batches are limited to
 4 KiB with target waits of 100 ms for INFO and 10 ms for paired diagnostics.
 An abrupt power loss can lose the last buffered records.
 
-The first idle clear is due 30 minutes after Klipper starts. An idle,
+The first idle clear is due 15 minutes after Klipper starts. An idle,
 manual or protected restart clear resets that interval. All three require
 ten quiet seconds with no active or paused print, pending motion, busy
 G-code handler or probing. Manual heating is allowed. Printing clears
@@ -512,10 +512,11 @@ last check. Rebuilding cache can briefly increase CPU and disk activity.
 This experiment does not guarantee defragmentation or prevent OOMs.
 The independent memory diagnostics recorder and camera options are unchanged.
 For an existing installation, use **Update installer / apply updates**
-while idle and apply the recommended Memory management refresh. It
-performs a protected restart and verifies the updated worker. Check
-for **Active** before enabling option 8. The upgrade preserves existing
-settings and leaves printing clears off until you opt in.
+while idle with heater targets at zero and apply the recommended Memory
+management refresh. It changes the idle interval from 30 to 15 minutes,
+performs a protected restart and verifies the running timer. Check for
+**Active** and **Automatic idle clear (15 minutes)**. Disabled idle clearing
+stays disabled. Printing and protected restart preferences are unchanged.
 
 ### Page cache maintenance on other supported firmware
 
