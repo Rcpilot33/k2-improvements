@@ -235,6 +235,24 @@ memory_diagnostics_selected() {
     grep -qxF '[include memory_diagnostics.cfg]' \
         "$PRINTER_CFG_DIR/custom/main.cfg" 2>/dev/null
 }
+memory_management_supported() {
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] && [ "$(detect_printer_fw)" = 1.1.8.0 ]
+}
+
+memory_management_selected() {
+    [ -d "$MIGRATION_STATE_DIR/memory-management/selected" ]
+}
+
+memory_management_configure() {
+    memory_management_supported || return 1
+    "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/features/memory-management/configure.py" \
+        "$1" "$PRINTER_CFG_DIR" "$KLIPPER_DIR" "$MIGRATION_STATE_DIR/memory-management"
+}
+
+is_memory_management() {
+    memory_management_selected && memory_management_configure check
+}
+
 is_memory_diagnostics() {
     local klipper_dir="${KLIPPER_DIR:-${HOME:-/mnt/UDISK/root}/klipper}"
     [ -e "$PRINTER_CFG_DIR/custom/memory_diagnostics.cfg" ] &&

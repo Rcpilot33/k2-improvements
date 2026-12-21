@@ -455,7 +455,49 @@ so they do not block later updates.
 Factory-reset workflows clear the updater completion records so a replacement
 installation does not inherit the previous installation's migration state.
 
-### Page cache maintenance
+### Memory management (experimental K2 Plus option)
+
+On K2 Plus firmware **1.1.8.0**, open **Maintenance and recovery → Memory
+management** (7 with Cartographer, 6 with the stock probe). This replaces
+the page cache submenu on that firmware. An installer update alone leaves
+the option uninstalled. Keep the printer idle with heater targets at zero
+for installation and removal. Both perform a protected Klipper restart.
+
+1. **Install or update** enables Klipper log batching and a 30-minute idle
+   clear unless previously disabled. It keeps the protected restart setting.
+2. **Statistics** shows the current Normal-zone block counts and capacity.
+3. **Clear once** requests one guarded clear.
+4. **Automatic idle clearing** turns the timer on or off independently.
+5. **Protected restart clearing** controls the one-time clear after the
+   final firmware reset and motor readiness, including protected SAVE_CONFIG.
+6. **History** shows the last 20 verified managed clears this boot.
+7. **Uninstall** removes the timer and log batching. The two preferences
+   are retained. To stop restart clears as well, turn off option 5.
+
+The Klipper extra loads on each power cycle, host restart and firmware
+restart. It batches selected repetitive INFO records and matching CFS
+diagnostics, including while printing. It keeps record order and hands
+other messages to the stock handler immediately. Batches are limited to
+4 KiB with target waits of 100 ms for INFO and 10 ms for paired diagnostics.
+An abrupt power loss can lose the last buffered records.
+
+The first scheduled clear is due 30 minutes after Klipper starts. Each
+successful managed clear resets the interval. A print, pause, pending move,
+busy G-code handler, probing or uncertain status blocks clearing. Stationary
+manual heating is allowed. The helper requires ten quiet seconds and checks
+again after syncing. Scheduled clears also wait for at least 64 MiB in
+Buffers, less than 4 MiB dirty and no active writeback. Eligibility is
+rechecked every ten seconds while overdue. Only one clear is pending, even
+after a long print. No separate UDISK flush runs.
+
+These checks sample printer activity. A new move could start after the
+last check. Rebuilding cache can briefly increase CPU and disk activity.
+This experiment does not guarantee defragmentation or prevent OOMs.
+The independent memory diagnostics recorder and camera options are unchanged.
+Use **Update installer / apply updates** to refresh an installed package.
+After a restart, confirm **Active** in Memory management before testing.
+
+### Page cache maintenance on other supported firmware
 
 Open **Maintenance and recovery > Page cache maintenance** (7 with
 Cartographer, 6 with the stock probe). Option 1

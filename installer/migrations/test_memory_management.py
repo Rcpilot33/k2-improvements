@@ -1,0 +1,108 @@
+"""Run the real updater against a disposable K2 configuration and fake restart."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+BASH = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
+
+
+@unittest.skipUnless(Path(BASH).is_file(), "bash required")
+class MemoryUpgrade(unittest.TestCase):
+    def test_install_retry_and_remove(self):
+        with tempfile.TemporaryDirectory(prefix="k2-memory-management-") as d:
+            base = Path(d)
+            for name in ("installer/menus/update.sh", "installer/detect/features.sh",
+                         "installer/menus/workflows.sh", "installer/migrations/catalog.sh",
+                         "features/memory-management/configure.py",
+                         "features/memory-management/k2_memory.py", "scripts/ensure_included.py"):
+                path = base / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_bytes((ROOT / name).read_bytes().replace(b"/tmp/k2-", b"$TEST_DIR/k2-"))
+            (base / "scripts/page_cache.py").write_bytes(b'''
+import os
+def require_idle(): pass
+if __name__ == "__main__":
+    raise SystemExit(int(os.environ["FAIL_VERIFY"]))
+''')
+            (base / "scripts/klippy_code_restart.sh").write_bytes(b'''
+echo restart >> "$TEST_DIR/restarts"
+test "$FAIL_RESTART" = 0
+''')
+            env = dict(os.environ, TEST_DIR=base.as_posix(), K2_PYTHON=Path(sys.executable).as_posix())
+            run = subprocess.run([BASH, "-c", r'''
+set -eu
+export INSTALLER_DIR="$TEST_DIR" MIGRATION_STATE_DIR="$TEST_DIR/state"
+export KLIPPER_DIR="$TEST_DIR/klipper" PRINTER_CFG_DIR="$TEST_DIR/config"
+export FAIL_RESTART=0 FAIL_VERIFY=0
+mkdir -p state/clear-page-cache-after-restart config/custom klipper/klippy/extras
+echo '# custom' > config/printer.cfg
+. installer/detect/features.sh
+. installer/migrations/catalog.sh
+. installer/menus/update.sh
+. installer/menus/workflows.sh
+migration_require_idle() { return 0; }
+info() { echo "$*"; }
+warn() { echo "$*" >&2; }
+c_green() { echo "$*"; }
+K2_PRINTER_MODEL=F008
+fw=1.1.8.0
+detect_printer_fw() { echo "$fw"; }
+migration_catalog | awk -F'|' '$2=="memory-management"' > entries
+test "$(wc -l < entries)" -eq 1
+migration_catalog() { cat entries; }
+echo prior-id > "$MIGRATION_COMPLETED"
+echo memory-management > "$MIGRATION_INSTALLED_SNAPSHOT"
+echo memory-management > plan
+test -z "$(migration_pending_components)"
+if migration_repair_component memory-management; then exit 10; fi
+memory_management_change install
+is_memory_management
+test -z "$(migration_pending_components)"
+test "$(wc -l < restarts)" -eq 1
+test -d state/clear-page-cache-after-restart
+mkdir state/memory-management/disabled
+echo prior-id > "$MIGRATION_COMPLETED"
+echo '# older package' > state/memory-management/page_cache.py
+for model in F012 F021; do
+    K2_PRINTER_MODEL="$model"
+    test -z "$(migration_pending_components)"
+    if migration_repair_component memory-management; then exit 11; fi
+done
+K2_PRINTER_MODEL=F008
+fw=unknown
+test -z "$(migration_pending_components)"
+if migration_repair_component memory-management; then exit 12; fi
+grep -q older state/memory-management/page_cache.py
+fw=1.1.8.0
+test "$(migration_pending_components)" = memory-management
+FAIL_RESTART=1
+if migration_apply_components plan; then exit 13; fi
+test "$(migration_pending_components)" = memory-management
+FAIL_RESTART=0
+FAIL_VERIFY=1
+if migration_apply_components plan; then exit 14; fi
+test "$(migration_pending_components)" = memory-management
+FAIL_VERIFY=0
+migration_apply_components plan
+test -z "$(migration_pending_components)"
+is_memory_management
+migration_mark_component_current memory-management
+test "$(grep -c k2-plus-memory-management-v1 "$MIGRATION_COMPLETED")" -eq 1
+grep -qx prior-id "$MIGRATION_COMPLETED"
+test -d state/memory-management/disabled
+test "$(grep -c k2_memory.cfg config/custom/main.cfg)" -eq 1
+memory_management_change remove
+test ! -e klipper/klippy/extras/k2_memory.py
+test -d state/clear-page-cache-after-restart
+test -d state/memory-management/disabled
+echo prior-id > "$MIGRATION_COMPLETED"
+test -z "$(migration_pending_components)"
+if migration_repair_component memory-management; then exit 15; fi
+'''], cwd=base, env=env, capture_output=True, text=True, timeout=90)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

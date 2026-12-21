@@ -80,6 +80,78 @@ class PageCacheTest(unittest.TestCase):
                     self.assertEqual(cache.os.sync.call_count, int(after))
                     self.assertFalse(self.drop.exists())
 
+    def managed(self, **changes):
+        defaults = dict(k2_memory=dict(stationary=True, quiet_seconds=11, monitor=True,
+                                       batching=True),
+                        motion_report=dict(live_velocity=0., live_extruder_velocity=0.),
+                        heater_bed=dict(target=100), extruder=dict(target=250),
+                        **{"heater_generic chamber_heater": {"target": 50}})
+        defaults.update(changes)
+        return reply(**defaults)
+
+    def test_managed_preheat_is_allowed_and_history_resets_deadline(self):
+        with patch.object(cache, "HISTORY", cache.PROC / "history"), \
+                patch.object(cache, "page_drops", side_effect=[4, 5]), \
+                patch.object(cache.time, "monotonic", return_value=1200.):
+            cache.urlopen.side_effect = [self.managed(), self.managed()]
+            self.assertTrue(cache.clear_once(True))
+            self.assertEqual(cache.last_clear(), 1200.)
+            self.assertEqual(self.drop.read_text(), "1\n")
+            for _ in range(40):
+                cache.record(100, 200, "scheduled")
+            self.assertEqual(len(cache.history()), 20)
+
+    def test_managed_rechecks_every_guard_after_sync(self):
+        for change in (dict(motion_report=dict(live_velocity=1, live_extruder_velocity=0)),
+                       dict(motion_report=dict(live_velocity=0, live_extruder_velocity=-2)),
+                       dict(k2_memory={}), dict(motion_report={}),
+                       dict(k2_memory=dict(stationary=False, quiet_seconds=12, monitor=True, batching=True)),
+                       dict(k2_memory=dict(stationary=True, quiet_seconds=9, monitor=True, batching=True)),
+                       dict(print_stats=dict(state="printing")), dict(pause_resume=dict(is_paused=True)),
+                       dict(virtual_sdcard=dict(is_active=True)), dict(idle_timeout=dict(state="Printing"))):
+            cache.urlopen.side_effect = [self.managed(), self.managed(**change)]
+            with self.assertRaises((RuntimeError, KeyError)):
+                cache.clear_once(True)
+            self.assertFalse(self.drop.exists())
+
+    def test_scheduled_guard_and_shutdown_during_sync(self):
+        from threading import Event
+        stop = Event()
+        mem = cache.PROC / "meminfo"
+        with patch.object(cache, "STATE", cache.PROC), \
+                patch.object(cache, "HISTORY", cache.PROC / "history"), \
+                patch.object(cache.time, "monotonic", return_value=4000.):
+            (cache.PROC / "selected").mkdir()
+            for dirty, writeback, buffers in [(4096, 0, 70000), (0, 1, 70000), (0, 0, 50000)]:
+                mem.write_text(f"Dirty: {dirty} kB\nWriteback: {writeback} kB\nBuffers: {buffers} kB\n")
+                with self.assertRaises(RuntimeError):
+                    cache.clear_once(True, stop)
+            cache.os.sync.assert_not_called()
+            mem.write_text("Dirty: 0 kB\nWriteback: 0 kB\nBuffers: 70000 kB\n")
+            cache.urlopen.side_effect = [self.managed(), self.managed()]
+            cache.os.sync.side_effect = stop.set
+            cache.clear_once(True, stop)
+            self.assertFalse(self.drop.exists())
+
+    def test_timer_defers_coalesces_and_honors_manual_clear(self):
+        now = [0]
+        attempts = []
+        class Clock:
+            def wait(self, seconds):
+                now[0] += seconds
+                return now[0] > 9010
+        def action(managed, stop):
+            attempts.append(now[0])
+            if len(attempts) == 1:
+                raise RuntimeError("writeback")
+            return True
+        with patch.object(cache, "enabled", return_value=True), \
+                patch.object(cache, "last_clear", side_effect=lambda: 7200 if now[0] >= 7200 else 0), \
+                patch.object(cache.time, "monotonic", side_effect=lambda: now[0]), \
+                patch.object(cache, "locked_clear", side_effect=action):
+            cache.monitor(Clock(), lambda: now[0] >= 5400)
+        self.assertEqual(attempts, [5400, 5410, 9000])
+
     def test_offline_or_sync_error_leaves_cache_untouched(self):
         cache.urlopen.side_effect = [TimeoutError(), reply()]
         cache.os.sync.side_effect = OSError("sync failed")
@@ -117,10 +189,12 @@ export MIGRATION_STATE_DIR="$PWD/state"
         self.assertEqual(run.returncode == 0, success, run.stdout)
         return run.stdout.decode()
 
-    def menu(self, answers, carto):
+    def menu(self, answers, carto, model="F012"):
         return self.shell(r"""
 . "$INSTALLER_DIR/installer/lib/common.sh"
+. "$INSTALLER_DIR/installer/detect/features.sh"
 . "$INSTALLER_DIR/installer/menus/workflows.sh"
+detect_printer_fw() { echo 1.1.8.0; }
 clear() { :; }
 migration_pending_component_count() { echo 0; }
 is_cartographer() { test "$CARTO" = 1; }
@@ -129,7 +203,24 @@ menu_factory_reset() { echo "OPEN_RESET"; }
 run_extra_name() { echo "EXTRA $1"; }
 python3() { echo "called $*"; }
 menu_maintenance
-""", answers, CARTO=str(int(carto)))
+""", answers, CARTO=str(int(carto)), K2_PRINTER_MODEL=model)
+
+    def test_plus_memory_menu_and_independent_persistent_modes(self):
+        state = self.base / "state/memory-management"
+        for carto in (False, True):
+            option = 7 if carto else 6
+            output = self.menu(f"{option}\n1\nn\n\n0\n0\n", carto, "F008")
+            self.assertIn(f"{option}. Memory management", output)
+            self.assertNotIn("called", output)
+            self.assertFalse(state.exists())
+        (state / "selected").mkdir(parents=True)
+        output = self.menu("7\n4\ny\n\n5\ny\n\n0\n0\n", True, "F008")
+        self.assertIn("Enable automatic idle clearing", output)
+        self.assertTrue((state / "disabled").is_dir())
+        self.assertTrue(self.flag.is_dir())
+        self.menu("7\n4\ny\n\n0\n0\n", True, "F008")
+        self.assertFalse((state / "disabled").exists())
+        self.assertTrue(self.flag.is_dir())
 
     def test_cache_entry_follows_existing_maintenance_actions(self):
         for carto in (False, True):

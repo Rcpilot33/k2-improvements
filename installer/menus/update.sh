@@ -16,6 +16,7 @@ migration_component_label() {
         save-config-restart) echo 'SAVE_CONFIG restart protection' ;;
         virtual-sdcard-guard) echo 'Virtual SD-card upload guard' ;;
         memory-diagnostics) echo 'Memory diagnostics' ;;
+        memory-management) echo 'Memory management' ;;
         abort_homing) echo 'Abort Homing' ;;
         screws_tilt_adjust) echo 'Screws Tilt Adjust' ;;
         kamp-adaptive-purge) echo 'KAMP adaptive purge' ;;
@@ -49,6 +50,7 @@ migration_component_installed() {
         save-config-restart) is_save_config_restart ;;
         virtual-sdcard-guard) is_virtual_sdcard_guard ;;
         memory-diagnostics) is_memory_diagnostics ;;
+        memory-management) is_memory_management ;;
         abort_homing) is_abort_homing ;;
         screws_tilt_adjust) is_screws_tilt ;;
         kamp-adaptive-purge) is_kamp ;;
@@ -72,6 +74,10 @@ migration_component_installed() {
 }
 
 migration_component_applicable() {
+    if [ "$1" = memory-management ]; then
+        memory_management_selected && memory_management_supported
+        return
+    fi
     # A stale snapshot must not reactivate a removed diagnostic recorder.
     if [ "$1" = memory-diagnostics ]; then
         case "${K2_PRINTER_MODEL:-}" in
@@ -285,7 +291,7 @@ migration_pending_components() {
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
                 "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
-                "stock-chamber-camera start-print-fast-stop", components, " ")
+                "stock-chamber-camera start-print-fast-stop memory-management", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)
                     print components[i]
@@ -468,6 +474,9 @@ migration_repair_component() {
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/features/virtual-sdcard-guard/install.sh"
             ;;
+        memory-management)
+            memory_management_selected && memory_management_configure install
+            ;;
         memory-diagnostics)
             # OTA recovery has its own saved opt-in list and can restore missing files.
             case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
@@ -585,6 +594,7 @@ migration_repair_component() {
 migration_component_restart_kind() {
     case "$1" in
         stock-chamber-camera) echo none ;;
+        memory-management) echo code ;;
         cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
             ;;
@@ -658,6 +668,10 @@ migration_reconcile_fluidd_layout() {
     verifier="$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py"
 
     case "$component" in
+        memory-management)
+            "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/scripts/page_cache.py" --verify
+            return
+            ;;
         cartographer|cartographer-plate-workflow)
             layout="$INSTALLER_DIR/installer/extras/cartographer-macros/configure_fluidd_layout.py"
             if migration_component_installed cartographer-plate-workflow 2>/dev/null; then

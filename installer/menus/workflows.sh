@@ -329,8 +329,117 @@ EOF
     done
 }
 
+memory_management_change() {
+    local action
+    action="$1"
+    migration_require_idle || return 1
+    memory_management_configure "$action" || return 1
+    K2_DEFER_FIRMWARE_RESTART=0 sh "$INSTALLER_DIR/scripts/klippy_code_restart.sh" || return 1
+    if [ "$action" = install ]; then
+        "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/scripts/page_cache.py" --verify &&
+            migration_mark_component_current memory-management || return 1
+        info 'Memory management active. The monitor and log batching start with Klipper.'
+    else
+        info 'Memory management removed. Protected restart preference preserved.'
+    fi
+}
+
+memory_toggle_clear() {
+    if [ -d "$1" ]; then
+        rmdir "$1" || warn 'Could not remove the setting.'
+    else
+        mkdir -p "$1" || warn 'Could not save the setting.'
+    fi
+}
+
+menu_memory_management() {
+    local choice selected package timer restart disabled flag helper
+    disabled="$MIGRATION_STATE_DIR/memory-management/disabled"
+    flag="$MIGRATION_STATE_DIR/clear-page-cache-after-restart"
+    helper="$INSTALLER_DIR/scripts/page_cache.py"
+    while :; do
+        selected=no
+        package='Not installed'
+        timer=OFF
+        restart=OFF
+        [ ! -d "$flag" ] || restart=ON
+        if memory_management_selected; then
+            selected=yes
+            package='Check installation'
+            if is_memory_management && "${K2_PYTHON:-python3}" -B "$helper" --verify >/dev/null 2>&1; then
+                package='Active'
+            fi
+            [ -d "$disabled" ] || timer=ON
+        fi
+        clear
+        ui_heading 'MEMORY MANAGEMENT'
+        printf '\n  %-43s %s\n' 'Log batching and motion monitor' "$package"
+        printf '  %-43s %s\n' 'Automatic idle clear (30 minutes)' "$timer"
+        printf '  %-43s %s\n\n' 'Clear after successful protected restarts' "$restart"
+        cat <<'EOF'
+  Experimental. Installation starts log batching and enables scheduled
+  clearing unless previously disabled. Both start with Klipper.
+  Clearing can briefly increase CPU and disk activity.
+EOF
+        if [ "$selected" = yes ]; then
+            printf '  Manual heating is allowed after 10 quiet seconds.\n  A print, pause, motion or uncertain status defers maintenance.\n\n'
+        else
+            printf '  Without the add-on, clearing requires zero heater targets.\n\n'
+        fi
+        ui_menu_item 1 'Install or update memory management'
+        ui_menu_item 2 'View memory and fragmentation statistics'
+        ui_menu_item 3 'Clear page cache once now'
+        if [ "$timer" = ON ]; then
+            ui_menu_item 4 'Disable automatic idle clearing'
+        else
+            ui_menu_item 4 'Enable automatic idle clearing'
+        fi
+        if [ "$restart" = ON ]; then
+            ui_menu_item 5 'Disable clearing after protected restarts'
+        else
+            ui_menu_item 5 'Enable clearing after protected restarts'
+        fi
+        ui_menu_item 6 'View maintenance history this boot'
+        ui_menu_item 7 'Uninstall memory management'
+        printf '\n  0. Back\n\nSelect [0-7]: '
+        read_prompt choice
+        case "$choice" in
+            1|7)
+                if [ "$choice" = 1 ]; then
+                    if confirm 'Install or refresh and perform a protected Klipper restart?'; then
+                        memory_management_change install || warn 'Install or verification incomplete. Review before printing.'
+                    fi
+                elif [ "$selected" != yes ]; then
+                    info 'Memory management is not installed.'
+                elif confirm 'Remove log batching and the idle timer and perform a protected Klipper restart?'; then
+                    memory_management_change remove || warn 'Removal or restart incomplete. Review before printing.'
+                fi
+                ;;
+            2) "${K2_PYTHON:-python3}" -B "$helper" --stats ;;
+            3)
+                if confirm 'Clear clean page cache once when idle?'; then
+                    "${K2_PYTHON:-python3}" -B "$helper" --clear-once ||
+                        warn 'Page-cache clear skipped or unverified.'
+                fi
+                ;;
+            4)
+                if [ "$selected" != yes ]; then
+                    info 'Install memory management first.'
+                elif confirm 'Change automatic idle clearing?'; then
+                    memory_toggle_clear "$disabled"
+                fi
+                ;;
+            5) if confirm 'Change clearing after protected restarts?'; then memory_toggle_clear "$flag"; fi ;;
+            6) "${K2_PYTHON:-python3}" -B "$helper" --history ;;
+            0|b|B|q|Q) return ;;
+            *) continue ;;
+        esac
+        press_enter
+    done
+}
+
 menu_maintenance() {
-    local reset_option cache_option
+    local reset_option cache_option cache_label
     while :; do
         clear
         ui_heading 'MAINTENANCE AND RECOVERY'
@@ -353,7 +462,11 @@ menu_maintenance() {
         fi
         cache_option=$((reset_option + 1))
         ui_menu_item "$reset_option" 'Factory reset and cleanup tools' "$(state_destructive)"
-        ui_menu_item "$cache_option" 'Page cache maintenance'
+        cache_label='Page cache maintenance'
+        if command -v memory_management_supported >/dev/null 2>&1 && memory_management_supported; then
+            cache_label='Memory management'
+        fi
+        ui_menu_item "$cache_option" "$cache_label"
         printf '\n  0. Back\n\nSelect [0-%s]: ' "$cache_option"
         read_prompt c
         case "$c" in
@@ -361,7 +474,13 @@ menu_maintenance() {
             2) run_protected_firmware_restart ;;
             3) run_protected_klippy_code_restart ;;
             4) menu_update_results ;;
-            "$cache_option") menu_page_cache ;;
+            "$cache_option")
+                if [ "$cache_label" = 'Memory management' ]; then
+                    menu_memory_management
+                else
+                    menu_page_cache
+                fi
+                ;;
             "$reset_option") menu_factory_reset ;;
             5) run_extra_name prtouch-cleanup ;;
             0|b|B|q|Q) return ;;

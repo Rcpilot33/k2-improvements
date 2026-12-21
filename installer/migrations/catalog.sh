@@ -207,6 +207,7 @@ nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_u
 EOF
     if [ "${K2_PRINTER_MODEL:-}" = F008 ]; then
         cat <<'EOF'
+k2-plus-memory-management-v1|memory-management|is_memory_management|Refresh installed log batching and guarded idle maintenance while keeping the selected clear modes
 stock-chamber-camera-continuous-v1|stock-chamber-camera|is_stock_chamber_camera|Refresh the installed chamber pacing package and preserve continuous mode selection
 stock-chamber-camera-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recover late WebRTC duplicates and retain chamber camera startup errors
 stock-chamber-camera-arm-stat-v1|stock-chamber-camera|is_stock_chamber_camera|Correct the ARM frame file check and test the adapter before releasing stock video
