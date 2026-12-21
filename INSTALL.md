@@ -367,6 +367,7 @@ and recovery**.
 | [Stock nozzle camera stream](./installer/extras/nozzle-camera/README.md) | Streams the factory K2 Plus nozzle/AI camera in Fluidd with a 10-minute automatic shutoff. |
 | [3DO nozzle camera controls](./installer/extras/3do-camera/README.md) | Adds the USB V2.5 camera to Fluidd, with manual or print-controlled video and buttons for LEDs, focus, zoom and image settings. |
 | [Stock Chamber Camera Optimization](./installer/extras/stock-chamber-camera/README.md) | Experimental continuous USB pacing for verified K2 Plus cameras. Starts at idle boot and stays active during viewing and printing. Includes stock recovery. |
+| [Automatic reporting photos](./installer/extras/reporting-photos/README.md) | Opt in to block known print and error reporting stills on K2 Plus 1.1.8.0. Leaves cloud settings alone. Existing images may still upload. |
 | [Secure Auth](./features/secure-auth/README.md) | Disables SSH password login only after detecting a valid-looking public key. |
 | [PR Touch cleanup](./installer/extras/prtouch-cleanup/README.md) | Removes an orphan `[prtouch_v3]` `SAVE_CONFIG` header. |
 

@@ -403,6 +403,30 @@ menu_stock_chamber_camera() {
     done
 }
 
+menu_reporting_photos() {
+    local state action
+    state=$(reporting_photos_action state) || { press_enter; return 1; }
+    printf '\n  Block new routine, pause, stop, completion and error reporting photos.\n'
+    printf '  Cloud settings, live video, timelapses and camera calibration stay unchanged.\n'
+    printf '  Existing photos can still upload. Other telemetry is unaffected.\n\n'
+    if [ "$state" = BLOCKED ]; then
+        confirm 'Restore factory reporting photos?' || return 0
+        action=remove
+    else
+        confirm 'Block automatic reporting photos?' || return 0
+        action=install
+    fi
+    migration_require_idle || return 1
+    if ! reporting_photos_action "$action"; then
+        warn 'Could not verify reporting photo settings. Check the camera menu before printing.'
+    elif [ "$action" = install ]; then
+        migration_mark_component_current reporting-photos || warn 'Photo blocking update remains pending.'
+    else
+        info 'Factory capture helper restored.'
+    fi
+    press_enter
+}
+
 # Register each visible action as it is printed. These local variables belong
 # to menu_extras and are reset on each redraw, including after ATC removal.
 extra_menu_item() {
@@ -427,6 +451,9 @@ menu_extras() {
         extra_menu_item 3do-camera '3DO nozzle camera controls' "$(extra_state 3do-camera)"
         if chamber_camera_supported_model; then
             extra_menu_item stock-chamber-camera 'Stock Chamber Camera Optimization' "$(chamber_camera_action state)"
+        fi
+        if reporting_photos_supported; then
+            extra_menu_item reporting-photos 'Automatic reporting photos' "$(reporting_photos_action state 2>/dev/null || echo UNVERIFIED)"
         fi
         printf '\n Print workflow\n'
         extra_menu_item kamp-adaptive-purge 'KAMP adaptive purge' "$(extra_state kamp-adaptive-purge)"
@@ -462,6 +489,7 @@ menu_extras() {
                 batch) run_extras_batch ;;
                 3do-camera) menu_3do_camera ;;
                 stock-chamber-camera) menu_stock_chamber_camera ;;
+                reporting-photos) menu_reporting_photos ;;
                 axis-twist-removal) run_axis_twist_removal ;;
                 cartographer-plate-workflow) run_carto_plate_workflow ;;
                 nozzle-usb-cartographer)

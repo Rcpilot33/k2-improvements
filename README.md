@@ -204,6 +204,7 @@ replacement hardware is fitted. Run any required calibration after activation.
 | Plate-aware saved meshes | [Stock PR Touch plate-and-temperature mesh profiles](./installer/extras/plate-aware-mesh/README.md) |
 | R3MEN bed thermistor profile | [R3MEN guide](./features/r3men-bed/README.md) |
 | Stock nozzle camera stream | [Factory nozzle-camera guide](./installer/extras/nozzle-camera/README.md) |
+| Automatic reporting photos | [Block reporting stills on K2 Plus 1.1.8.0](./installer/extras/reporting-photos/README.md) |
 | Secure Auth | [Overview](./features/secure-auth/README.md) · [Key setup](./features/secure-auth/SETUP.md) |
 | PR Touch `SAVE_CONFIG` cleanup | [Cleanup guide](./installer/extras/prtouch-cleanup/README.md) |
 

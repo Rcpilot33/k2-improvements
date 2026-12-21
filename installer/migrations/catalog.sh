@@ -208,6 +208,7 @@ EOF
     if [ "${K2_PRINTER_MODEL:-}" = F008 ]; then
         cat <<'EOF'
 k2-plus-memory-management-v1|memory-management|is_memory_management|Refresh installed log batching and guarded idle maintenance while keeping the selected clear modes
+k2-plus-reporting-photos-v1|reporting-photos|is_reporting_photos_blocked|Verify photo blocking on opted-in K2 Plus installations without changing cloud access
 k2-plus-memory-print-clear-v2|memory-management|is_memory_management|Add optional 15-minute cache clearing during prints to installed memory management. Defaults to off and keeps existing settings
 stock-chamber-camera-continuous-v1|stock-chamber-camera|is_stock_chamber_camera|Refresh the installed chamber pacing package and preserve continuous mode selection
 stock-chamber-camera-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recover late WebRTC duplicates and retain chamber camera startup errors

@@ -11,6 +11,7 @@ UPDATE_MENU = HERE.parent / "menus" / "update.sh"
 MAIN_MENU = HERE.parent / "menus" / "main.sh"
 
 KNOWN_COMPONENTS = {
+    "reporting-photos",
     "memory-management",
     "stock-chamber-camera",
     "3do-camera",
@@ -39,6 +40,7 @@ KNOWN_COMPONENTS = {
 }
 
 EXPECTED_DETECTORS = {
+    "reporting-photos": "is_reporting_photos_blocked",
     "memory-management": "is_memory_management",
     "stock-chamber-camera": "is_stock_chamber_camera",
     "3do-camera": "is_3do_camera_controls",

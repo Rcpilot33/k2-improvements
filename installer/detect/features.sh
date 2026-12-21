@@ -158,6 +158,26 @@ is_stock_chamber_camera() {
     chamber_camera_action current
 }
 
+reporting_photos_supported() {
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] &&
+        [ -f "$INSTALLER_DIR/installer/extras/reporting-photos/manage.py" ] &&
+        command -v detect_installed_firmware >/dev/null &&
+        [ "$(detect_installed_firmware)" = 1.1.8.0 ]
+}
+
+reporting_photos_action() {
+    reporting_photos_supported || return 1
+    "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/installer/extras/reporting-photos/manage.py" "$1"
+}
+
+is_reporting_photos_blocked() {
+    # Skip Python and server hashing on normal, unselected update scans.
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] &&
+        [ -f /usr/bin/ai_capture ] &&
+        head -n 2 /usr/bin/ai_capture | grep -Fxq '# k2-improvements reporting photos v1' &&
+        reporting_photos_action check
+}
+
 is_3do_camera_controls() {
     local custom="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}/custom"
     [ -f "$custom/nozzle_camera_3do.cfg" ] &&

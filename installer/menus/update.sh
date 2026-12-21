@@ -30,6 +30,7 @@ migration_component_label() {
         nozzle-camera) echo 'Stock nozzle camera stream' ;;
         3do-camera) echo '3DO nozzle camera controls' ;;
         stock-chamber-camera) echo 'Stock Chamber Camera Optimization' ;;
+        reporting-photos) echo 'Automatic reporting photo blocking' ;;
         nozzle-usb-cartographer) echo 'Nozzle-camera AI / USB protection' ;;
         nozzle-camera-mount-compatibility) echo 'Remove stock camera from JimmyV mount' ;;
         fluidd) echo 'Fluidd settings dialogs and K2 device cards' ;;
@@ -64,6 +65,7 @@ migration_component_installed() {
         nozzle-camera) is_nozzle_camera ;;
         3do-camera) is_3do_camera_controls ;;
         stock-chamber-camera) is_stock_chamber_camera ;;
+        reporting-photos) is_reporting_photos_blocked ;;
         nozzle-usb-cartographer) is_nozzle_usb_cartographer ;;
         nozzle-camera-mount-compatibility) is_nozzle_camera_mount_compatible ;;
         fluidd) is_fluidd ;;
@@ -74,6 +76,11 @@ migration_component_installed() {
 }
 
 migration_component_applicable() {
+    # Only the exact installed guard proves opt-in. Ignore old snapshots.
+    if [ "$1" = reporting-photos ]; then
+        is_reporting_photos_blocked 2>/dev/null
+        return
+    fi
     if [ "$1" = memory-management ]; then
         memory_management_selected && memory_management_supported
         return
@@ -291,7 +298,7 @@ migration_pending_components() {
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
                 "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
-                "stock-chamber-camera start-print-fast-stop memory-management", components, " ")
+                "stock-chamber-camera reporting-photos start-print-fast-stop memory-management", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)
                     print components[i]
@@ -537,6 +544,9 @@ migration_repair_component() {
         stock-chamber-camera)
             migration_component_applicable "$component" && chamber_camera_action update
             ;;
+        reporting-photos)
+            migration_component_applicable "$component" && reporting_photos_action update
+            ;;
         nozzle-camera|3do-camera)
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/installer/extras/$1/install.sh"
@@ -594,6 +604,7 @@ migration_repair_component() {
 migration_component_restart_kind() {
     case "$1" in
         stock-chamber-camera) echo none ;;
+        reporting-photos) echo none ;;
         memory-management) echo code ;;
         cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
