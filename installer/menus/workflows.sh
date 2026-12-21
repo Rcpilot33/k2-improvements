@@ -353,8 +353,9 @@ memory_toggle_clear() {
 }
 
 menu_memory_management() {
-    local choice selected package timer restart disabled flag helper
+    local choice selected package timer restart disabled flag helper printing print_flag
     disabled="$MIGRATION_STATE_DIR/memory-management/disabled"
+    print_flag="$MIGRATION_STATE_DIR/memory-management/print-enabled"
     flag="$MIGRATION_STATE_DIR/clear-page-cache-after-restart"
     helper="$INSTALLER_DIR/scripts/page_cache.py"
     while :; do
@@ -362,6 +363,7 @@ menu_memory_management() {
         package='Not installed'
         timer=OFF
         restart=OFF
+        printing=OFF
         [ ! -d "$flag" ] || restart=ON
         if memory_management_selected; then
             selected=yes
@@ -370,11 +372,13 @@ menu_memory_management() {
                 package='Active'
             fi
             [ -d "$disabled" ] || timer=ON
+            [ ! -d "$print_flag" ] || printing=ON
         fi
         clear
         ui_heading 'MEMORY MANAGEMENT'
         printf '\n  %-43s %s\n' 'Log batching and motion monitor' "$package"
         printf '  %-43s %s\n' 'Automatic idle clear (30 minutes)' "$timer"
+        printf '  %-43s %s\n' 'Clear during printing (15 minutes)' "$printing"
         printf '  %-43s %s\n\n' 'Clear after successful protected restarts' "$restart"
         cat <<'EOF'
   Experimental. Installation starts log batching and enables scheduled
@@ -382,7 +386,8 @@ menu_memory_management() {
   Clearing can briefly increase CPU and disk activity.
 EOF
         if [ "$selected" = yes ]; then
-            printf '  Manual heating is allowed after 10 quiet seconds.\n  A print, pause, motion or uncertain status defers maintenance.\n\n'
+            printf '  Idle clears allow manual heating after 10 quiet seconds.\n'
+            printf '  Only option 8 allows clears during steady printing.\n  Pauses and uncertain status defer clearing.\n\n'
         else
             printf '  Without the add-on, clearing requires zero heater targets.\n\n'
         fi
@@ -401,7 +406,12 @@ EOF
         fi
         ui_menu_item 6 'View maintenance history this boot'
         ui_menu_item 7 'Uninstall memory management'
-        printf '\n  0. Back\n\nSelect [0-7]: '
+        if [ "$printing" = ON ]; then
+            ui_menu_item 8 'Disable clearing during prints'
+        else
+            ui_menu_item 8 'Enable clearing during prints (experimental)'
+        fi
+        printf '\n  0. Back\n\nSelect [0-8]: '
         read_prompt choice
         case "$choice" in
             1|7)
@@ -411,7 +421,7 @@ EOF
                     fi
                 elif [ "$selected" != yes ]; then
                     info 'Memory management is not installed.'
-                elif confirm 'Remove log batching and the idle timer and perform a protected Klipper restart?'; then
+                elif confirm 'Remove log batching and both timers and perform a protected Klipper restart?'; then
                     memory_management_change remove || warn 'Removal or restart incomplete. Review before printing.'
                 fi
                 ;;
@@ -431,6 +441,18 @@ EOF
                 ;;
             5) if confirm 'Change clearing after protected restarts?'; then memory_toggle_clear "$flag"; fi ;;
             6) "${K2_PYTHON:-python3}" -B "$helper" --history ;;
+            8)
+                if [ "$printing" = ON ]; then
+                    rmdir "$print_flag" || warn 'Could not disable clearing during prints.'
+                elif [ "$package" != Active ]; then
+                    info 'Install or update memory management and verify it is active first.'
+                else
+                    warn 'Experimental. Cache clearing can cause a timing stall and spoil a print.'
+                    if confirm 'Allow a guarded clear every 15 minutes during printing, including future prints?'; then
+                        mkdir "$print_flag" || warn 'Could not enable clearing during prints.'
+                    fi
+                fi
+                ;;
             0|b|B|q|Q) return ;;
             *) continue ;;
         esac

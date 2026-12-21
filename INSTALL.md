@@ -471,8 +471,14 @@ for installation and removal. Both perform a protected Klipper restart.
 5. **Protected restart clearing** controls the one-time clear after the
    final firmware reset and motor readiness, including protected SAVE_CONFIG.
 6. **History** shows the last 20 verified managed clears this boot.
-7. **Uninstall** removes the timer and log batching. The two preferences
-   are retained. To stop restart clears as well, turn off option 5.
+7. **Uninstall** removes both timers and log batching, and turns off
+   printing clears. It keeps the idle and restart preferences. To stop
+   restart clears as well, turn off option 5.
+8. **Clear during printing** is experimental and **off by default**.
+   Enabling it allows a clear at most every 15 minutes during steady
+   printing. A timing stall could spoil a print. Test with a supervised
+   print you can afford to lose. The switch takes effect without a restart
+   and persists through updates, protected restarts and power cycles.
 
 The Klipper extra loads on each power cycle, host restart and firmware
 restart. It batches selected repetitive INFO records and matching CFS
@@ -481,21 +487,34 @@ other messages to the stock handler immediately. Batches are limited to
 4 KiB with target waits of 100 ms for INFO and 10 ms for paired diagnostics.
 An abrupt power loss can lose the last buffered records.
 
-The first scheduled clear is due 30 minutes after Klipper starts. Each
-successful managed clear resets the interval. A print, pause, pending move,
-busy G-code handler, probing or uncertain status blocks clearing. Stationary
-manual heating is allowed. The helper requires ten quiet seconds and checks
-again after syncing. Scheduled clears also wait for at least 64 MiB in
-Buffers, less than 4 MiB dirty and no active writeback. Eligibility is
-rechecked every ten seconds while overdue. Only one clear is pending, even
-after a long print. No separate UDISK flush runs.
+The first idle clear is due 30 minutes after Klipper starts. An idle,
+manual or protected restart clear resets that interval. All three require
+ten quiet seconds with no active or paused print, pending motion, busy
+G-code handler or probing. Manual heating is allowed. Printing clears
+leave an overdue idle clear pending for cooldown.
+
+Option 8 requires at least 15 minutes of printing and 15 minutes since
+the last clear. The printer must report an active, unpaused file between
+the first and last layers. Missing layer data defers clearing. The helper
+checks heater stability, camera capture activity, at least two seconds
+of buffered motion and two recent Klipper statistics samples for stalls
+and communication errors. It checks again after syncing writes.
+
+Both timers wait for at least 64 MiB in Buffers, less than 4 MiB dirty
+and no active writeback. The worker retries an overdue check every ten
+seconds while eligible. Missed intervals never accumulate. No separate
+UDISK flush runs. History labels clears as `scheduled` (idle), `printing`
+or `manual/restart`.
 
 These checks sample printer activity. A new move could start after the
 last check. Rebuilding cache can briefly increase CPU and disk activity.
 This experiment does not guarantee defragmentation or prevent OOMs.
 The independent memory diagnostics recorder and camera options are unchanged.
-Use **Update installer / apply updates** to refresh an installed package.
-After a restart, confirm **Active** in Memory management before testing.
+For an existing installation, use **Update installer / apply updates**
+while idle and apply the recommended Memory management refresh. It
+performs a protected restart and verifies the updated worker. Check
+for **Active** before enabling option 8. The upgrade preserves existing
+settings and leaves printing clears off until you opt in.
 
 ### Page cache maintenance on other supported firmware
 

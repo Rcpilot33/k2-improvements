@@ -48,6 +48,9 @@ def configure(action, cfg, klipper, state):
     if action == "remove":
         if not selected.is_dir():
             raise RuntimeError("Memory management is not installed")
+        # An explicit uninstall ends consent to clear during printing.
+        if (state / "print-enabled").is_dir():
+            (state / "print-enabled").rmdir()
         add_include(str(main), section.name, commented=True)
         for path in files:
             path.unlink(missing_ok=True)

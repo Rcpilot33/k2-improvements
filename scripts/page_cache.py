@@ -1,7 +1,10 @@
-"""One guarded page-cache drop, shared by maintenance and protected restarts."""
+"""Guarded K2 page-cache maintenance and protected restart clears."""
+from http.client import HTTPException
 import json
+import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -17,7 +20,11 @@ HEATERS = ("extruder", "heater_bed", "heater_generic chamber_heater")
 STATE = Path("/mnt/UDISK/root/.k2-improvements/installer-state/updater/memory-management")
 HISTORY = Path("/var/run/k2-memory-history")
 INTERVAL = 1800
+PRINT_INTERVAL = 900
+KLIPPY_LOG = Path("/mnt/UDISK/printer_data/logs/klippy.log")
 EXTRA = "&k2_memory&motion_report=live_velocity,live_extruder_velocity"
+PRINT_QUERY = QUERY.replace("print_stats=state", "print_stats").replace(
+    "=target", "=target,temperature") + "&k2_memory"
 
 
 def require_idle(managed=False):
@@ -57,6 +64,10 @@ class Settling(RuntimeError):
     pass
 
 
+class UnverifiedClear(RuntimeError):
+    """A drop may already have happened. Do not retry on the next poll."""
+
+
 def page_drops():
     for line in (PROC / "vmstat").read_text().splitlines():
         if line.startswith("drop_pagecache "):
@@ -84,9 +95,14 @@ def history():
     return HISTORY.read_text().splitlines()[-20:]
 
 
-def last_clear():
-    lines = history()
-    return float(lines[-1].split()[0]) if lines else 0.
+def last_clear(printing=False):
+    # Keep an overdue idle clear pending for cooldown. A print clear must
+    # still respect recent manual, restart and idle clears.
+    for line in reversed(history()):
+        fields = line.split()
+        if printing or fields[2] != "printing":
+            return float(fields[0])
+    return 0.
 
 
 def record(before, after, reason):
@@ -101,6 +117,74 @@ def enabled():
     return (STATE / "selected").is_dir() and not (STATE / "disabled").exists()
 
 
+def print_enabled():
+    return (STATE / "selected").is_dir() and (STATE / "print-enabled").is_dir()
+
+
+def print_timing():
+    # Use the same two recent Stats samples as the supervised trials. MCU
+    # count varies with probe configuration. Never accept a partial sample.
+    with KLIPPY_LOG.open("rb") as log:
+        log.seek(max(0, log.seek(0, os.SEEK_END) - 32768))
+        samples = [line for line in log.read(32768).splitlines(True) if b" Stats " in line][-2:]
+    if len(samples) != 2 or not samples[-1].endswith(b"\n"):
+        raise RuntimeError("missing Klipper timing")
+    previous = None
+    for line in samples:
+        stamp = float(line.split(b" Stats ")[1].split(b":")[0])
+        fields = dict(word.split(b"=", 1) for word in line.split() if b"=" in word)
+        mcus = re.findall(rb"(\S+): mcu_awake=", line)
+        counters = [re.findall(key + rb"=(\d+)\b", line)
+                    for key in (b"bytes_retransmit", b"bytes_invalid", b"stalled_bytes")]
+        timing = (int(fields[b"print_stall"]), mcus, counters[0])
+        if (not {b"mcu", b"nozzle_mcu"}.issubset(mcus)
+                or any(len(group) != len(mcus) for group in counters)
+                or any(int(n) for n in counters[1] + counters[2])
+                or not 2 <= float(fields[b"buffer_time"]) < math.inf
+                or not re.search(rb"\bprint_stats: printing\s", line)
+                or (previous and (timing != previous or not 0 < stamp - last_stamp <= 5))):
+            raise RuntimeError("unstable Klipper timing")
+        previous, last_stamp = timing, stamp
+    if not 0 <= time.monotonic() - last_stamp < 5:
+        raise RuntimeError("stale Klipper timing")
+    return timing
+
+
+def require_print(job):
+    check_disk()
+    if subprocess.run(["pidof", "ai_capture", "ffmpeg", "capture"],
+                      stdout=subprocess.DEVNULL, timeout=1).returncode != 1:
+        raise RuntimeError("camera capture busy or unavailable")
+    timing = print_timing()
+    with urlopen(PRINT_QUERY, timeout=1) as response:
+        data = json.load(response)
+    if "error" in data:
+        raise RuntimeError("Moonraker could not verify print activity")
+    result = data["result"]
+    s = result["status"]
+    p, activity = s["print_stats"], s["k2_memory"]
+    layer, total = p["info"]["current_layer"], p["info"]["total_layer"]
+    if not (s["webhooks"]["state"] == "ready" and s["motor_control"]["motor_ready"] is True
+            and s["idle_timeout"]["state"] == "Printing" and p["state"] == "printing"
+            and s["virtual_sdcard"]["is_active"] is True and s["pause_resume"]["is_paused"] is False
+            and activity["monitor"] is True and activity["batching"] is True
+            and activity["stationary"] is False and 2 <= activity["print_buffer"] < math.inf
+            and 0 <= time.monotonic() - result["eventtime"] < 1
+            and p["filename"] and p["filename"] == job[0]
+            and abs(result["eventtime"] - p["total_duration"] - job[1]) < 1
+            and PRINT_INTERVAL <= p["print_duration"] <= p["total_duration"]
+            and type(layer) is int and type(total) is int and 1 < layer < total):
+        raise RuntimeError("waiting for steady printing")
+    for name in HEATERS:
+        target, current = s[name]["target"], s[name]["temperature"]
+        if not (type(target) in (int, float) and type(current) in (int, float)
+                and 0 <= target < math.inf and math.isfinite(current)
+                and (target > 0 or name != "extruder")
+                and (not target or abs(current - target) < 4)):
+            raise RuntimeError("heater not settled")
+    return timing
+
+
 def check_disk():
     values = {line.split(":")[0]: int(line.split()[1])
               for line in (PROC / "meminfo").read_text().splitlines()
@@ -109,57 +193,84 @@ def check_disk():
         raise RuntimeError("waiting for writeback or buffer threshold")
 
 
-def clear_once(managed=False, stop=None):
+def clear_once(managed=False, stop=None, job=None):
     if os.sysconf("SC_PAGE_SIZE") != 4096:
         raise RuntimeError("expected 4 KiB pages")
-    if stop is not None:
+    if job is not None:
+        if (not managed or stop is None or stop.is_set() or not print_enabled()
+                or time.monotonic() - max(job[1], last_clear(True)) < PRINT_INTERVAL):
+            return
+        timing = require_print(job)
+    elif stop is not None:
         if not enabled() or stop.is_set() or time.monotonic() - last_clear() < INTERVAL:
             return
         check_disk()
-    try:
-        require_idle(managed)
-    except Settling:
-        if stop is not None:
-            raise
-        time.sleep(10)
-        require_idle(managed)
+    if job is None:
+        try:
+            require_idle(managed)
+        except Settling:
+            if stop is not None:
+                raise
+            time.sleep(10)
+            require_idle(managed)
     capacity = snapshot("Before")
     before = page_drops()
     os.sync()
     # Sync can take time. Never assume an earlier check or motor readiness
     # alone still means the printer is idle.
-    require_idle(managed)
-    if stop is not None and (stop.is_set() or not enabled()):
-        return
-    (PROC / "sys/vm/drop_caches").write_text("1\n")
-    if page_drops() <= before:
-        raise RuntimeError("page-cache clear could not be verified")
-    after = snapshot("After ")
-    if managed:
-        record(capacity, after, "scheduled" if stop is not None else "manual/restart")
-    print("Clean page cache cleared once.")
+    if job is not None:
+        if stop.is_set() or not print_enabled() or require_print(job) != timing:
+            return
+        check_disk()
+        if stop.is_set() or not print_enabled():
+            return
+    else:
+        require_idle(managed)
+        if stop is not None and (stop.is_set() or not enabled()):
+            return
+    try:
+        (PROC / "sys/vm/drop_caches").write_text("1\n")
+        if page_drops() <= before:
+            raise RuntimeError("kernel counter did not advance")
+        after = snapshot("After ")
+        if managed:
+            reason = "scheduled" if stop is not None else "manual/restart"
+            record(capacity, after, "printing" if job is not None else reason)
+        print("Clean page cache cleared once.")
+    except (OSError, RuntimeError, ValueError, IndexError) as exc:
+        raise UnverifiedClear("page-cache clear could not be verified or recorded (%s)" % exc) from exc
     return True
 
 
-def locked_clear(managed, stop=None):
+def locked_clear(managed, stop=None, job=None):
     import fcntl
     with open("/var/run/k2-page-cache.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return clear_once(managed, stop)
+        return clear_once(managed, stop, job)
 
 
-def monitor(stop, stationary):
-    # One pending deadline. Manual and protected clears share the lock and
-    # history. Never build a backlog of maintenance after a long print.
+def monitor(stop, stationary, print_job=lambda: None):
+    # Independent deadlines, with no backlog after a long print.
     due = time.monotonic() + INTERVAL
+    print_due = time.monotonic() + PRINT_INTERVAL
     while not stop.wait(10):
         try:
+            job = print_job()
+            if job is not None:
+                if (time.monotonic() >= max(print_due, job[1] + PRINT_INTERVAL)
+                        and print_enabled() and locked_clear(True, stop, job)):
+                    print_due = time.monotonic() + PRINT_INTERVAL
+                continue
             if time.monotonic() < due or not stationary() or not enabled():
                 continue
             due = max(due, last_clear() + INTERVAL)
             if time.monotonic() >= due and locked_clear(True, stop):
                 due = time.monotonic() + INTERVAL
-        except (OSError, RuntimeError, KeyError, TypeError, ValueError):
+        except UnverifiedClear:
+            print_due = time.monotonic() + PRINT_INTERVAL
+            due = time.monotonic() + INTERVAL
+        except (OSError, RuntimeError, KeyError, TypeError, ValueError, IndexError,
+                HTTPException, OverflowError, subprocess.SubprocessError):
             # Busy, writeback or unverifiable state. Retry without log spam.
             continue
 
@@ -194,7 +305,8 @@ if __name__ == "__main__":
         elif sys.argv[1:] == ["--verify"]:
             with urlopen(QUERY + EXTRA, timeout=3) as response:
                 state = json.load(response)["result"]["status"]["k2_memory"]
-            if state["monitor"] is not True or state["batching"] is not True:
+            if (state["monitor"] is not True or state["batching"] is not True
+                    or "print_buffer" not in state):
                 raise RuntimeError("memory management did not start")
         else:
             sys.exit("Unknown page cache operation")

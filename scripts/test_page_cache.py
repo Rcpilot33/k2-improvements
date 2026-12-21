@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -115,7 +116,6 @@ class PageCacheTest(unittest.TestCase):
             self.assertFalse(self.drop.exists())
 
     def test_scheduled_guard_and_shutdown_during_sync(self):
-        from threading import Event
         stop = Event()
         mem = cache.PROC / "meminfo"
         with patch.object(cache, "STATE", cache.PROC), \
@@ -167,6 +167,192 @@ class PageCacheTest(unittest.TestCase):
         cache.os.sync.assert_called_once_with()
         self.assertNotIn("cleared once", self.output.getvalue())
 
+    def prepare_print(self):
+        self.job = ("cube.gcode", 100.)
+        self.stop = Event()
+        self.flag = cache.PROC / "print-enabled"
+        (cache.PROC / "selected").mkdir()
+        (cache.PROC / "meminfo").write_text("Dirty: 48 kB\nWriteback: 0 kB\nBuffers: 90000 kB\n")
+        for mock in (patch.object(cache, "STATE", cache.PROC),
+                     patch.object(cache, "HISTORY", cache.PROC / "history"),
+                     patch.object(cache, "KLIPPY_LOG", cache.PROC / "klippy.log"),
+                     patch.object(cache.time, "monotonic", return_value=1100.),
+                     patch.object(cache.subprocess, "run")):
+            mock.start()
+            self.addCleanup(mock.stop)
+        cache.subprocess.run.return_value.returncode = 1
+        self.timing()
+
+    def timing(self, carto=True, change=None):
+        mcus = ["mcu", "nozzle_mcu", "rpi"] + (["cartographer"] if carto else [])
+        counters = " ".join(f"{name}: mcu_awake=0.01 bytes_retransmit=9 bytes_invalid=0 "
+                            "stalled_bytes=0" for name in mcus)
+        rows = [f"[INFO] Stats {t}: {counters} print_stats: printing sd_pos=123 "
+                "buffer_time=2.10 print_stall=2 extruder: target=220\n" for t in (1096, 1099)]
+        if change:
+            rows[-1] = rows[-1].replace(*change, 1)
+        cache.KLIPPY_LOG.write_bytes("".join(rows).encode())
+
+    def printing(self, **changes):
+        status = json.load(reply())["result"]["status"]
+        status.update(print_stats=dict(state="printing", filename=self.job[0],
+                                       total_duration=1000., print_duration=925.,
+                                       info=dict(current_layer=35, total_layer=150)),
+                      virtual_sdcard=dict(is_active=True), idle_timeout=dict(state="Printing"),
+                      k2_memory=dict(monitor=True, batching=True, stationary=False, print_buffer=2.25))
+        for heater, target in zip(cache.HEATERS, (220, 55, 0)):
+            status[heater] = dict(temperature=target or 30, target=target)
+        for key, value in changes.items():
+            status[key].update(value)
+        return BytesIO(json.dumps({"result": {"status": status, "eventtime": 1100.}}).encode())
+
+    def test_print_requires_its_own_opt_in_and_keeps_cooldown_pending(self):
+        self.prepare_print()
+        cache.clear_once(True, self.stop, self.job)
+        cache.urlopen.assert_not_called()
+        self.flag.mkdir()
+        (cache.PROC / "disabled").mkdir()
+        cache.clear_once(True, self.stop, ("new.gcode", 900.))
+        cache.os.sync.assert_not_called()
+        cache.urlopen.side_effect = [self.printing(), self.printing(), self.printing()]
+        with patch.object(cache, "page_drops", side_effect=[4, 5]):
+            self.assertTrue(cache.clear_once(True, self.stop, self.job))
+        self.assertEqual(self.drop.read_text(), "1\n")
+        self.assertIn(" printing ", cache.history()[-1])
+        self.assertEqual(cache.last_clear(), 0)
+        self.assertEqual(cache.last_clear(True), 1100.)
+        cache.clear_once(True, self.stop, self.job)
+        # A manual or protected-restart call never opts into motion.
+        with self.assertRaises(RuntimeError):
+            cache.clear_once(True)
+        cache.os.sync.assert_called_once()
+
+    def test_print_rechecks_same_active_job_and_safety_after_sync(self):
+        self.prepare_print()
+        self.flag.mkdir()
+        self.timing(carto=False)
+        for change in (dict(webhooks=dict(state="shutdown")), dict(motor_control=dict(motor_ready=False)),
+                       dict(print_stats=dict(state="complete")), dict(print_stats=dict(state="paused")),
+                       dict(pause_resume=dict(is_paused=True)), dict(virtual_sdcard=dict(is_active=False)),
+                       dict(idle_timeout=dict(state="Ready")), dict(print_stats=dict(filename="other.gcode")),
+                       dict(print_stats=dict(total_duration=950)), dict(print_stats=dict(print_duration=899)),
+                       dict(print_stats=dict(info=dict(current_layer=1, total_layer=10))),
+                       dict(print_stats=dict(info=dict(current_layer=10, total_layer=10))),
+                       dict(print_stats=dict(info={})), dict(k2_memory=dict(print_buffer=1.8)),
+                       dict(k2_memory=dict(monitor=False)), dict(k2_memory=dict(batching=False)),
+                       dict(extruder=dict(temperature=192)), dict(heater_bed=dict(target=80))):
+            for after in (False, True):
+                with self.subTest(change=change, after=after):
+                    cache.os.sync.reset_mock()
+                    cache.urlopen.side_effect = ([self.printing()] if after else []) + [self.printing(**change)]
+                    with self.assertRaises((RuntimeError, KeyError)):
+                        cache.clear_once(True, self.stop, self.job)
+                    self.assertEqual(cache.os.sync.call_count, int(after))
+                    self.assertFalse(self.drop.exists())
+
+    def test_camera_disable_shutdown_and_missing_status_during_sync(self):
+        self.prepare_print()
+        self.flag.mkdir()
+        for during in ("capture", "disable", "stop", "offline", "disk"):
+            with self.subTest(during=during):
+                self.stop.clear()
+                self.flag.mkdir(exist_ok=True)
+                cache.subprocess.run.return_value.returncode = 1
+                def interrupt():
+                    if during == "capture":
+                        cache.subprocess.run.return_value.returncode = 0
+                    elif during == "disable":
+                        self.flag.rmdir()
+                    elif during == "stop":
+                        self.stop.set()
+                    elif during == "disk":
+                        (cache.PROC / "meminfo").write_text("Writeback: 4 kB\n")
+                cache.os.sync.side_effect = interrupt
+                cache.urlopen.side_effect = [self.printing(), TimeoutError() if during == "offline" else self.printing()]
+                if during in ("stop", "disable"):
+                    self.assertFalse(cache.clear_once(True, self.stop, self.job))
+                else:
+                    with self.assertRaises((RuntimeError, TimeoutError)):
+                        cache.clear_once(True, self.stop, self.job)
+                self.assertFalse(self.drop.exists())
+                self.assertEqual(cache.history(), [])
+
+    def test_unstable_or_incomplete_timing_defers_print(self):
+        self.prepare_print()
+        self.flag.mkdir()
+        for change in (("1099:", "1080:"), ("print_stall=2", "print_stall=3"),
+                       ("buffer_time=2.10", "buffer_time=1.99"), ("stalled_bytes=0", "stalled_bytes=1"),
+                       ("bytes_retransmit=9", "bytes_retransmit=10"), ("bytes_invalid=0", "bytes_invalid=2"),
+                       ("nozzle_mcu:", "unknown:"), ("bytes_retransmit=9", "")):
+            self.timing(change=change)
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                cache.clear_once(True, self.stop, self.job)
+        self.timing()
+        content = cache.KLIPPY_LOG.read_bytes()
+        cache.KLIPPY_LOG.write_bytes(content.rstrip())
+        with self.assertRaisesRegex(RuntimeError, "missing"):
+            cache.clear_once(True, self.stop, self.job)
+        cache.KLIPPY_LOG.write_bytes(content)
+        cache.time.monotonic.return_value = 1110.
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            cache.clear_once(True, self.stop, self.job)
+        cache.os.sync.assert_not_called()
+
+    def test_unverified_print_clear_waits_a_full_interval(self):
+        self.prepare_print()
+        self.flag.mkdir()
+        cache.urlopen.side_effect = [self.printing(), self.printing()]
+        with self.assertRaises(cache.UnverifiedClear):
+            cache.clear_once(True, self.stop, self.job)
+        self.assertEqual(self.drop.read_text(), "1\n")
+        self.assertFalse(cache.history())
+        now = [0]
+        attempts = []
+        class Clock:
+            def wait(self, seconds):
+                now[0] += seconds
+                return now[0] > 1910
+        def action(*args):
+            attempts.append(now[0])
+            raise cache.UnverifiedClear("history unavailable")
+        with patch.object(cache, "locked_clear", side_effect=action):
+            cache.time.monotonic.side_effect = lambda: now[0]
+            cache.monitor(Clock(), lambda: False, lambda: self.job)
+        self.assertEqual(attempts, [1000, 1900])
+
+    def test_print_rechecks_counters_across_sync(self):
+        self.prepare_print()
+        self.flag.mkdir()
+        cache.urlopen.side_effect = [self.printing(), self.printing()]
+        def stall():
+            log = cache.KLIPPY_LOG
+            log.write_bytes(log.read_bytes().replace(b"print_stall=2", b"print_stall=3"))
+        cache.os.sync.side_effect = stall
+        self.assertFalse(cache.clear_once(True, self.stop, self.job))
+        cache.os.sync.assert_called_once()
+        self.assertFalse(self.drop.exists())
+
+    def test_print_timer_retries_then_spaces_clears_and_returns_to_idle(self):
+        self.prepare_print()
+        self.flag.mkdir()
+        now = [0]
+        attempts = []
+        class Clock:
+            def wait(self, seconds):
+                now[0] += seconds
+                return now[0] > 2110
+        def action(managed, stop, job=None):
+            attempts.append((now[0], job))
+            if len(attempts) == 1:
+                raise RuntimeError("capture")
+            return True
+        with patch.object(cache, "locked_clear", side_effect=action):
+            cache.time.monotonic.side_effect = lambda: now[0]
+            cache.monitor(Clock(), lambda: now[0] >= 2100,
+                          lambda: self.job if 100 <= now[0] < 2100 else None)
+        self.assertEqual(attempts, [(1000, self.job), (1010, self.job),
+                                    (1910, self.job), (2100, None)])
+
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
 class CacheWorkflowTest(unittest.TestCase):
@@ -189,7 +375,7 @@ export MIGRATION_STATE_DIR="$PWD/state"
         self.assertEqual(run.returncode == 0, success, run.stdout)
         return run.stdout.decode()
 
-    def menu(self, answers, carto, model="F012"):
+    def menu(self, answers, carto, model="F012", active=False):
         return self.shell(r"""
 . "$INSTALLER_DIR/installer/lib/common.sh"
 . "$INSTALLER_DIR/installer/detect/features.sh"
@@ -202,8 +388,30 @@ is_prtouch_clean() { return 0; }
 menu_factory_reset() { echo "OPEN_RESET"; }
 run_extra_name() { echo "EXTRA $1"; }
 python3() { echo "called $*"; }
+if [ "$ACTIVE" = 1 ]; then is_memory_management() { return 0; }; fi
 menu_maintenance
-""", answers, CARTO=str(int(carto)), K2_PRINTER_MODEL=model)
+""", answers, CARTO=str(int(carto)), K2_PRINTER_MODEL=model, ACTIVE=str(int(active)))
+
+    def test_print_clear_is_separate_and_requires_an_active_package(self):
+        state = self.base / "state/memory-management"
+        setting = state / "print-enabled"
+        self.menu("7\n8\n\n0\n0\n", True, "F008")
+        self.assertFalse(state.exists())
+        (state / "selected").mkdir(parents=True)
+        (state / "disabled").mkdir()
+        self.menu("7\n8\n\n0\n0\n", True, "F008")
+        self.assertFalse(setting.exists())
+        for carto in (True, False):
+            option = 7 if carto else 6
+            self.menu(f"{option}\n8\nn\n\n0\n0\n", carto, "F008", True)
+            self.assertFalse(setting.exists())
+            out = self.menu(f"{option}\n8\ny\n\n0\n0\n", carto, "F008", True)
+            self.assertIn("8. Disable clearing during prints", out)
+            self.assertTrue(setting.is_dir())
+            self.assertTrue((state / "disabled").is_dir())
+            self.assertFalse(self.flag.exists())
+            self.menu(f"{option}\n8\n\n0\n0\n", carto, "F008")
+            self.assertFalse(setting.exists())
 
     def test_plus_memory_menu_and_independent_persistent_modes(self):
         state = self.base / "state/memory-management"

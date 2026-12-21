@@ -54,7 +54,7 @@ K2_PRINTER_MODEL=F008
 fw=1.1.8.0
 detect_printer_fw() { echo "$fw"; }
 migration_catalog | awk -F'|' '$2=="memory-management"' > entries
-test "$(wc -l < entries)" -eq 1
+test "$(wc -l < entries)" -eq 2
 migration_catalog() { cat entries; }
 echo prior-id > "$MIGRATION_COMPLETED"
 echo memory-management > "$MIGRATION_INSTALLED_SNAPSHOT"
@@ -64,10 +64,12 @@ if migration_repair_component memory-management; then exit 10; fi
 memory_management_change install
 is_memory_management
 test -z "$(migration_pending_components)"
+test ! -e state/memory-management/print-enabled
+grep -qx k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED"
 test "$(wc -l < restarts)" -eq 1
 test -d state/clear-page-cache-after-restart
 mkdir state/memory-management/disabled
-echo prior-id > "$MIGRATION_COMPLETED"
+printf '%s\n' prior-id k2-plus-memory-management-v1 > "$MIGRATION_COMPLETED"
 echo '# older package' > state/memory-management/page_cache.py
 for model in F012 F021; do
     K2_PRINTER_MODEL="$model"
@@ -88,16 +90,24 @@ FAIL_RESTART=0
 FAIL_VERIFY=1
 if migration_apply_components plan; then exit 14; fi
 test "$(migration_pending_components)" = memory-management
+if grep -qx k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED"; then exit 16; fi
 FAIL_VERIFY=0
 migration_apply_components plan
 test -z "$(migration_pending_components)"
 is_memory_management
+test ! -e state/memory-management/print-enabled
+mkdir state/memory-management/print-enabled
+migration_repair_component memory-management || exit 17
+test -d state/memory-management/print-enabled
 migration_mark_component_current memory-management
 test "$(grep -c k2-plus-memory-management-v1 "$MIGRATION_COMPLETED")" -eq 1
+test "$(grep -c k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED")" -eq 1
+test -z "$(migration_pending_components)"
 grep -qx prior-id "$MIGRATION_COMPLETED"
 test -d state/memory-management/disabled
 test "$(grep -c k2_memory.cfg config/custom/main.cfg)" -eq 1
 memory_management_change remove
+test ! -e state/memory-management/print-enabled
 test ! -e klipper/klippy/extras/k2_memory.py
 test -d state/clear-page-cache-after-restart
 test -d state/memory-management/disabled

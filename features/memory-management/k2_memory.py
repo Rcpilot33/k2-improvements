@@ -1,4 +1,4 @@
-"""Optional K2 Plus logging and idle maintenance. No changes to Klipper source."""
+"""Optional K2 Plus logging and guarded cache maintenance."""
 import importlib.util
 import logging
 import logging.handlers
@@ -137,6 +137,7 @@ class MemoryManagement:
         self.helper_ready = False
         self.motion_available = False
         self.quiet_since = None
+        self.print_job = self.print_buffer = None
         self.printer.register_event_handler("klippy:ready", self.ready)
         self.printer.register_event_handler("klippy:disconnect", self.disconnect)
         self.printer.register_event_handler("klippy:shutdown", self.disconnect)
@@ -163,10 +164,16 @@ class MemoryManagement:
     def sample(self, eventtime):
         # Only read Klipper objects on the reactor. The G-code mutex covers
         # macros (including CFS load/unload), even between their moves.
+        self.print_job = self.print_buffer = None
         try:
             end, estimated, empty = self.toolhead.check_busy(eventtime)
-            state = self.printer.lookup_object("print_stats").state
+            stats = self.printer.lookup_object("print_stats")
+            state = stats.state
             idle = self.printer.lookup_object("idle_timeout").get_status(eventtime)["state"]
+            if (state == "printing" and idle == "Printing" and not self.stop.is_set()
+                    and not self.toolhead.G29_flag and stats.print_start_time is not None):
+                self.print_buffer = end - estimated
+                self.print_job = (stats.filename, stats.print_start_time)
             if (self.stop.is_set() or self.mutex.test() or not empty
                     or not estimated >= end or self.toolhead.G29_flag
                     or state not in ("standby", "complete", "cancelled")
@@ -178,6 +185,7 @@ class MemoryManagement:
                                        else eventtime, eventtime - (estimated - end))
             self.motion_available = True
         except Exception:
+            self.print_job = self.print_buffer = None
             self.motion_available = False
             self.quiet_since = None
         return eventtime + 1.
@@ -185,6 +193,7 @@ class MemoryManagement:
     def get_status(self, eventtime):
         self.sample(eventtime)
         return {"batching": bool(self.batch and self.batch.active),
+                "print_buffer": self.print_buffer,
                 "monitor": bool(self.helper_ready and self.motion_available
                                 and self.worker and self.worker.is_alive()
                                 and not self.stop.is_set()),
@@ -200,7 +209,8 @@ class MemoryManagement:
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
             self.helper_ready = True
-            helper.monitor(self.stop, lambda: self.quiet_since is not None)
+            helper.monitor(self.stop, lambda: self.quiet_since is not None,
+                           lambda: self.print_job)
         except Exception:
             logging.exception("K2 scheduled maintenance stopped")
 

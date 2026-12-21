@@ -110,6 +110,20 @@ class Fixture(unittest.TestCase):
                 tool.check_busy.return_value = (10., 21., True)
                 entries["print_stats"].state = "paused"
                 self.assertFalse(active.get_status(31.)["stationary"])
+                self.assertIsNone(active.print_job)
+                entries["print_stats"].state = "printing"
+                entries["print_stats"].print_start_time = 25.
+                entries["print_stats"].filename = "cube.gcode"
+                entries["idle_timeout"].get_status.return_value = {"state": "Printing"}
+                tool.check_busy.return_value = (32.5, 30., False)
+                self.assertEqual(active.get_status(32.)["print_buffer"], 2.5)
+                self.assertEqual(active.print_job, ("cube.gcode", 25.))
+                tool.G29_flag = True
+                self.assertIsNone(active.get_status(33.)["print_buffer"])
+                self.assertIsNone(active.print_job)
+                tool.G29_flag = False
+                entries["idle_timeout"].get_status.return_value = {"state": "Ready"}
+                tool.check_busy.return_value = (10., 21., True)
                 entries["print_stats"].state = "standby"
                 active.disconnect()
                 active.worker.join(2)
