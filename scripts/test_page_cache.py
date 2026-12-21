@@ -135,7 +135,7 @@ class PageCacheTest(unittest.TestCase):
 
     def test_verify_rejects_missing_or_old_running_timer(self):
         for interval in (None, 1800, 900):
-            status = dict(monitor=True, batching=True, print_buffer=None)
+            status = dict(monitor=True, batching=True, print_buffer=None, restart_window=60)
             if interval is not None:
                 status["idle_interval"] = interval
             cache.urlopen.return_value = reply(k2_memory=status)
@@ -145,6 +145,96 @@ class PageCacheTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, "running idle interval"):
                         cache.verify()
+        del status["restart_window"]
+        cache.urlopen.return_value = reply(k2_memory=status)
+        with self.assertRaisesRegex(RuntimeError, "restart clear window"):
+            cache.verify()
+
+    def prepare_restart(self):
+        state = cache.PROC / "memory-management"
+        self.restart = cache.PROC / "clear-page-cache-after-restart"
+        self.restart.mkdir()
+        (state / "selected").mkdir(parents=True)
+        (state / "disabled").mkdir()
+        for mock in (patch.object(cache, "STATE", state),
+                     patch.object(cache, "HISTORY", cache.PROC / "history"),
+                     patch.object(cache, "locked_clear", wraps=cache.clear_once),
+                     patch.object(cache.time, "monotonic", return_value=1000.)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def run_monitor(self, duration=100, firmware=True, job=lambda: None, quiet=lambda: True):
+        now = cache.time.monotonic
+        now.return_value = 1000.
+        class Clock(Event):
+            def wait(self, seconds):
+                now.return_value += seconds
+                return now.return_value > 1000 + duration
+        cache.monitor(Clock(), quiet, job, firmware_restart=firmware)
+
+    def test_standard_restart_waits_for_motors_and_quiet_then_clears_once(self):
+        self.prepare_restart()
+        # No meminfo fixture. The restart path does not use the timer threshold.
+        cache.urlopen.side_effect = [
+            self.managed(motor_control=dict(motor_ready=False)),
+            self.managed(k2_memory=dict(monitor=True, batching=True, stationary=True, quiet_seconds=9)),
+            self.managed(), self.managed()]
+        with patch.object(cache, "page_drops", side_effect=[4, 5]):
+            self.run_monitor(quiet=lambda: cache.time.monotonic() > 1010)
+        self.assertEqual(cache.last_clear(), 1040.)
+        self.assertIn(" firmware-restart ", cache.history()[0])
+        self.assertEqual(self.drop.read_text(), "1\n")
+        cache.os.sync.assert_called_once()
+        self.assertEqual(cache.locked_clear.call_count, 3)
+
+    def test_standard_restart_resets_idle_deadline(self):
+        self.prepare_restart()
+        (cache.STATE / "disabled").rmdir()
+        (cache.PROC / "meminfo").write_text("Dirty: 0 kB\nWriteback: 0 kB\nBuffers: 70000 kB\n")
+        cache.urlopen.side_effect = lambda *a, **kw: self.managed()
+        with patch.object(cache, "page_drops", side_effect=[4, 5, 5, 6]):
+            self.run_monitor(duration=930)
+        self.assertEqual([line.split()[0] for line in cache.history()], ["1010.000", "1910.000"])
+        self.assertIn(" scheduled ", cache.history()[-1])
+
+    def test_standard_restart_requires_opt_in_and_expires(self):
+        self.prepare_restart()
+        self.run_monitor(firmware=False)
+        self.run_monitor(quiet=lambda: cache.time.monotonic() > 1060)
+        self.run_monitor(job=lambda: ("cube", 1000) if cache.time.monotonic() == 1010 else None)
+        self.restart.rmdir()
+        self.run_monitor()
+        self.restart.mkdir()
+        (cache.STATE / "selected").rmdir()
+        self.run_monitor()
+        cache.locked_clear.assert_not_called()
+
+    def test_standard_restart_rechecks_after_sync_and_skips_existing_clear(self):
+        self.prepare_restart()
+        stop = Event()
+        for interrupt in (stop.set, self.restart.rmdir):
+            stop.clear()
+            cache.os.sync.side_effect = interrupt
+            cache.urlopen.side_effect = [self.managed(), self.managed()]
+            self.assertFalse(cache.clear_once(True, stop, restart_at=999))
+        self.restart.mkdir()
+        cache.os.sync.side_effect = None
+        for change in (dict(print_stats=dict(state="printing")), dict(pause_resume=dict(is_paused=True)),
+                       dict(motion_report=dict(live_velocity=1, live_extruder_velocity=0))):
+            cache.urlopen.side_effect = [self.managed(), self.managed(**change)]
+            with self.assertRaises(RuntimeError):
+                cache.clear_once(True, stop, restart_at=999)
+        cache.record(400, 6000, "manual/restart")
+        self.assertFalse(cache.clear_once(True, stop, restart_at=999))
+        self.assertFalse(self.drop.exists())
+
+    def test_standard_restart_does_not_repeat_unverified_drop(self):
+        self.prepare_restart()
+        cache.urlopen.side_effect = [self.managed(), self.managed()]
+        self.run_monitor()
+        self.assertEqual(self.drop.read_text(), "1\n")
+        self.assertFalse(cache.history())
+        cache.locked_clear.assert_called_once()
 
     def test_idle_timer_first_deadline_and_repeat(self):
         now = [1230]
@@ -451,11 +541,14 @@ menu_maintenance
             self.assertIn(f"{option}. Memory management", output)
             self.assertIn("Automatic idle clear (15 minutes)", output)
             self.assertIn("Clear during printing (15 minutes)", output)
+            self.assertIn("option 5 covers protected restarts only", output)
             self.assertNotIn("called", output)
             self.assertFalse(state.exists())
         (state / "selected").mkdir(parents=True)
         output = self.menu("7\n4\ny\n\n5\ny\n\n0\n0\n", True, "F008")
         self.assertIn("Enable automatic idle clearing", output)
+        self.assertIn("standard and protected resets", output)
+        self.assertIn("Disable clearing after firmware restarts", output)
         self.assertTrue((state / "disabled").is_dir())
         self.assertTrue(self.flag.is_dir())
         self.menu("7\n4\ny\n\n0\n0\n", True, "F008")
@@ -496,6 +589,7 @@ menu_maintenance
             (self.base / marker).unlink(missing_ok=True)
         for name in ("firmware_restart.sh", "klippy_code_restart.sh", "stock_nozzle_camera.sh"):
             source = (ROOT / "scripts" / name).read_bytes()
+            source = source.replace(b"/tmp/k2-memory-protected.", b"./k2-memory-protected.")
             (self.base / name).write_bytes(source.replace(b"/tmp/k2-klippy-code-restart-required", b"./pending"))
         for name, body in {
             "sleep": "exit 0",
@@ -509,7 +603,11 @@ exit "$CLEAR_ERROR"
             "curl": r"""
 case "$*" in
     *print_stats*) echo '{"result":{"status":{"print_stats":{"state":"standby"}}}}' ;;
-    *firmware_restart*) echo firmware >> trace; printf '{"result":"ok"}\n200'; touch reset ;;
+    *firmware_restart*)
+        if [ -d state/memory-management/selected ]; then
+            test -d ./k2-memory-protected.* || exit 1
+        fi
+        echo firmware >> trace; printf '{"result":"ok"}\n200'; touch reset ;;
     *motor_ready*) echo motors >> trace; echo '{"motor_ready":true}' ;;
     *printer/info*)
         echo ready >> trace
@@ -534,8 +632,12 @@ sh "$SCRIPT"
 
     def test_host_then_firmware_then_final_checks_then_one_clear(self):
         self.flag.mkdir(parents=True)
+        (self.base / "state/memory-management/selected").mkdir(parents=True)
         trace, _ = self.restart()
         self.assertEqual(trace, ["host", "ready", "motors", "firmware", "ready", "motors", "ready", "clear"])
+        self.assertFalse(list(self.base.glob("k2-memory-protected.*")))
+        self.assertNotIn("clear", self.restart(fail=True)[0])
+        self.assertFalse(list(self.base.glob("k2-memory-protected.*")))
 
     def test_clear_failure_keeps_firmware_success(self):
         self.flag.mkdir(parents=True)

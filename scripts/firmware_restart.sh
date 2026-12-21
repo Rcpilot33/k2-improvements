@@ -176,6 +176,20 @@ request_restart() {
     post_restart
 }
 
+# The installed memory worker also handles resets from the UI. Reserve this
+# reset for the final readiness checks below, including protected SAVE_CONFIG.
+STATE_DIR="${MIGRATION_STATE_DIR:-/mnt/UDISK/root/.k2-improvements/installer-state/updater}"
+RESTART_CLEAR=1
+if [ -d "$STATE_DIR/memory-management/selected" ]; then
+    GUARD="/tmp/k2-memory-protected.$$"
+    if mkdir "$GUARD"; then
+        trap 'rmdir "$GUARD" 2>/dev/null || :' EXIT
+    else
+        echo "W: could not reserve restart clearing, skipping the installer clear" >&2
+        RESTART_CLEAR=0
+    fi
+fi
+
 ATTEMPT=1
 while [ "$ATTEMPT" -le "$ATTEMPTS" ]; do
     if [ "$ATTEMPTS" -gt 1 ]; then
@@ -247,8 +261,7 @@ echo "I: Klipper ready and K2 motor controller reports ready"
 
 # Only the final successful reset reaches here, including host reloads and
 # protected SAVE_CONFIG. Maintenance must never fail a successful recovery.
-STATE_DIR="${MIGRATION_STATE_DIR:-/mnt/UDISK/root/.k2-improvements/installer-state/updater}"
-if [ -d "$STATE_DIR/clear-page-cache-after-restart" ]; then
+if [ "$RESTART_CLEAR" = 1 ] && [ -d "$STATE_DIR/clear-page-cache-after-restart" ]; then
     python3 -B "$SCRIPT_DIR/page_cache.py" --clear-once ||
         echo "W: page-cache clear skipped or unverified. Protected restart succeeded." >&2 || :
 fi

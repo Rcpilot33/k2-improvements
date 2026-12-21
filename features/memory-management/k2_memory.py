@@ -7,6 +7,8 @@ import threading
 import time
 
 STATE = Path("/mnt/UDISK/root/.k2-improvements/installer-state/updater/memory-management")
+RESTART_GUARDS = Path("/tmp")
+PROC = Path("/proc")
 PREFIX = ("retries = ", "cmd[", "Tn_data[", "data_send:", "cmd_485_send_data",
           "msg:", "state:", "cmd:", "GET_BOX_STATE")
 PROBES = tuple("retries = 0, cmd = 0x%d 0x3 %s" % (address, tail)
@@ -136,6 +138,14 @@ class MemoryManagement:
         self.stop = threading.Event()
         self.helper_ready = False
         self.idle_interval = None
+        self.restart_window = None
+        # Capture ownership during configuration, before the protected script
+        # can observe readiness, finish its own clear and remove its guard.
+        self.standard_reset = (
+            self.printer.get_start_args().get("start_reason") == "firmware_restart"
+            and not any((PROC / guard.suffix[1:]).is_dir()
+                        for guard in RESTART_GUARDS.glob("k2-memory-protected.*")
+                        if guard.suffix[1:].isdigit()))
         self.motion_available = False
         self.quiet_since = None
         self.print_job = self.print_buffer = None
@@ -195,6 +205,7 @@ class MemoryManagement:
         self.sample(eventtime)
         return {"batching": bool(self.batch and self.batch.active),
                 "idle_interval": self.idle_interval,
+                "restart_window": self.restart_window,
                 "print_buffer": self.print_buffer,
                 "monitor": bool(self.helper_ready and self.motion_available
                                 and self.worker and self.worker.is_alive()
@@ -211,9 +222,10 @@ class MemoryManagement:
             helper = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(helper)
             self.idle_interval = helper.INTERVAL
+            self.restart_window = helper.RESTART_WINDOW
             self.helper_ready = True
             helper.monitor(self.stop, lambda: self.quiet_since is not None,
-                           lambda: self.print_job)
+                           lambda: self.print_job, firmware_restart=self.standard_reset)
         except Exception:
             logging.exception("K2 scheduled maintenance stopped")
 

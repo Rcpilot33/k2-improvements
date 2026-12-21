@@ -64,6 +64,23 @@ class Fixture(unittest.TestCase):
         self.assertEqual(backup.read_text(), "GET_BOX_STATE\n")
         self.assertEqual(self.log.read_text(), "normal\n")
 
+    def test_standard_reset_detection_ignores_stale_protected_guards(self):
+        cfg = Mock()
+        printer = cfg.get_printer()
+        proc = self.root / "proc"
+        with patch.object(mm, "RESTART_GUARDS", self.root), patch.object(mm, "PROC", proc):
+            for reason in ("startup", "restart", None, "firmware_restart"):
+                printer.get_start_args.return_value = {"start_reason": reason}
+                self.assertEqual(mm.load_config(cfg).standard_reset, reason == "firmware_restart")
+            guard = self.root / "k2-memory-protected.123"
+            guard.mkdir()
+            self.assertTrue(mm.load_config(cfg).standard_reset)
+            (proc / "123").mkdir(parents=True)
+            protected = mm.load_config(cfg)
+            guard.rmdir()
+            self.assertFalse(protected.standard_reset)
+            self.assertTrue(mm.load_config(cfg).standard_reset)
+
     def test_worker_restarts_and_motion(self):
         cfg = Mock()
         printer = cfg.get_printer()
@@ -94,6 +111,7 @@ class Fixture(unittest.TestCase):
                 self.assertTrue(active.get_status(1.)["batching"])
                 self.assertTrue(active.get_status(11.)["monitor"])
                 self.assertEqual(active.get_status(11.)["idle_interval"], 900)
+                self.assertEqual(active.get_status(11.)["restart_window"], 60)
                 self.assertEqual(active.get_status(11.)["quiet_seconds"], 10.)
                 for args in ((10., 21., False), (22., 21., True)):
                     tool.check_busy.return_value = args

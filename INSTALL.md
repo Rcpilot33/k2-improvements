@@ -465,12 +465,15 @@ the option uninstalled. Keep the printer idle with heater targets at zero
 for installation and removal. Both perform a protected Klipper restart.
 
 1. **Install or update** enables Klipper log batching and a 15-minute idle
-   clear unless previously disabled. It keeps the protected restart setting.
+   clear unless previously disabled. It keeps the restart setting.
 2. **Statistics** shows the current Normal-zone block counts and capacity.
 3. **Clear once** requests one guarded clear.
 4. **Automatic idle clearing** turns the timer on or off independently.
-5. **Protected restart clearing** controls the one-time clear after the
-   final firmware reset and motor readiness, including protected SAVE_CONFIG.
+5. **Clear after firmware restart** controls the one-time clear after a
+   successful firmware reset. With memory management installed this includes
+   **Firmware Restart** in Mainsail or Fluidd and the `FIRMWARE_RESTART`
+   command. Without it, only protected restarts qualify, including the final
+   reset after protected SAVE_CONFIG. The setting defaults to off.
 6. **History** shows the last 20 verified managed clears this boot.
 7. **Uninstall** removes both timers and log batching, and turns off
    printing clears. It keeps the idle and restart preferences. To stop
@@ -488,8 +491,14 @@ other messages to the stock handler immediately. Batches are limited to
 4 KiB with target waits of 100 ms for INFO and 10 ms for paired diagnostics.
 An abrupt power loss can lose the last buffered records.
 
+After a standard firmware reset, the worker checks every ten seconds for
+up to one minute for Klipper and the motors to be ready and the printer
+to be quiet. A print detected during this window cancels the request.
+Power-on and host-only restarts do not trigger it. The installer handles
+protected resets itself after its final checks, so they clear only once.
+
 The first idle clear is due 15 minutes after Klipper starts. An idle,
-manual or protected restart clear resets that interval. All three require
+manual or restart clear resets that interval. All three require
 ten quiet seconds with no active or paused print, pending motion, busy
 G-code handler or probing. Manual heating is allowed. Printing clears
 leave an overdue idle clear pending for cooldown.
@@ -501,11 +510,12 @@ checks heater stability, camera capture activity, at least two seconds
 of buffered motion and two recent Klipper statistics samples for stalls
 and communication errors. It checks again after syncing writes.
 
-Both timers wait for at least 64 MiB in Buffers, less than 4 MiB dirty
+The 15-minute timers wait for at least 64 MiB in Buffers, less than 4 MiB dirty
 and no active writeback. The worker retries an overdue check every ten
 seconds while eligible. Missed intervals never accumulate. No separate
-UDISK flush runs. History labels clears as `scheduled` (idle), `printing`
-or `manual/restart`.
+UDISK flush runs. Manual and restart clears do not require the buffer
+threshold. History labels clears as `scheduled` (idle), `printing`,
+`firmware-restart` (standard) or `manual/restart` (manual or protected).
 
 These checks sample printer activity. A new move could start after the
 last check. Rebuilding cache can briefly increase CPU and disk activity.
@@ -513,10 +523,10 @@ This experiment does not guarantee defragmentation or prevent OOMs.
 The independent memory diagnostics recorder and camera options are unchanged.
 For an existing installation, use **Update installer / apply updates**
 while idle with heater targets at zero and apply the recommended Memory
-management refresh. It changes the idle interval from 30 to 15 minutes,
-performs a protected restart and verifies the running timer. Check for
-**Active** and **Automatic idle clear (15 minutes)**. Disabled idle clearing
-stays disabled. Printing and protected restart preferences are unchanged.
+management refresh. It performs a protected restart and verifies the
+running 15-minute timer and standard restart support. Check for **Active**.
+All three settings are preserved. If option 5 was on, it now covers
+standard firmware restarts too.
 
 ### Page cache maintenance on other supported firmware
 

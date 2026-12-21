@@ -379,17 +379,19 @@ menu_memory_management() {
         printf '\n  %-43s %s\n' 'Log batching and motion monitor' "$package"
         printf '  %-43s %s\n' 'Automatic idle clear (15 minutes)' "$timer"
         printf '  %-43s %s\n' 'Clear during printing (15 minutes)' "$printing"
-        printf '  %-43s %s\n\n' 'Clear after successful protected restarts' "$restart"
+        printf '  %-43s %s\n\n' 'Clear after firmware restart (option 5)' "$restart"
         cat <<'EOF'
   Experimental. Installation starts log batching and enables scheduled
   clearing unless previously disabled. Both start with Klipper.
   Clearing can briefly increase CPU and disk activity.
 EOF
         if [ "$selected" = yes ]; then
+            printf '  With the updated worker, option 5 covers standard and protected resets.\n'
             printf '  Idle clears allow manual heating after 10 quiet seconds.\n'
             printf '  Only option 8 allows clears during steady printing.\n  Pauses and uncertain status defer clearing.\n\n'
         else
-            printf '  Without the add-on, clearing requires zero heater targets.\n\n'
+            printf '  Without the add-on, option 5 covers protected restarts only.\n'
+            printf '  Clearing requires zero heater targets.\n\n'
         fi
         ui_menu_item 1 'Install or update memory management'
         ui_menu_item 2 'View memory and fragmentation statistics'
@@ -400,9 +402,9 @@ EOF
             ui_menu_item 4 'Enable automatic idle clearing'
         fi
         if [ "$restart" = ON ]; then
-            ui_menu_item 5 'Disable clearing after protected restarts'
+            ui_menu_item 5 'Disable clearing after firmware restarts'
         else
-            ui_menu_item 5 'Enable clearing after protected restarts'
+            ui_menu_item 5 'Enable clearing after firmware restarts'
         fi
         ui_menu_item 6 'View maintenance history this boot'
         ui_menu_item 7 'Uninstall memory management'
@@ -439,7 +441,7 @@ EOF
                     memory_toggle_clear "$disabled"
                 fi
                 ;;
-            5) if confirm 'Change clearing after protected restarts?'; then memory_toggle_clear "$flag"; fi ;;
+            5) if confirm 'Change clearing after firmware restarts?'; then memory_toggle_clear "$flag"; fi ;;
             6) "${K2_PYTHON:-python3}" -B "$helper" --history ;;
             8)
                 if [ "$printing" = ON ]; then

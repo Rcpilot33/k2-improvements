@@ -32,6 +32,8 @@ def require_idle(): pass
 def urlopen(*args, **kwargs):
     worker = dict(monitor=True, batching=True, print_buffer=None,
                   idle_interval=1800 if os.environ["FAIL_VERIFY"] == "1" else 900)
+    if os.environ["FAIL_VERIFY"] != "old-worker":
+        worker["restart_window"] = 60
     return io.StringIO(json.dumps({"result": {"status": {"k2_memory": worker}}}))
 '''
             entry = b'if __name__ == "__main__":'
@@ -61,7 +63,7 @@ K2_PRINTER_MODEL=F008
 fw=1.1.8.0
 detect_printer_fw() { echo "$fw"; }
 migration_catalog | awk -F'|' '$2=="memory-management"' > entries
-test "$(wc -l < entries)" -eq 3
+test "$(wc -l < entries)" -eq 4
 migration_catalog() { cat entries; }
 echo prior-id > "$MIGRATION_COMPLETED"
 echo memory-management > "$MIGRATION_INSTALLED_SNAPSHOT"
@@ -74,6 +76,8 @@ test -z "$(migration_pending_components)"
 test ! -e state/memory-management/print-enabled
 grep -qx k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED"
 grep -qx k2-plus-memory-idle-clear-v3 "$MIGRATION_COMPLETED"
+grep -qx k2-plus-memory-firmware-clear-v4 "$MIGRATION_COMPLETED"
+grep -qx 'RESTART_WINDOW = 60' state/memory-management/page_cache.py
 grep -qx 'INTERVAL = 900' state/memory-management/page_cache.py
 test "$(wc -l < restarts)" -eq 1
 test -d state/clear-page-cache-after-restart
@@ -107,10 +111,10 @@ test -z "$(migration_pending_components)"
 is_memory_management
 test ! -e state/memory-management/print-enabled
 mkdir state/memory-management/print-enabled
-# Existing users who already completed both earlier migrations still get v3.
+# Users who already completed both earlier migrations get both refreshes.
 printf '%s\n' prior-id k2-plus-memory-management-v1 k2-plus-memory-print-clear-v2 > "$MIGRATION_COMPLETED"
 sed 's/^INTERVAL = 900$/INTERVAL = 1800/' scripts/page_cache.py > state/memory-management/page_cache.py
-test "$(migration_pending_entries | cut -d'|' -f1)" = k2-plus-memory-idle-clear-v3
+test "$(migration_pending_entries | cut -d'|' -f1 | paste -sd, -)" = k2-plus-memory-idle-clear-v3,k2-plus-memory-firmware-clear-v4
 test "$(migration_pending_components)" = memory-management
 FAIL_VERIFY=1
 if migration_apply_components plan; then exit 19; fi
@@ -122,12 +126,33 @@ test -d state/clear-page-cache-after-restart
 test -d state/memory-management/disabled
 test -d state/memory-management/print-enabled
 test -z "$(migration_pending_components)"
+# Upgrading from v3 with restart clearing off must keep it off. A running
+# v3 worker reports the correct idle interval but lacks restart support.
+grep -v '^k2-plus-memory-firmware-clear-v4$' "$MIGRATION_COMPLETED" > completed-v3
+cat completed-v3 > "$MIGRATION_COMPLETED"
+rmdir state/clear-page-cache-after-restart
+echo '# v3 module' > klipper/klippy/extras/k2_memory.py
+echo '# v3 helper' > state/memory-management/page_cache.py
+test "$(migration_pending_entries | cut -d'|' -f1)" = k2-plus-memory-firmware-clear-v4
+FAIL_VERIFY=old-worker
+if migration_apply_components plan; then exit 20; fi
+test "$(migration_pending_entries | cut -d'|' -f1)" = k2-plus-memory-firmware-clear-v4
+FAIL_VERIFY=0
+migration_apply_components plan
+is_memory_management
+test ! -e state/clear-page-cache-after-restart
+test -d state/memory-management/disabled
+test -d state/memory-management/print-enabled
+grep -qx '# custom' config/printer.cfg
+test -z "$(migration_pending_components)"
+mkdir state/clear-page-cache-after-restart
 migration_repair_component memory-management || exit 17
 test -d state/memory-management/print-enabled
 migration_mark_component_current memory-management
 test "$(grep -c k2-plus-memory-management-v1 "$MIGRATION_COMPLETED")" -eq 1
 test "$(grep -c k2-plus-memory-print-clear-v2 "$MIGRATION_COMPLETED")" -eq 1
 test "$(grep -c k2-plus-memory-idle-clear-v3 "$MIGRATION_COMPLETED")" -eq 1
+test "$(grep -c k2-plus-memory-firmware-clear-v4 "$MIGRATION_COMPLETED")" -eq 1
 test -z "$(migration_pending_components)"
 grep -qx prior-id "$MIGRATION_COMPLETED"
 test -d state/memory-management/disabled

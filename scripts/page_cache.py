@@ -1,4 +1,4 @@
-"""Guarded K2 page-cache maintenance and protected restart clears."""
+"""Guarded K2 page-cache maintenance and firmware restart clears."""
 from http.client import HTTPException
 import json
 import math
@@ -21,6 +21,7 @@ STATE = Path("/mnt/UDISK/root/.k2-improvements/installer-state/updater/memory-ma
 HISTORY = Path("/var/run/k2-memory-history")
 INTERVAL = 900
 PRINT_INTERVAL = 900
+RESTART_WINDOW = 60
 KLIPPY_LOG = Path("/mnt/UDISK/printer_data/logs/klippy.log")
 EXTRA = "&k2_memory&motion_report=live_velocity,live_extruder_velocity"
 PRINT_QUERY = QUERY.replace("print_stats=state", "print_stats").replace(
@@ -121,6 +122,11 @@ def print_enabled():
     return (STATE / "selected").is_dir() and (STATE / "print-enabled").is_dir()
 
 
+def restart_enabled():
+    return ((STATE / "selected").is_dir()
+            and (STATE.parent / "clear-page-cache-after-restart").is_dir())
+
+
 def print_timing():
     # Use the same two recent Stats samples as the supervised trials. MCU
     # count varies with probe configuration. Never accept a partial sample.
@@ -193,18 +199,28 @@ def check_disk():
         raise RuntimeError("waiting for writeback or buffer threshold")
 
 
-def clear_once(managed=False, stop=None, job=None):
+def clear_once(managed=False, stop=None, job=None, *, restart_at=None):
     if os.sysconf("SC_PAGE_SIZE") != 4096:
         raise RuntimeError("expected 4 KiB pages")
-    if job is not None:
+    reason = "manual/restart"
+    if restart_at is not None:
+        # Same idle and sync guards as a protected reset, independent of
+        # the idle timer and its buffer threshold. Check history under lock.
+        if (not managed or stop is None or stop.is_set() or job is not None
+                or not restart_enabled() or last_clear(True) >= restart_at):
+            return
+        reason = "firmware-restart"
+    elif job is not None:
         if (not managed or stop is None or stop.is_set() or not print_enabled()
                 or time.monotonic() - max(job[1], last_clear(True)) < PRINT_INTERVAL):
             return
         timing = require_print(job)
+        reason = "printing"
     elif stop is not None:
         if not enabled() or stop.is_set() or time.monotonic() - last_clear() < INTERVAL:
             return
         check_disk()
+        reason = "scheduled"
     if job is None:
         try:
             require_idle(managed)
@@ -226,7 +242,8 @@ def clear_once(managed=False, stop=None, job=None):
             return
     else:
         require_idle(managed)
-        if stop is not None and (stop.is_set() or not enabled()):
+        still_enabled = restart_enabled if restart_at is not None else enabled
+        if stop is not None and (stop.is_set() or not still_enabled()):
             return
     try:
         (PROC / "sys/vm/drop_caches").write_text("1\n")
@@ -234,28 +251,39 @@ def clear_once(managed=False, stop=None, job=None):
             raise RuntimeError("kernel counter did not advance")
         after = snapshot("After ")
         if managed:
-            reason = "scheduled" if stop is not None else "manual/restart"
-            record(capacity, after, "printing" if job is not None else reason)
+            record(capacity, after, reason)
         print("Clean page cache cleared once.")
     except (OSError, RuntimeError, ValueError, IndexError) as exc:
         raise UnverifiedClear("page-cache clear could not be verified or recorded (%s)" % exc) from exc
     return True
 
 
-def locked_clear(managed, stop=None, job=None):
+def locked_clear(managed, stop=None, job=None, *, restart_at=None):
     import fcntl
     with open("/var/run/k2-page-cache.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return clear_once(managed, stop, job)
+        return clear_once(managed, stop, job, restart_at=restart_at)
 
 
-def monitor(stop, stationary, print_job=lambda: None):
+def monitor(stop, stationary, print_job=lambda: None, *, firmware_restart=False):
     # Independent deadlines, with no backlog after a long print.
-    due = time.monotonic() + INTERVAL
-    print_due = time.monotonic() + PRINT_INTERVAL
+    started = time.monotonic()
+    due = started + INTERVAL
+    print_due = started + PRINT_INTERVAL
+    restart_pending = firmware_restart and restart_enabled()
     while not stop.wait(10):
         try:
             job = print_job()
+            if restart_pending:
+                if (job is not None or time.monotonic() - started > RESTART_WINDOW
+                        or not restart_enabled()):
+                    restart_pending = False
+                elif stationary():
+                    # Transient readiness errors retry within the first minute.
+                    # A completed attempt (even a skipped one) consumes the reset.
+                    if locked_clear(True, stop, restart_at=started):
+                        due = time.monotonic() + INTERVAL
+                    restart_pending = False
             if job is not None:
                 if (time.monotonic() >= max(print_due, job[1] + PRINT_INTERVAL)
                         and print_enabled() and locked_clear(True, stop, job)):
@@ -267,6 +295,7 @@ def monitor(stop, stationary, print_job=lambda: None):
             if time.monotonic() >= due and locked_clear(True, stop):
                 due = time.monotonic() + INTERVAL
         except UnverifiedClear:
+            restart_pending = False
             print_due = time.monotonic() + PRINT_INTERVAL
             due = time.monotonic() + INTERVAL
         except (OSError, RuntimeError, KeyError, TypeError, ValueError, IndexError,
@@ -294,6 +323,8 @@ def verify():
         raise RuntimeError("memory management did not start")
     if state.get("idle_interval") != INTERVAL:
         raise RuntimeError("running idle interval does not match the installed helper")
+    if state.get("restart_window") != RESTART_WINDOW:
+        raise RuntimeError("running worker lacks the firmware restart clear window")
 
 
 def main():
