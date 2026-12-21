@@ -208,6 +208,7 @@ k2-standard-single-z-fan-v1|macros|is_macros|Use single-Z startup, fan-only cham
 k2-standard-fixed-purge-v1|macros|is_macros|Add the K2 Standard fixed purge at the allowed front Y limit. Copy the updated fixed-purge slicer template and reslice.
 k2-standard-cancel-front-limit-v1|start-print-fast-stop|is_start_print_fast_stop|Recover cancel coordinates in place on K2 Standard mounts where Y0 is outside travel
 k2-standard-screw-points-v1|screws_tilt_adjust|is_screws_tilt|Use K2 Standard screw sampling points without dual-Z tilt
+k2-standard-screw-points-v2|screws_tilt_adjust|is_screws_tilt|Reload SCREWS_TILT_CALCULATE with measured K2 Standard screw centers at X17 and X248, Y49 and Y219
 k2-standard-carto-center-v1|cartographer|is_cartographer|Install the K2 Standard 130,130 Cartographer reference and optical homing. Verify the mount and recalibrate before use.
 EOF
     fi

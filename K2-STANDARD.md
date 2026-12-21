@@ -28,8 +28,10 @@ does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements &&
    M191 delegates to the factory M141 fan control without a heating wait.
 3. With clearance and the emergency stop accessible, supervise XY homing, then full
    homing. Verify central Z homing. Stop on unexpected motion, contact or a probe
-   error. The four provisional screw sampling points use 30 and 230 mm on each axis.
-   Check their actual locations and screw thread before using adjustment results.
+   error. `SCREWS_TILT_CALCULATE` uses Mitch's measured screw centers rounded to
+   millimeters, starting at front left (17, 49), then front right (248, 49),
+   rear right (248, 219) and rear left (17, 219). Verify probe placement and
+   the CW-M4 thread setting before using the adjustment results.
 4. Make and save a new default mesh, wait for the protected restart, and check
    homing again. Use the [K2 Standard templates](installer/extras/kamp-adaptive-purge/slicer-templates/k2-standard/)
    in a **Creality K2 0.4 mm** preset. Start with the material-only file for your

@@ -1,11 +1,11 @@
 # Screws Tilt Adjust
 
-Adds K2 Plus and K2 Pro support for Klipper's `SCREWS_TILT_CALCULATE` command. The command
+Adds K2 Standard, K2 Plus and K2 Pro support for Klipper's `SCREWS_TILT_CALCULATE` command. The command
 probes above each bed screw and reports how far and in which direction to turn
 each adjustment knob.
 
 The installer selects the screw positions for the detected model. The Plus
-runs `Z_TILT_ADJUST` before probing. On the single-Z Pro, clear the finished
+runs `Z_TILT_ADJUST` before probing. On the single-Z Standard and Pro, clear the finished
 part from the plate before running `SCREWS_TILT_CALCULATE`. The command homes
 all axes if any axis has lost its home, then probes the four screws.
 

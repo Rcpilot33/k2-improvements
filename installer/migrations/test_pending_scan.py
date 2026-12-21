@@ -131,7 +131,8 @@ migration_pending_components
         entries = (("k2-standard-single-z-fan-v1", "macros"),
                    ("k2-standard-fixed-purge-v1", "macros"),
                    ("k2-standard-carto-center-v1", "cartographer"),
-                   ("k2-standard-screw-points-v1", "screws_tilt_adjust"))
+                   ("k2-standard-screw-points-v1", "screws_tilt_adjust"),
+                   ("k2-standard-screw-points-v2", "screws_tilt_adjust"))
         for entry, component in entries:
             for model in ("F021", "F012", "F008"):
                 with self.subTest(model=model, component=component):
