@@ -25,7 +25,9 @@ HeldFrame = namedtuple("HeldFrame", "buffer size number pts start eof")
 class TimingError(RuntimeError):
     """Host timing failure with continuous camera timestamps and frame IDs."""
     pacing_listener = None
-    save_config = False
+    handoff_started = None
+    protected_restart = False
+    delivered = 0
 
 
 def require_timing(ok, message):
@@ -45,7 +47,9 @@ class Stream:
         self.elapsed_pts = self.peak_lag = self.peak_lead = 0
         self.queued = self.peak_queue = 0
         self.held_eof = None
-        self.held_second = None
+        self.held = []
+        self.resyncing = False
+        self.resyncs = self.last_resync = 0
         self.confirmed_pairs = 0
         self.late_idle_pairs = self.confirmed_triples = 0
         self.recent = deque(maxlen=8)  # USB metadata only, never retain video here
@@ -111,25 +115,31 @@ class Stream:
         c = self.counts
         require(2 <= n < len(buf) and 2 <= buf[0] <= n and not buf[1] & 64,
                 "Invalid header after queued frames")
-        # A third frame never restarts the budget for draining the queue.
-        start = self.held_second.start if self.held_second else c.last_start
+        # Every deadline runs from the second queued frame, including
+        # catch-up. Never extend it on the arrival of another payload.
+        start = self.held[0].start if self.held else c.last_start
         on_time = now < start + .3*c.period
-        if self.held_second is None and on_time and n == buf[0]:
+        if not self.held and on_time and n == buf[0]:
             return False
-        # Beyond the normal 20 ms window accept only an exact stock idle
-        # signature, promptly after EOF and within 33.3 ms of frame two.
         if buf[0] == 12 and buf[1] == (0x8c | (1-c.fids[-1])):
             stamp = struct.unpack_from("<I", buf, 2)[0]
-            if (n == 12 and stamp == self.last_pts and now < start + .5*c.period
-                    and now < self.held_eof + .1*c.period):
-                return self.held_second is None
+            idle = n == 12 and stamp == self.last_pts
+            if idle and now < start + .5*c.period and now < self.held_eof + .1*c.period:
+                return not self.held
             step = (stamp - self.last_pts) & 0xffffffff
-            if (self.held_second is None and on_time and n == c.maximum == 5120
-                    and 65000 <= step <= 68000):
-                # Keep the complete second frame intact. The normal parser
-                # consumes this first payload of the third frame exactly once.
-                self.held_second = HeldFrame(self.frame, self.frame_size, c.frames,
-                                             self.last_pts, start, self.held_eof)
+            next_frame = n == c.maximum == 5120 and 65000 <= step <= 68000
+            # An established live feed can catch up without dropping H.264
+            # frames or restarting USB, cam_app or the viewer.
+            can_resync = (self.raw_frames and self.delivered - self.last_resync >= 60
+                          and now < start + c.period)
+            if idle and can_resync:
+                self.resyncing = True
+                return False
+            normal_third = not self.held and on_time
+            if next_frame and (normal_third or (can_resync and len(self.held) < 2)):
+                self.resyncing = not normal_third
+                self.held.append(HeldFrame(self.frame, self.frame_size, c.frames,
+                                           self.last_pts, c.last_start, self.held_eof))
                 self.held_eof = None
                 self.frame, self.frame_size = bytearray(), 0
                 return False
@@ -141,13 +151,14 @@ class Stream:
         late_pair = False
         if self.held_eof is not None:
             late_pair = self.probe_queue(buf, n, now)
-        elif self.held_second is not None:
-            require_timing(now < self.held_second.start + .5*c.period,
-                           "Timed out reading third queued frame")
+        elif self.held:
+            budget = c.period if self.resyncing else .5*c.period
+            require_timing(now < self.held[0].start + budget,
+                           "Timed out reading queued frame")
             require(12 < n < len(buf) and buf[0] == 12 and
                     buf[1] in (0x8c | c.fid, 0x8e | c.fid) and
                     struct.unpack_from("<I", buf, 2)[0] == c.frame_pts,
-                    "Invalid third queued frame payload")
+                    "Invalid queued frame payload")
         offset = 0
         if not c.length and n:
             offset = buf[0]
@@ -178,18 +189,23 @@ class Stream:
         if c.frames != before:
             delay = self.deliver(now, checking, delay)
         elif self.held_eof is not None and not c.check_queue:
-            if self.held_second is not None:
-                self.write_frame(*self.held_second)
+            for frame in self.held:
+                self.write_frame(*frame)
             self.publish(self.held_eof)
             self.held_eof = None
-            if self.held_second is not None:
-                if len(self.held_second.buffer) > len(self.frame):
-                    self.frame = self.held_second.buffer
-                self.held_second = None
+            if self.resyncing:
+                self.resyncs += 1
+                self.last_resync = self.delivered
+                self.resyncing = False
+            elif self.held:
                 self.confirmed_triples += 1
             else:
                 self.confirmed_pairs += 1
                 self.late_idle_pairs += int(late_pair)
+            for frame in self.held:
+                if len(frame.buffer) > len(self.frame):
+                    self.frame = frame.buffer
+            self.held.clear()
         if not c.check_queue:
             self.queued = 0
         return delay
@@ -206,7 +222,7 @@ class Stream:
         return ("No immediate idle header after %s queued frames at frame %d | "
                 "next=%s n=%d header=%d flags=%02x step_us=%s toggle=%d "
                 "EOF_ms=%.2f probe_ms=%.2f age_ms=%.2f late=%d at=%.6f" %
-                ("three" if self.held_second else "two", c.frames,
+                (("two", "three", "four")[len(self.held)], c.frames,
                  "payload" if n > buf[0] else "idle", n, buf[0], flags,
                  step, (flags & 1) != c.fids[-1], (self.held_eof - c.last_start)*1000,
                  (now - self.held_eof)*1000, age*1000, late, now))
@@ -243,7 +259,7 @@ class Stream:
             # completed frame already requests an immediate queue probe.
             if gap >= 1.7*c.period:
                 self.late += 1
-            if self.queued in (2, 3):
+            if self.queued >= 2:
                 # Hold until idle. A pending FID change already has another
                 # payload and cannot be used to confirm an explicit EOF.
                 require_timing(not self.pending_boundary,
@@ -347,11 +363,14 @@ def _sample(read, buf, stream, report):
                 # Only an established session can retry. Activation failures
                 # belong to the installer and its rollback transaction.
                 failure = TimingError if isinstance(exc, TimingError) and stream.delivered >= 60 else RuntimeError
-                raise failure(str(exc) + stream.timing_summary()) from exc
+                error = failure(str(exc) + stream.timing_summary())
+                if isinstance(error, TimingError):
+                    error.delivered = stream.delivered
+                raise error from exc
             raise
         if continuous:
             if (report and stream.delivered >= reported + 15
-                    and stream.held_eof is None and stream.held_second is None):
+                    and stream.held_eof is None and not stream.held):
                 report(stream)
                 reported = stream.delivered
             if c.frames == 0:
@@ -509,7 +528,7 @@ def boot_time():
     return float(Path("/proc/uptime").read_text().split()[0])
 
 
-def late_duplicate(tasks, managed, since, empty_snapshot=False):
+def late_duplicate(tasks, managed, since, empty_snapshot=False, *, handoff_started=None):
     """Recognize a second stock launch in the camera hotplug startup window."""
     cam, rtc = managed
     stock = int(rtc.name)
@@ -528,6 +547,13 @@ def late_duplicate(tasks, managed, since, empty_snapshot=False):
     # cannot prove that, so it still requires the stricter original order.
     first_tick = round(since * hz)
     lower = first_tick if empty_snapshot else started + 1
+    if handoff_started is not None:
+        # The original listener disappeared while the capture stack closed.
+        # Exclude pre-existing processes, even ones born in the same tick.
+        lower = round(handoff_started * hz) + 1
+        require(0 <= since - handoff_started <= 8 and
+                tasks[extra] <= first_tick <= started,
+                "WebRTC replacement outside the camera handoff")
     require((not empty_snapshot or started >= first_tick) and
             since - .1 <= started/hz <= since + 15 and
             started < tasks[stock] <= started + 3*hz and
@@ -539,24 +565,31 @@ def late_duplicate(tasks, managed, since, empty_snapshot=False):
     return {extra: tasks[extra]}
 
 
-def reconcile(during, since=None, empty_snapshot=False, *, pacing_listener=None):
+def reconcile(during, since=None, empty_snapshot=False, *, pacing_listener=None,
+              handoff_started=None):
     """Keep the managed listener and retire only a proven duplicate."""
     current = rtc_processes()
     managed = p.stock()
     stock = int(managed[1].name)
     if set(current) == {stock}:
         return
-    # Only a listener verified during capture AND seen just before rebind
-    # can interrupt viewers on a timing fault. Never extend that permission
-    # to a hotplug race, a saved recovery receipt or a replacement PID.
-    reconnect = bool(during and pacing_listener)
-    if reconnect:
-        require(during == pacing_listener, "WebRTC changed since paced capture")
-    if not during and since is not None:
+    # Live timing recovery may reconnect viewers on the original listener
+    # or a verified firmware launch. A receipt alone never grants this.
+    reconnect = bool(pacing_listener)
+    replacement = reconnect and during != pacing_listener
+    if replacement:
+        require(not p.STOP and handoff_started is not None and since is not None and
+                len(pacing_listener) == 1 and len(during) <= 1 and
+                pacing_listener.keys().isdisjoint(current),
+                "WebRTC changed since paced capture")
+    if replacement or (not during and since is not None):
         import service
         service.firmware()
         p.camera_compatibility()
-        during = late_duplicate(current, managed, since, empty_snapshot)
+        duplicate = late_duplicate(current, managed, since, empty_snapshot,
+                                   handoff_started=handoff_started if during else None)
+        require(not during or duplicate == during, "WebRTC changed during handoff")
+        during = duplicate
     require(len(during) == 1 and set(current) == set(during) | {stock} and stock not in during,
             "Unexpected WebRTC ownership after rebind")
     pid, start = next(iter(during.items()))
@@ -570,6 +603,7 @@ def reconcile(during, since=None, empty_snapshot=False, *, pacing_listener=None)
         require(rtc_processes() == current and p.stock() == managed,
                 "WebRTC changed during recovery")
         check_listeners(current, retained=stock, allow_viewers=reconnect and not p.STOP)
+        require(not reconnect or not p.STOP, "Cancelled during WebRTC handoff")
         signal.pidfd_send_signal(fd, signal.SIGTERM)
         require(select.select([fd], [], [], 4)[0], "Extra WebRTC listener did not exit")
         print("Retired the verified duplicate WebRTC listener.")
@@ -581,8 +615,10 @@ def reconcile(during, since=None, empty_snapshot=False, *, pacing_listener=None)
 def tracked_release(device):
     during = {}
     pacing_listener = None
+    handoff_started = None
     since = None
     verified = []
+    restart_wait_failed = False
     # Keep a boot-local receipt only while the stock binding needs verification.
     with PENDING.open("x") as receipt:
         receipt.write(str(device))
@@ -592,6 +628,7 @@ def tracked_release(device):
                 yield
             except TimingError as exc:
                 pacing_listener = exc.pacing_listener
+                handoff_started = exc.handoff_started
                 raise
             finally:
                 if not (p.CONTROL / "driver").exists():
@@ -611,15 +648,24 @@ def tracked_release(device):
         # The independent recovery helper has already restored stock frames.
         # Reconciliation may itself need a healthy Klipper to retire the old
         # listener. Keep the recovery receipt and the original PID identities.
-        if exc.save_config and verified == [device] and not p.STOP:
+        if verified == [device] and not p.STOP:
             import service
-            service.wait_for_save_config()
+            exc.protected_restart = exc.protected_restart or service.protected_restart()
+            if exc.protected_restart or not service.restart_ready():
+                try:
+                    service.wait_for_restart()
+                except Exception:
+                    restart_wait_failed = True
+                    raise
         raise
     finally:
         try:
             require(verified == [device], "Stock frame recovery unverified")
-            reconcile(during, since, empty_snapshot=not during and since is not None,
-                      pacing_listener=pacing_listener)
+            if not restart_wait_failed:
+                if pacing_listener:
+                    require(p.identify() == device, "Camera changed during recovery")
+                reconcile(during, since, empty_snapshot=not during and since is not None,
+                          pacing_listener=pacing_listener, handoff_started=handoff_started)
             unique_stock()
             PENDING.unlink()
         except Exception:

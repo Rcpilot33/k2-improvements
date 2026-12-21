@@ -32,10 +32,11 @@ SAVE_CONFIG = "stock-chamber-camera-save-config-v1"
 QUEUE_DIAGNOSTICS = "stock-chamber-camera-queue-diagnostics-v1"
 MAPPED_USB = "stock-chamber-camera-mapped-usb-v1"
 BOUNDED_QUEUE = "stock-chamber-camera-bounded-queue-v1"
+RESTART_RECOVERY = "stock-chamber-camera-restart-recovery-v1"
 ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN,
            WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS, BOOT_PORTS, TIMING_RETRY,
            EARLY_GAP_RECOVERY, CLOCK_BASELINE, HYBRID, SAVE_CONFIG, QUEUE_DIAGNOSTICS,
-           MAPPED_USB, BOUNDED_QUEUE]
+           MAPPED_USB, BOUNDED_QUEUE, RESTART_RECOVERY]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")

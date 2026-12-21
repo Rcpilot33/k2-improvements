@@ -234,8 +234,8 @@ def diagnostics():
         except OSError:
             waiting = False
         if waiting:
-            print("Stock camera rebound. Waiting for SAVE_CONFIG, Klipper and motor readiness.")
-            print("Pacing will retry automatically. Do not restart the service.")
+            print("Stock camera rebound. Waiting for Klipper restart and motor readiness.")
+            print("Automatic recovery in progress. Do not restart the service.")
             return 0
         if waiting_for_storage(instance):
             print("Waiting up to 60s for UDISK and the camera package.")

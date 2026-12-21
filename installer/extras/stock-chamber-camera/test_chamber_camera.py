@@ -469,6 +469,8 @@ class StreamTest(unittest.TestCase):
                 s.sample(0, PERIOD, 5120, output.append, continuous=True)
             self.assertEqual(len(output), 60)
             self.assertEqual(isinstance(exc.exception, s.TimingError), not bad_pts)
+            if not bad_pts:
+                self.assertEqual(exc.exception.delivered, 60)
 
     def test_rc1_frame_488586_needs_immediate_idle_before_delivery(self):
         # The log stops with two queued frames in 55.5 ms. Reconstruct
@@ -597,7 +599,7 @@ class StreamTest(unittest.TestCase):
             self.assertEqual((st.delivered, st.queued, st.peak_queue), (4, 0, 3))
             self.assertEqual((st.confirmed_pairs, st.late_idle_pairs, st.confirmed_triples),
                              (0, 0, 1))
-            self.assertIsNone(st.held_second)
+            self.assertFalse(st.held)
             self.assertIsNone(st.held_eof)
             feed(st, uvc(4, b"next", pts=pts+133332), 10.070)
             if not raw:
@@ -608,6 +610,58 @@ class StreamTest(unittest.TestCase):
             offset = 0 if raw else s.HEADER.size
             self.assertEqual([r[offset:] for r in output[2:]],
                              [b"second", b"a"*5108+b"b"*5108+b"tail", b"next"])
+
+    def test_rc1_established_reader_resyncs_without_usb_or_webrtc_restart(self):
+        # RC1 frame 15593. A fourth full payload followed the third EOF
+        # with the expected FID toggle and timestamp. Simulate its tail.
+        out = []
+        st = self.held_pair(out, .001, fid=1, raw=True)
+        st.delivered = 60
+        feed(st, stock_packet(0x8c, 199998, b"a"*5108), 10.00218)
+        feed(st, stock_packet(0x8e, 199998, b"3"), 10.00529)
+        feed(st, stock_packet(0x8d, 266664, b"b"*5108), 10.01255)
+        feed(st, stock_packet(0x8f, 266664, b"4"), 10.018)
+        self.assertEqual(len(out), 2)
+        feed(st, stock_packet(0x8c, 266664), 10.019)
+        self.assertEqual(out[2:], [b"second", b"a"*5108+b"3", b"b"*5108+b"4"])
+        self.assertEqual((st.resyncs, st.peak_queue, st.delivered), (1, 4, 63))
+        self.assertFalse(st.held or st.resyncing or st.queued)
+        feed(st, stock_packet(0x8e, 333330, b"next"), 10.070)
+        self.assertEqual(out[-1], b"next")
+
+    def test_established_resync_is_bounded_and_requires_valid_stock_packets(self):
+        for case in ("early", "repeat", "deadline", "fifth", "stamp", "fid", "error", "short"):
+            with self.subTest(case=case):
+                out = []
+                st = self.held_pair(out, .002, raw=True)
+                st.delivered = 59 if case == "early" else 60
+                st.last_resync = 1 if case == "repeat" else 0
+                feed(st, stock_packet(0x8d, 199998, bytes(5108)), 10.009)
+                feed(st, stock_packet(0x8f, 199998, b"3"), 10.011)
+                flags = {"fid": 0x8d, "error": 0xcc}.get(case, 0x8c)
+                fourth = stock_packet(flags, 266664 + (3000 if case == "stamp" else 0),
+                                      bytes(5107 if case == "short" else 5108))
+                with self.assertRaises(RuntimeError):
+                    feed(st, fourth, 10.016)
+                    feed(st, stock_packet(0x8e, 266664, b"4"), 10.022)
+                    if case == "deadline":
+                        feed(st, stock_packet(0x8d, 266664), 10.+PERIOD)
+                    elif case == "fifth":
+                        feed(st, stock_packet(0x8d, 333330, bytes(5108)), 10.023)
+                self.assertEqual((len(out), st.resyncs), (2, 0))
+
+    def test_rc1_late_idle_resync_requires_exact_timestamp(self):
+        for stamp in (133332, 133333):
+            out = []
+            st = self.held_pair(out, .005, raw=True)
+            st.delivered = 60
+            if stamp == 133332:
+                feed(st, stock_packet(0x8d, stamp), 10.03)
+                self.assertEqual((out[-1], st.resyncs), (b"second", 1))
+            else:
+                with self.assertRaises(s.TimingError):
+                    feed(st, stock_packet(0x8d, stamp), 10.03)
+                self.assertEqual((len(out), st.resyncs), (2, 0))
 
     def test_invalid_third_or_fourth_frame_never_releases_either_held_frame(self):
         eof = stock_packet(0x8f, 199998, b"tail")

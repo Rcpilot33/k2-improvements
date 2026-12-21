@@ -303,6 +303,7 @@ class BootConnections(unittest.TestCase):
         use(patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}))
         use(patch.multiple(service, LOCK=root/"lock", HEALTH=root/"health", FAILURE=root/"error",
                            SAVE_LOCK=root/"save.lock", SAVE_ARMED=root/"armed", SAVE_WAIT=root/"wait",
+                           CODE_RESTART=root/"restart-required",
                            firmware=Mock(), adapter_check=Mock(),
                            camera=Mock(return_value=contextlib.nullcontext((Mock(), Mock())))))
         use(patch.object(service.tempfile, "TemporaryDirectory", return_value=contextlib.nullcontext(str(root))))
@@ -392,6 +393,102 @@ class BootConnections(unittest.TestCase):
         self.assertEqual(self.idle.call_count, 4)
         self.assertFalse(api.PENDING.exists() or service.SAVE_WAIT.exists())
         self.assertIn("queued frames during save", service.FAILURE.read_text())
+
+    def test_installer_restart_after_ordinary_retry_with_replacement_listener(self):
+        # RC1 timing, with viewers on both the replacement and the managed
+        # listener. Neither connection should block automatic recovery.
+        root = self.net.parent
+        cam, rtc = root/"12", root/"15"
+        cam.mkdir()
+        extra = root/"19691"
+        (extra/"fd").mkdir(parents=True)
+        (extra/"fd"/"104").touch()
+        (extra/"fd"/"105").touch()
+        (rtc/"fd"/"104").unlink()
+        for task, tick in ((cam, 4990415), (rtc, 4990533), (extra, 4990209)):
+            (task/"stat").write_text("0 (name) S 1 " + "0 "*17 + str(tick))
+            (task/"cmdline").write_bytes(os.fsencode(api.p.RTC) + b"\0")
+        active = {15: 1}
+        tcp = self.net/"tcp"
+        viewer = self.listener + self.tcp
+        duplicate = ("4: 00000000:1F40 peer 0A q t r u m 104\n"
+                     "5: 00000000:1F40 peer 01 q t r u m 105\n")
+
+        @contextlib.contextmanager
+        def release(device):
+            active.clear()
+            active[30] = 55
+            tcp.write_text(viewer)
+            try:
+                yield [device]
+            finally:
+                active.pop(30, None)
+                active[15] = 4990533
+                tcp.write_text(viewer + (duplicate if 19691 in active else ""))
+
+        def capture(*args, **kwargs):
+            if self.sample.call_count == 1:
+                raise api.TimingError("ordinary late frame")
+            if self.sample.call_count == 2:
+                service.CODE_RESTART.write_bytes(b"")
+                self.info["klippy_state"] = "startup"
+                active.clear()
+                active[19691] = 4990209
+                raise api.TimingError("three queued frames during host restart")
+
+        def advance(seconds):
+            if service.SAVE_WAIT.exists() and service.CODE_RESTART.exists():
+                self.assertEqual(active, {19691: 4990209, 15: 4990533})
+                self.assertTrue(api.PENDING.exists())
+                if self.info["klippy_state"] == "startup":
+                    self.info["klippy_state"] = "ready"
+                else:
+                    # Intermediate ready host before the protected reset.
+                    self.assertEqual(self.motor.call_count, 1)
+                    service.CODE_RESTART.unlink()
+
+        def retire(fd, sig):
+            if sig == 0:  # preflight checks pidfd support
+                return
+            self.assertEqual((fd, sig), (19691, api.signal.SIGTERM))
+            self.assertFalse(service.CODE_RESTART.exists())
+            self.assertEqual(self.motor.call_count, 5)
+            del active[fd]
+
+        self.sample.side_effect = capture
+        self.clock.sleep.side_effect = advance
+        self.motor.side_effect = [True, False, True, True, True]
+        times = [48830.35, 48831., 49901.78, 49902.35, 50032.]
+        with patch.multiple(api, tracked_release=self.tracked_release, protected_release=release,
+                            boot_time=Mock(side_effect=times), rtc_processes=lambda: active.copy()), \
+             patch.multiple(api.p, CONTROL=root, camera_compatibility=Mock(), stock=lambda: (cam, rtc),
+                            check=Mock(return_value=(2, (cam, rtc), 26, {})),
+                            uvc_counts=Mock(side_effect=[(1, 0), (31, 0)] * 2)), \
+             patch.object(api.os, "sysconf", create=True, return_value=100), \
+             patch.object(api.os, "pidfd_open", lambda pid: pid), patch.object(api.os, "close"), \
+             patch.object(api.signal, "pidfd_send_signal", side_effect=retire) as send, \
+             patch.object(api.select, "select", return_value=([19691], [], [])), \
+             patch.object(api.time, "sleep"):
+            service.run(api, True)
+        send.assert_any_call(19691, api.signal.SIGTERM)
+        self.assertEqual(self.sample.call_count, 3)
+        self.assertFalse(api.PENDING.exists() or service.SAVE_WAIT.exists())
+
+    def test_restart_timeout_never_disconnects_viewers_or_clears_duplicate_receipt(self):
+        root = self.net.parent
+        service.CODE_RESTART.touch()
+        failure = api.TimingError("late")
+        failure.pacing_listener = {30: 55}
+        with patch.multiple(api, protected_release=lambda d: contextlib.nullcontext([d]),
+                            boot_time=lambda: 10., reconcile=Mock(),
+                            unique_stock=Mock(side_effect=RuntimeError("two listeners"))), \
+             patch.object(api.p, "CONTROL", root), patch.object(service, "SAVE_TIMEOUT", 5):
+            with self.assertRaisesRegex(RuntimeError, "two listeners"), self.tracked_release(2):
+                raise failure
+            api.reconcile.assert_not_called()
+            api.signal.pidfd_send_signal.assert_not_called()
+            self.assertEqual(json.loads(api.PENDING.read_text()), [2, 30, 55])
+            self.assertFalse(service.SAVE_WAIT.exists())
 
     def test_save_timeout_stop_and_failed_rebind_do_not_restart(self):
         root = self.net.parent
@@ -507,6 +604,18 @@ class BootConnections(unittest.TestCase):
                     self.assertEqual(signals, [])
                     self.assertEqual(self.sample.call_count, 1)
                     self.assertTrue(api.PENDING.exists())
+
+    def test_ordinary_retry_rearms_only_after_sustained_delivery(self):
+        later = api.TimingError("another isolated timing error")
+        later.delivered = 900
+        burst = api.TimingError("rapid recurrence")
+        burst.delivered = 899
+        self.sample.side_effect = [api.TimingError("first fault"), later, burst]
+        with patch.object(api, "verify_stock") as verify, self.assertRaisesRegex(
+                api.TimingError, "rapid recurrence"):
+            service.run(api, True)
+        self.assertEqual(verify.call_count, 2)
+        self.assertEqual(self.sample.call_count, 3)
 
     def test_retry_is_bounded_and_requires_verified_recovery(self):
         for case in ("twice", "stopped", "pending", "verification", "device", "unhealthy"):
@@ -661,6 +770,7 @@ class ContinuousTests(unittest.TestCase):
                 stream.confirmed_pairs = 3
                 stream.late_idle_pairs = 1
                 stream.confirmed_triples = 2
+                stream.resyncs = 4
                 stream.counts.extra_frames = 7
                 stream.peak_queue = 2
                 report(stream)
@@ -679,6 +789,7 @@ class ContinuousTests(unittest.TestCase):
         self.assertEqual(events[0]["confirmed_pairs"], 3)
         self.assertEqual(events[0]["late_idle_pairs"], 1)
         self.assertEqual(events[0]["confirmed_triples"], 2)
+        self.assertEqual(events[0]["resyncs"], 4)
         self.assertEqual(events[0]["extra_frames"], 7)
         self.assertEqual(events[0]["peak_queue"], 2)
         self.assertNotIn("cadence_empty", events[0])
@@ -689,7 +800,7 @@ class ContinuousTests(unittest.TestCase):
         first = dict(at=10, since=0, frames=150)
         last = dict(at=15, since=0, frames=225, rtc=30, camera=16,
                     reader="hybrid", usb_buffer="mapped", extra_frames=9, peak_queue=3,
-                    confirmed_pairs=3, late_idle_pairs=1, confirmed_triples=1)
+                    confirmed_pairs=3, late_idle_pairs=1, confirmed_triples=1, resyncs=2)
         output = io.StringIO()
         with patch.object(service, "health", side_effect=[first, last, last]), \
                 patch.object(service.p, "system"), patch.object(service.p, "resources"), \
@@ -703,6 +814,7 @@ class ContinuousTests(unittest.TestCase):
         self.assertIn("Hybrid pacing, 2 ms polling", output.getvalue())
         self.assertIn("Extra frames read: 9, peak queued: 3", output.getvalue())
         self.assertEqual(output.getvalue().count("Pairs confirmed late: 1, confirmed triples: 1"), 2)
+        self.assertEqual(output.getvalue().count("In-place pacing recoveries: 2"), 2)
         self.assertIn("Hybrid pacing active. Confirmed queued pairs: 3", output.getvalue())
         self.assertNotIn("Cadence adjustments", output.getvalue())
 
@@ -863,7 +975,7 @@ class RecoveryTests(unittest.TestCase):
                 service.SAVE_WAIT.write_text(owner)
                 with contextlib.redirect_stdout(io.StringIO()) as output:
                     manager.diagnostics()
-                self.assertEqual("Waiting for SAVE_CONFIG" in output.getvalue(), owner == "455")
+                self.assertEqual("Waiting for Klipper restart" in output.getvalue(), owner == "455")
                 manager.probe.assert_not_called()
 
     def test_procd_absent_foreign_and_owned(self):
@@ -952,6 +1064,10 @@ class RecoveryTests(unittest.TestCase):
             starts[856] = 881815
             earlier = {**tasks, 856: starts[856]}
             self.assertEqual(api.late_duplicate(earlier, managed, 8818, True), {856: 881815})
+            for beginning, rebind in [(8818.15, 8819), (8818.2, 8819), (8800, 8819),
+                                      (8818, 8818.1), (8818, 8819.45)]:
+                with self.subTest(beginning=beginning, rebind=rebind), self.assertRaises(RuntimeError):
+                    api.late_duplicate(earlier, managed, rebind, handoff_started=beginning)
             with self.assertRaisesRegex(RuntimeError, "prior empty check no"):
                 api.late_duplicate(earlier, managed, 8818)
             for start in [881000, 882045, 882050]:
@@ -974,7 +1090,8 @@ class RecoveryTests(unittest.TestCase):
                     RuntimeError, "unverified listeners"):
                 with api.tracked_release(2):
                     pass
-            reconcile.assert_called_once_with({}, None, empty_snapshot=False, pacing_listener=None)
+            reconcile.assert_called_once_with({}, None, empty_snapshot=False, pacing_listener=None,
+                                              handoff_started=None)
             self.assertEqual(receipt.read_text(), "2")
 
     def test_v1_and_new_recovery_records_require_verified_single_listener(self):
@@ -1104,8 +1221,10 @@ class InstallationTests(unittest.TestCase):
                 self.assertIn(b"def probe_queue(", package.read("__main__.py"))
                 self.assertIn(b"confirmed_triples=stream.confirmed_triples", package.read("service.py"))
                 self.assertIn(b"raw_frames=True", package.read("service.py"))
-                self.assertIn(b"def wait_for_save_config(", package.read("service.py"))
-                self.assertIn(b"service.wait_for_save_config()", package.read("__main__.py"))
+                self.assertIn(b"def wait_for_restart(", package.read("service.py"))
+                self.assertIn(b"k2-klippy-code-restart-required", package.read("service.py"))
+                self.assertIn(b"service.wait_for_restart()", package.read("__main__.py"))
+                self.assertIn(b"exc.handoff_started = api.boot_time()", package.read("service.py"))
             self.control.reset_mock()
             manager.change("update")
             self.control.assert_not_called()

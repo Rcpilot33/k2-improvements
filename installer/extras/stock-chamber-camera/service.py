@@ -23,6 +23,7 @@ HEALTH = Path("/var/run/k2-chamber-pacing.json")
 LOCK = Path("/var/run/k2-chamber-pacing.lock")
 SAVE_LOCK = Path("/tmp/k2-save-config-restart.lock")
 SAVE_ARMED = Path("/tmp/k2-save-config-restart.armed")
+CODE_RESTART = Path("/tmp/k2-klippy-code-restart-required")
 SAVE_WAIT = Path("/var/run/k2-chamber-pacing.wait")
 SAVE_TIMEOUT = 300
 CAM_HASH = "28273d14f09014116165984392123920703ebe42bfd9caaa44918c8be7b7203d"
@@ -304,6 +305,7 @@ def health_worker(check):
                                     confirmed_pairs=stream.confirmed_pairs,
                                     late_idle_pairs=stream.late_idle_pairs,
                                     confirmed_triples=stream.confirmed_triples,
+                                    resyncs=stream.resyncs,
                                     late=stream.late, max_delivery_ms=round(stream.max_sink_ms, 1)))
         except queue.Full:
             raise RuntimeError("Camera health check stalled") from None
@@ -349,14 +351,22 @@ def capture(api, device, size, choices, directory, library, *, boot=False, retry
                     # Keep the verified PID and start tick in memory for this
                     # handoff only, including sessions started from the menu.
                     exc.pacing_listener = listeners
-                    exc.save_config = SAVE_LOCK.is_dir() and SAVE_ARMED.is_file()
+                    # A supervised listener can exit with this stack and be
+                    # replaced by firmware before the driver is rebound.
+                    with contextlib.suppress(OSError, ValueError, IndexError):
+                        exc.handoff_started = api.boot_time()
+                    exc.protected_restart = protected_restart()
                     raise
+
+
+def protected_restart():
+    return CODE_RESTART.is_file() or (SAVE_LOCK.is_dir() and SAVE_ARMED.is_file())
 
 
 def restart_ready():
     # The intermediate host can be ready before FIRMWARE_RESTART. The
-    # protected helper removes both markers on exit, even on failure.
-    if SAVE_LOCK.exists() or SAVE_ARMED.exists():
+    # installer clears its marker only after the final reset succeeds.
+    if CODE_RESTART.exists() or SAVE_LOCK.exists() or SAVE_ARMED.exists():
         return False
     url = ("http://127.0.0.1:7125/printer/objects/query?"
            "webhooks=state&motor_control=motor_ready")
@@ -369,10 +379,10 @@ def restart_ready():
         return False
 
 
-def wait_for_save_config():
+def wait_for_restart():
     """Leave stock video running through both stages of a protected restart."""
     global stage
-    stage = "waiting for Klipper and motors after SAVE_CONFIG"
+    stage = "waiting for Klipper and motors after restart"
     until = time.monotonic() + SAVE_TIMEOUT
     ready = 0
     with SAVE_WAIT.open("x") as marker:
@@ -383,8 +393,8 @@ def wait_for_save_config():
             if ready == 3 and not p.STOP:
                 return
             time.sleep(2)
-        require(not p.STOP, "Cancelled while waiting for SAVE_CONFIG")
-        raise RuntimeError("Timed out waiting for SAVE_CONFIG and motor readiness")
+        require(not p.STOP, "Cancelled while waiting for Klipper restart")
+        raise RuntimeError("Timed out waiting for Klipper restart and motor readiness")
     finally:
         SAVE_WAIT.unlink(missing_ok=True)
 
@@ -403,12 +413,14 @@ def run(api, boot):
             try:
                 return run_once(api, boot, retry=retry)
             except api.TimingError as exc:
-                # A protected save must finish before another handoff. Never
+                # A protected restart must finish before another handoff. Never
                 # loop on an ordinary timing error or retry a failed rebind.
                 if p.STOP or api.PENDING.exists():
                     raise
-                if not exc.save_config:
-                    if ordinary_retry_used:
+                if not exc.protected_restart:
+                    # A minute of delivered 15 fps video earns another
+                    # retry. Two faults in quick succession stay on stock.
+                    if ordinary_retry_used and exc.delivered < 900:
                         raise
                     ordinary_retry_used = True
             stage = "stock verification before automatic retry"
@@ -461,6 +473,8 @@ def run_once(api, boot, *, retry=False):
 
 
 def show_queue_recoveries(record):
+    if "resyncs" in record:
+        print("In-place pacing recoveries:", record["resyncs"])
     if "confirmed_triples" in record:
         print("Pairs confirmed late: %d, confirmed triples: %d" %
               (record["late_idle_pairs"], record["confirmed_triples"]))
