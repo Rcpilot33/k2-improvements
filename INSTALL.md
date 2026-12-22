@@ -466,7 +466,11 @@ for installation and removal. Both perform a protected Klipper restart.
 
 1. **Install or update** enables Klipper log batching and a 15-minute idle
    clear unless previously disabled. It keeps the restart setting.
-2. **Statistics** shows the current Normal-zone block counts and capacity.
+2. **Statistics** shows the current Normal-zone block counts, capacity and
+   system-wide allocation stalls since boot. The total includes all reported
+   zones. Compare readings before and after a test to count new stalls.
+   The counter does not measure delay or identify which process waited.
+   This read-only view also works without the memory management add-on.
 3. **Clear once** requests one guarded clear.
 4. **Automatic idle clearing** turns the timer on or off independently.
 5. **Clear after firmware restart** controls the one-time clear after a

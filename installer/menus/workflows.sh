@@ -394,7 +394,7 @@ EOF
             printf '  Clearing requires zero heater targets.\n\n'
         fi
         ui_menu_item 1 'Install or update memory management'
-        ui_menu_item 2 'View memory and fragmentation statistics'
+        ui_menu_item 2 'View memory, fragmentation and allocation stalls'
         ui_menu_item 3 'Clear page cache once now'
         if [ "$timer" = ON ]; then
             ui_menu_item 4 'Disable automatic idle clearing'

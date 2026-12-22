@@ -47,6 +47,35 @@ class PageCacheTest(unittest.TestCase):
         output.__enter__()
         self.addCleanup(output.__exit__, None, None, None)
 
+    def test_stats_show_system_wide_stalls_without_installed_worker(self):
+        (cache.PROC / "meminfo").write_text("MemFree: 4596 kB\nWriteback: 0 kB\n")
+        (cache.PROC / "vmstat").write_text(
+            "allocstall_normal 2\nallocstall_high 0\nallocstall_movable 42\n"
+            "pgscan_direct 2422\ncompact_stall 7\n")
+        cache.diagnostics()
+        out = self.output.getvalue()
+        self.assertIn("119, capacity 383", out)
+        self.assertIn("MemFree: 4596 kB", out)
+        self.assertIn("Allocation stalls since boot: 44 (normal=2 high=0 movable=42)", out)
+        cache.urlopen.assert_not_called()
+        cache.os.sync.assert_not_called()
+        self.assertFalse(self.drop.exists())
+
+    def test_stall_counter_formats_and_unavailable_data(self):
+        vmstat = cache.PROC / "vmstat"
+        for data, expected in (
+                ("allocstall 0\n", "0"),
+                ("allocstall 12\nallocstall_normal 10\nallocstall_movable 2\n", "12"),
+                ("allocstall_dma32 2\nallocstall_normal 3\n", "5 (dma32=2 normal=3)"),
+                ("pgscan_direct 1\n", "unavailable"),
+                ("allocstall_normal 2\nallocstall_high invalid\n", "unavailable"),
+                ("allocstall_normal 2\nallocstall_normal 2\n", "unavailable")):
+            with self.subTest(data=data):
+                vmstat.write_text(data)
+                self.assertEqual(cache.allocation_stalls(), expected)
+        vmstat.unlink()
+        self.assertEqual(cache.allocation_stalls(), "unavailable")
+
     def test_unsupported_model_never_touches_cache(self):
         with patch.dict(sys.modules, {"fcntl": object()}), \
                 patch.object(cache.subprocess, "check_output", return_value=b"unknown"), \
@@ -559,6 +588,15 @@ menu_maintenance
         self.menu("7\n4\ny\n\n0\n0\n", True, "F008")
         self.assertFalse((state / "disabled").exists())
         self.assertTrue(self.flag.is_dir())
+
+    def test_option_two_reads_stats_without_install_or_restart(self):
+        for carto in (False, True):
+            option = 7 if carto else 6
+            out = self.menu(f"{option}\n2\n\n0\n0\n", carto, "F008")
+            self.assertIn("2. View memory, fragmentation and allocation stalls", out)
+            self.assertIn("page_cache.py --stats", out)
+            self.assertEqual(out.count("called "), 1)
+            self.assertFalse((self.base / "state/memory-management").exists())
 
     def test_cache_entry_follows_existing_maintenance_actions(self):
         for carto in (False, True):

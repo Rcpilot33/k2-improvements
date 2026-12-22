@@ -304,6 +304,30 @@ def monitor(stop, stationary, print_job=lambda: None, *, firmware_restart=False)
             continue
 
 
+def allocation_stalls():
+    # Kernels report either a single count or one per allocation zone.
+    # Never add the aggregate to the zone counts or report missing data as 0.
+    counts = {}
+    try:
+        for line in (PROC / "vmstat").read_text().splitlines():
+            if not line.startswith("allocstall"):
+                continue
+            name, value = line.split()
+            if name == "allocstall" or name.startswith("allocstall_"):
+                if name in counts or not value.isdecimal():
+                    return "unavailable"
+                counts[name] = int(value)
+    except (OSError, ValueError):
+        return "unavailable"
+    if "allocstall" in counts:
+        return str(counts["allocstall"])
+    if not counts:
+        return "unavailable"
+    zones = " ".join("%s=%d" % (name.split("_", 1)[1], value)
+                     for name, value in counts.items())
+    return "%d (%s)" % (sum(counts.values()), zones)
+
+
 def diagnostics():
     snapshot("Current")
     for line in (PROC / "buddyinfo").read_text().splitlines():
@@ -313,6 +337,7 @@ def diagnostics():
     for line in (PROC / "meminfo").read_text().splitlines():
         if line.startswith(("MemFree:", "MemAvailable:", "Buffers:", "Cached:", "Dirty:", "Writeback:")):
             print(line)
+    print("Allocation stalls since boot:", allocation_stalls())
 
 
 def verify():

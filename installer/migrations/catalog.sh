@@ -213,6 +213,7 @@ k2-plus-memory-print-clear-v2|memory-management|is_memory_management|Add optiona
 k2-plus-memory-idle-clear-v3|memory-management|is_memory_management|Shorten the idle clear interval from 30 to 15 minutes and verify the running timer after a protected restart. Keep all clear settings
 k2-plus-memory-firmware-clear-v4|memory-management|is_memory_management|Apply the existing restart clear setting to standard firmware restarts and verify the updated memory worker
 k2-plus-memory-restart-handoff-v5|memory-management|is_memory_management|Keep a pending firmware restart clear across a Klippy process reload and verify the running worker. Preserve all clear settings
+k2-plus-memory-allocation-stalls-v6|memory-management|is_memory_management|Refresh the installed memory helper for allocation stall statistics and verify the worker after a protected restart. Preserve all clear settings
 stock-chamber-camera-continuous-v1|stock-chamber-camera|is_stock_chamber_camera|Refresh the installed chamber pacing package and preserve continuous mode selection
 stock-chamber-camera-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recover late WebRTC duplicates and retain chamber camera startup errors
 stock-chamber-camera-arm-stat-v1|stock-chamber-camera|is_stock_chamber_camera|Correct the ARM frame file check and test the adapter before releasing stock video
