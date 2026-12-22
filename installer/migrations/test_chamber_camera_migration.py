@@ -36,11 +36,12 @@ RESTART_RECOVERY = "stock-chamber-camera-restart-recovery-v1"
 SINGLE_PAYLOAD = "stock-chamber-camera-single-payload-v1"
 VIEWER_RECOVERY = "stock-chamber-camera-viewer-recovery-v1"
 STOCK_REPAIR = "stock-chamber-camera-stock-repair-v1"
+REBIND_LISTENERS = "stock-chamber-camera-rebind-listeners-v1"
 ALL_IDS = [FIRST, RECOVERY, ARM, TIMING, BOUNDARY, QUEUE, BOOT, PROCESS_SCAN,
            WEBRTC, CATCHUP, CADENCE, EARLY_READ, BOOT_VIEWERS, BOOT_PORTS, TIMING_RETRY,
            EARLY_GAP_RECOVERY, CLOCK_BASELINE, HYBRID, SAVE_CONFIG, QUEUE_DIAGNOSTICS,
            MAPPED_USB, BOUNDED_QUEUE, RESTART_RECOVERY, SINGLE_PAYLOAD, VIEWER_RECOVERY,
-           STOCK_REPAIR]
+           STOCK_REPAIR, REBIND_LISTENERS]
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")

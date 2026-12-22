@@ -1204,7 +1204,8 @@ class StockRepairTests(unittest.TestCase):
         self.addCleanup(stack.close)
         use = stack.enter_context
         self.root = root = Path(use(tempfile.TemporaryDirectory()))
-        (root/"proc").mkdir()
+        (root/"proc"/"net").mkdir(parents=True)
+        (root/"proc"/"net"/"tcp").write_text("header\n")
         (root/"driver").touch()
         (root/"tmp").mkdir()
         (root/"tmp"/".video_3-1:1.0").write_text(str(api.p.LINK))
@@ -1221,12 +1222,13 @@ class StockRepairTests(unittest.TestCase):
         def path(name):
             # Only redirect printer paths. NamedTemporaryFile already creates
             # the replacement PID file inside the test directory.
-            if name in ("/proc", "/tmp/.video_3-1:1.0"):
+            if name in ("/proc", "/proc/net", "/tmp/.video_3-1:1.0"):
                 return root / name.lstrip("/")
             self.assertTrue(Path(name).is_relative_to(root))
             return Path(name)
 
-        use(patch.multiple(api, PENDING=pending, Path=path, guard=Mock(), check_listeners=Mock()))
+        use(patch.multiple(api, PENDING=pending, Path=path, guard=Mock(),
+                           check_listeners=Mock(wraps=api.check_listeners)))
         use(patch.object(api.p, "Path", path))
         use(patch.object(api.time, "sleep"))
         use(patch.object(api.os, "readlink", lambda file: file.read_text()))
@@ -1248,7 +1250,15 @@ class StockRepairTests(unittest.TestCase):
         args = api.p.CAM_ARGS if exe == api.p.CAM else ()
         (task/"cmdline").write_bytes(b"\0".join(map(os.fsencode, (exe, *args))) + b"\0")
         (task/"fd").mkdir()
-        (task/"fd"/"4").write_text("/dev/video0")
+        if exe == api.p.RTC:
+            # Each listener also has a connected viewer on its own socket.
+            with (self.root/"proc"/"net"/"tcp").open("a") as tcp:
+                for fd, state in ((4, "0A"), (5, "01")):
+                    inode = pid * 10 + fd
+                    (task/"fd"/str(fd)).write_text("socket:[%d]" % inode)
+                    tcp.write("0: 00000000:1F40 peer %s q t r u m %d\n" % (state, inode))
+        else:
+            (task/"fd"/"4").write_text("/dev/video0")
         return task
 
     def retire(self, pid, sig):
@@ -1272,6 +1282,70 @@ class StockRepairTests(unittest.TestCase):
         self.assertTrue(all(c.kwargs["allow_viewers"] for c in api.check_listeners.call_args_list))
         self.assertFalse(api.PENDING.exists())
         self.assertEqual(api.p.uvc_counts.call_count, 4)
+
+    def rc2_rebind(self, extra=21, managed=324):
+        # The old worker saw no listeners before rebind. Both listeners
+        # survived the loss of cam_app and a much later manual repair.
+        api.PENDING.write_text('{"device":2,"rebind":4772.0}')
+        for pid, delta in ((10254, extra), (10378, managed)):
+            task = self.root/"proc"/str(pid)
+            (task/"stat").write_text("%d (proc) S 1 " % pid + "0 "*17 + str(477200 + delta))
+
+    def test_rc2_empty_snapshot_after_cam_app_restarted_on_previous_update(self):
+        self.rc2_rebind()
+        self.process(10800, api.p.CAM, 477200 + 522127)
+        api.p.CAM_PID.write_text("10800")
+        with patch.object(os, "sysconf", create=True, return_value=100):
+            service.action("eligible", api)
+            api.main()
+        self.launch.assert_not_called()
+        self.signal.assert_called_once_with(10254, api.signal.SIGTERM)
+        self.assertEqual(api.rtc_processes(), {10378: 477524})
+        self.assertFalse(api.PENDING.exists())
+        self.assertEqual(api.p.uvc_counts.call_count, 4)
+
+    def test_rc2_empty_snapshot_relaunch_and_cleanup_in_one_update(self):
+        self.rc2_rebind()
+        with patch.object(os, "sysconf", create=True, return_value=100):
+            api.main()
+        self.launch.assert_called_once()
+        self.signal.assert_called_once_with(10254, api.signal.SIGTERM)
+        self.assertEqual(api.rtc_processes(), {10378: 477524})
+        self.assertFalse(api.PENDING.exists())
+
+    def test_rc2_viewer_alone_cannot_prove_listener_ownership(self):
+        self.rc2_rebind()
+        self.process(10371, api.p.CAM, 477200 + 522127)
+        (self.root/"proc"/"10254"/"fd"/"4").unlink()
+        with patch.object(os, "sysconf", create=True, return_value=100):
+            with self.assertRaisesRegex(RuntimeError, "Unexpected WebRTC listener"):
+                api.main()
+        self.assert_unmodified()
+
+    def test_rc2_multiple_camera_processes_keep_recovery_pending(self):
+        self.rc2_rebind()
+        self.process(10371, api.p.CAM, 477200 + 522127)
+        self.process(10800, api.p.CAM, 477200 + 522130)
+        with patch.object(os, "sysconf", create=True, return_value=100):
+            with self.assertRaisesRegex(RuntimeError, "Cannot verify replacement"):
+                api.main()
+        self.assert_unmodified()
+
+    def test_later_camera_does_not_authorize_unrelated_listeners(self):
+        self.process(10800, api.p.CAM, 477200 + 522127)
+        api.p.CAM_PID.write_text("10800")
+        with patch.object(os, "sysconf", create=True, return_value=100):
+            for extra, managed in [(-1, 324), (0, 324), (324, 324), (325, 324), (21, 1900)]:
+                with self.subTest(extra=extra, managed=managed):
+                    self.rc2_rebind(extra, managed)
+                    with self.assertRaisesRegex(RuntimeError, "listener timing"):
+                        api.reconcile({}, 4772.0, empty_snapshot=True, resume=True)
+            self.rc2_rebind()
+            with self.assertRaisesRegex(RuntimeError, "listener timing"):
+                api.reconcile({}, 4772.0, empty_snapshot=False, resume=True)
+        self.launch.assert_not_called()
+        self.signal.assert_not_called()
+        self.assertTrue(api.PENDING.exists())
 
     def test_removal_adopts_only_the_verified_replacement_without_relaunch(self):
         sys.argv[1] = "restore"
@@ -1459,6 +1533,7 @@ class InstallationTests(unittest.TestCase):
                 self.assertIn(b"single or full_start", package.read("__main__.py"))
                 self.assertIn(b"class FrameTimeout(", package.read("__main__.py"))
                 self.assertIn(b"def repair_process(", package.read("__main__.py"))
+                self.assertIn(b"original_camera or replaced_camera", package.read("__main__.py"))
                 self.assertNotIn(b"heater_bed=target", package.read("chamber_usb.py"))
                 self.assertIn(b"timeout_retry_used", package.read("service.py"))
                 self.assertIn(b"confirmed_triples=stream.confirmed_triples", package.read("service.py"))

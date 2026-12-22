@@ -680,14 +680,26 @@ def late_duplicate(tasks, managed, since, empty_snapshot=False, *, handoff_start
         require(0 <= since - handoff_started <= 8 and
                 tasks[extra] <= first_tick <= started,
                 "WebRTC replacement outside the camera handoff")
-    require((not empty_snapshot or started >= first_tick) and
-            since - .1 <= started/hz <= since + 15 and
-            started < tasks[stock] <= started + 3*hz and
-            lower <= tasks[extra] < tasks[stock],
+    original_camera = ((not empty_snapshot or started >= first_tick) and
+                       since - .1 <= started/hz <= since + 15 and
+                       started < tasks[stock] <= started + 3*hz and
+                       lower <= tasks[extra] < tasks[stock])
+    # RC2 lost cam_app after hotplug. Restarting just cam_app leaves both
+    # original listeners running, including on a later installer retry.
+    # Only an explicitly empty pre-bind scan can date them independently.
+    replaced_camera = (empty_snapshot and handoff_started is None and
+                       started > tasks[stock] and
+                       first_tick < tasks[extra] < tasks[stock] <= first_tick + 15*hz)
+    require(original_camera or replaced_camera,
             "Cannot verify listener timing (ticks from rebind: camera %+d, "
             "extra %+d, managed %+d, prior empty check %s)" %
             (started-first_tick, tasks[extra]-first_tick, tasks[stock]-first_tick,
              "yes" if empty_snapshot else "no"))
+    if replaced_camera:
+        processes, listeners = camera_snapshot()
+        cameras = [pid for pid, exe in processes.items() if exe == p.CAM]
+        require(cameras == [int(cam.name)] and listeners == tasks,
+                "Cannot verify replacement camera and original listeners")
     return {extra: tasks[extra]}
 
 
