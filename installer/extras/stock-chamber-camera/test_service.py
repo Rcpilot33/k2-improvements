@@ -206,14 +206,14 @@ class ViewerStartupTests(unittest.TestCase):
             self.assertEqual(active, self.stock)
             self.assertEqual((self.launched, self.closed), (1, 1))
             self.api.guard.assert_called()
-            self.api.check_listeners.assert_any_call(self.both, allow_viewers=False)
-            self.api.check_listeners.assert_called_with(self.stock, allow_viewers=False)
+            self.api.check_listeners.assert_any_call(self.both, allow_viewers=True)
+            self.api.check_listeners.assert_called_with(self.stock, allow_viewers=True)
         self.assertEqual(self.closed, 1)
 
-    def test_boot_rechecks_viewers_during_firmware_race(self):
-        with service.viewer(self.api, boot=True) as active:
+    def test_retry_rechecks_viewers_during_firmware_race(self):
+        with service.viewer(self.api, retry=True) as active:
             self.assertEqual(active, self.stock)
-            self.api.guard.assert_called_once_with(require_idle=True)
+            self.api.guard.assert_called_once_with(require_idle=False)
             self.assertTrue(all(c.kwargs["allow_viewers"] for c in self.api.check_listeners.call_args_list))
             self.assertEqual((self.launched, self.closed), (1, 1))
 
@@ -532,7 +532,7 @@ class BootConnections(unittest.TestCase):
         (self.net/"udp6").write_text("header\n")
         other = "4: 00000000:1F40 peer 0A q t r u m 104\n"
         tcp = self.net/"tcp"
-        for case in ("viewer", "save", "changed", "missing port", "device", "cancelled"):
+        for case in ("viewer", "timeout", "save", "changed", "missing port", "device", "cancelled"):
             with self.subTest(case=case), contextlib.ExitStack() as stack:
                 use = stack.enter_context
                 tcp.write_text(self.listener)
@@ -555,6 +555,8 @@ class BootConnections(unittest.TestCase):
                         tcp.write_text(self.listener + ("" if case == "missing port" else other) + self.tcp)
 
                 def capture(*args, **kwargs):
+                    if case == "timeout" and self.sample.call_count == 2:
+                        raise api.FrameTimeout("Camera stopped producing frames")
                     if self.sample.call_count == 1:
                         self.idle.side_effect = RuntimeError("printing")
                         if case == "save":
@@ -579,7 +581,7 @@ class BootConnections(unittest.TestCase):
                 use(patch.multiple(api, tracked_release=self.tracked_release,
                                    protected_release=release, boot_time=lambda: 10.,
                                    rtc_processes=lambda: active.copy()))
-                use(patch.multiple(api.p, CONTROL=root, uvc_counts=Mock(side_effect=[(10, 0), (40, 0)])))
+                use(patch.multiple(api.p, CONTROL=root, uvc_counts=Mock(side_effect=[(10, 0), (40, 0)]*2)))
                 use(patch.object(api.os, "pidfd_open", lambda pid: pid))
                 use(patch.object(api.os, "close"))
                 use(patch.object(api.signal, "pidfd_send_signal", send))
@@ -593,10 +595,11 @@ class BootConnections(unittest.TestCase):
                         service.SAVE_ARMED.unlink()
                         service.SAVE_LOCK.rmdir()
                 self.clock.sleep.side_effect = complete_restart
-                if case in ("viewer", "save"):
+                if case in ("viewer", "save", "timeout"):
                     service.run(api, False)
-                    self.assertEqual(signals, [(30, api.signal.SIGTERM)])
-                    self.assertEqual(self.sample.call_count, 2)
+                    retries = 2 if case == "timeout" else 1
+                    self.assertEqual(signals, [(30, api.signal.SIGTERM)]*retries)
+                    self.assertEqual(self.sample.call_count, 1+retries)
                     self.assertFalse(api.PENDING.exists())
                 else:
                     with self.assertRaises(RuntimeError):
@@ -604,6 +607,18 @@ class BootConnections(unittest.TestCase):
                     self.assertEqual(signals, [])
                     self.assertEqual(self.sample.call_count, 1)
                     self.assertTrue(api.PENDING.exists())
+
+    def test_frame_timeout_allows_only_one_extra_restart_and_no_activation_loop(self):
+        for delivered, attempts in [(0, 1), (59, 1), (60, 3)]:
+            with self.subTest(delivered=delivered), patch.object(api, "verify_stock") as verify:
+                self.sample.reset_mock()
+                first = api.FrameTimeout("first")
+                first.delivered = delivered
+                self.sample.side_effect = [first, api.FrameTimeout("second"), api.FrameTimeout("third")]
+                with self.assertRaises(api.FrameTimeout):
+                    service.run(api, True)
+                self.assertEqual(self.sample.call_count, attempts)
+                self.assertEqual(verify.call_count, attempts-1)
 
     def test_ordinary_retry_rearms_only_after_sustained_delivery(self):
         later = api.TimingError("another isolated timing error")
@@ -660,17 +675,69 @@ class BootConnections(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"8000.*38219, 47875"):
             api.check_listeners([15], allow_viewers=True)
 
-    def test_manual_start_and_recovery_check_camera_viewers_directly(self):
-        api.guard(recovering=True)
-        with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
+    def test_manual_activation_with_multiple_viewers_keeps_idle_and_removal_guards(self):
+        (self.net / "tcp").write_text(self.listener + self.tcp +
+                                    "2: 00000000:1F40 peer 01 q t r u m 104\n")
+        self.idle.side_effect = RuntimeError("printing")
+        with self.assertRaisesRegex(RuntimeError, "printing"):
             service.run(api, False)
-        (self.net / "tcp").write_text(self.listener)
+        self.idle.side_effect = None
         with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
-            api.check_listeners([15])
+            service.action("safe-stop", api)
         self.released.assert_not_called()
-        (self.net / "udp6").write_text("header\n")
+        service.action("validate", api)
         service.run(api, False)
         self.sample.assert_called_once()
+        api.p.wait_removed.assert_called_once()
+
+    def test_rc1_resume_with_viewers_on_both_listeners_and_pending_receipt(self):
+        # RC1 after a failed retry. The receipt predates the stock listener.
+        root = self.net.parent
+        stale, stock = 20826, 21008
+        for pid, inodes in ((stale, (104, 105, 106)), (stock, (101, 102, 103))):
+            folder = root / str(pid)
+            (folder / "fd").mkdir(parents=True)
+            for inode in inodes:
+                (folder / "fd" / str(inode)).touch()
+            (folder / "cmdline").write_bytes(os.fsencode(api.p.RTC) + b"\0")
+        (self.net / "tcp").write_text(self.listener + self.tcp +
+            "4: 00000000:1F40 peer 0A q t r u m 104\n"
+            "5: 00000000:1F40 peer 01 q t r u m 105\n"
+            "6: 00000000:1F40 peer 01 q t r u m 106\n")
+        active = {stale: 127073, stock: 127563}
+        api.PENDING.write_text("[2, 20826, 127073]")
+        def retire(fd, sig):
+            self.assertEqual((fd, sig), (stale, api.signal.SIGTERM))
+            del active[fd]
+        with patch.object(sys, "argv", ["camera", "resume"]), \
+                patch.multiple(api.p, check_model=Mock(), camera_compatibility=Mock(),
+                               stock=lambda: (root/"20995", root/str(stock)), restore=Mock(),
+                               uvc_counts=Mock(side_effect=[(1, 0), (31, 0)])), \
+                patch.object(api, "rtc_processes", lambda: active.copy()), \
+                patch.object(api.os, "pidfd_open", lambda pid: pid), patch.object(api.os, "close"), \
+                patch.object(api.signal, "pidfd_send_signal", side_effect=retire) as send, \
+                patch.object(api.select, "select", return_value=([stale], [], [])), \
+                patch.object(api.time, "sleep"):
+            self.idle.side_effect = RuntimeError("printing")
+            with self.assertRaisesRegex(RuntimeError, "printing"):
+                api.main()
+            api.p.restore.assert_not_called()
+            self.idle.side_effect = None
+            active[stale] += 1
+            with self.assertRaisesRegex(RuntimeError, "identity changed"):
+                api.main()
+            active[stale] -= 1
+            active[31000] = 127600
+            with self.assertRaisesRegex(RuntimeError, "ownership"):
+                api.main()
+            del active[31000]
+            send.assert_not_called()
+            self.assertTrue(api.PENDING.exists())
+            api.main()
+            self.assertFalse(api.PENDING.exists())
+            send.assert_called_once_with(stale, api.signal.SIGTERM)
+            self.assertEqual(active, {stock: 127563})
+            self.assertEqual(api.p.uvc_counts.call_count, 2)
 
     def test_only_retained_listener_can_have_a_viewer_during_cleanup(self):
         fds = self.net.parent / "30" / "fd"
@@ -1119,6 +1186,8 @@ class RecoveryTests(unittest.TestCase):
 
 
 class InstallationTests(unittest.TestCase):
+    stop_and_verify = staticmethod(manager.stopped)
+
     def setUp(self):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
@@ -1220,6 +1289,8 @@ class InstallationTests(unittest.TestCase):
                 self.assertIn(b"with p.mapped_reader(", package.read("__main__.py"))
                 self.assertIn(b"def probe_queue(", package.read("__main__.py"))
                 self.assertIn(b"single or full_start", package.read("__main__.py"))
+                self.assertIn(b"class FrameTimeout(", package.read("__main__.py"))
+                self.assertIn(b"timeout_retry_used", package.read("service.py"))
                 self.assertIn(b"confirmed_triples=stream.confirmed_triples", package.read("service.py"))
                 self.assertIn(b"raw_frames=True", package.read("service.py"))
                 self.assertIn(b"def wait_for_restart(", package.read("service.py"))
@@ -1296,10 +1367,9 @@ class InstallationTests(unittest.TestCase):
             instance.return_value = {"running": False}
             self.assertEqual(manager.main("eligible"), 0)
             self.stopped.assert_not_called()
-            for blocked in ("eligible", "safe-stop"):
-                self.probe.side_effect = lambda action: int(action == blocked)
-                with self.assertRaisesRegex(RuntimeError, "Cannot finish"):
-                    manager.change("update")
+            self.probe.side_effect = lambda action: int(action == "eligible")
+            with self.assertRaisesRegex(RuntimeError, "Cannot finish"):
+                manager.change("update")
             self.stopped.assert_not_called()
             self.probe.side_effect = None
             with self.assertRaisesRegex(RuntimeError, "still pending"):
@@ -1307,13 +1377,42 @@ class InstallationTests(unittest.TestCase):
             self.control.assert_not_called()
             self.assertTrue(manager.PENDING.exists() and manager.enabled())
             self.assertEqual(self.init.read_bytes(), LEGACY_LAUNCHER)
-            self.stopped.side_effect = lambda: manager.PENDING.exists() and manager.PENDING.unlink()
+            def resume(*, resume):
+                self.assertTrue(resume)
+                if manager.PENDING.exists():
+                    manager.PENDING.unlink()
+            self.stopped.side_effect = resume
             def control(action):
                 self.health.return_value = {"frames": 75} if action == "start" else None
             self.control.side_effect = control
             manager.change("update")
             self.assertTrue(manager.enabled() and manager.current())
             self.assertFalse(manager.PENDING.exists())
+
+    def test_option_one_resumes_an_enabled_stopped_worker_with_viewers(self):
+        self.legacy_install()
+        manager.PENDING.write_text("[2, 20826, 127073]")
+        def probe(action):
+            if action == "resume" and manager.PENDING.exists():
+                manager.PENDING.unlink()
+            return 0
+        def control(action):
+            self.health.return_value = {"frames": 75} if action == "start" else None
+        self.control.side_effect = control
+        self.stopped.side_effect = self.stop_and_verify
+        with patch.object(manager, "service_instance", return_value={"running": False}), \
+                patch.dict(sys.modules, {"fcntl": Mock(LOCK_EX=2, LOCK_NB=4)}), \
+                patch.multiple(service, LOCK=self.root/"lock", HEALTH=Mock()):
+            self.probe.side_effect = lambda action: int(action == "resume")
+            with self.assertRaisesRegex(RuntimeError, "Cannot verify chamber video"):
+                manager.change("install")
+            self.control.assert_not_called()
+            self.assertTrue(manager.PENDING.exists())
+            self.probe.side_effect = probe
+            manager.change("install")
+        self.assertTrue(manager.enabled() and manager.current())
+        self.assertFalse(manager.PENDING.exists())
+        self.assertNotIn("safe-stop", [call.args[0] for call in self.probe.call_args_list])
 
     def test_no_auto_enrollment_or_diagnostic_activation(self):
         with self.assertRaises(RuntimeError):

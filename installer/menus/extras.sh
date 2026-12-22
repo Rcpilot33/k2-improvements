@@ -375,14 +375,14 @@ menu_stock_chamber_camera() {
         read_prompt choice
         case "$choice" in
             1)
-                printf '\n  Leave the printer idle, turn off heaters and close camera viewers.\n'
+                printf '\n  Leave the printer idle with heaters off. Camera viewers may disconnect and reconnect.\n'
                 printf '  Video will restart. Live viewing, AI and timelapse need testing.\n'
                 confirm 'Enable or update continuous chamber camera pacing?' || continue
                 if chamber_camera_action install; then
                     migration_mark_component_current stock-chamber-camera ||
                         warn 'Chamber camera verification incomplete. Review pending updates.'
                 else
-                    warn 'Activation failed. Choose 4 for diagnostics. If recovery is pending, choose 3.'
+                    warn 'Activation failed. Choose 4 for diagnostics. Use 1 to retry or 3 to remove pacing.'
                 fi
                 ;;
             2)

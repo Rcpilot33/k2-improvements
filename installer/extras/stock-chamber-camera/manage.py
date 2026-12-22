@@ -242,16 +242,18 @@ def diagnostics():
         else:
             print("Frame delivery not yet verified.")
         if instance["command"][-1] == "run":
-            print("Keep viewers closed and check option 4 again.")
+            print("Check option 4 again after the camera starts.")
         else:
             print("Leave the printer idle with heaters off. Boot may restart video. Check option 4 again.")
         return 0
     if probe("diagnose"):
         return 1
     if PENDING.exists() and not service.health():
-        print("Leave the printer idle with heaters off and close camera viewers.")
-        if enabled() and managed(TARGET) and TARGET.read_bytes() != bundle():
-            print("Use Update installer / apply updates to finish recovery and keep pacing enabled.")
+        print("Leave the printer idle with heaters off.")
+        if enabled() and managed(TARGET):
+            if TARGET.read_bytes() != bundle():
+                print("Use Update installer / apply updates to finish recovery and keep pacing enabled.")
+            print("Choose 1 to resume pacing. Camera viewers may reconnect.")
         print("Choose 3 to restore stock video and remove pacing.")
     elif not service.health():
         print("Choose 1 to enable pacing only when stock video is working.")
@@ -268,7 +270,7 @@ def control(command):
     subprocess.run([str(INIT), command], check=True, timeout=60)
 
 
-def stopped():
+def stopped(*, resume=False):
     import fcntl
     # The worker and the independent rebind helper share this lock.
     with service.LOCK.open("a") as lock:
@@ -281,7 +283,10 @@ def stopped():
                 if time.monotonic() >= until:
                     raise RuntimeError("Wait for camera recovery and retry")
                 time.sleep(.5)
-        if PENDING.exists():
+        if resume:
+            if probe("resume"):
+                raise RuntimeError("Cannot verify chamber video before restarting pacing")
+        elif PENDING.exists():
             if probe("restore"):
                 raise RuntimeError("Stock recovery still pending")
         elif probe("verify-stock"):
@@ -368,11 +373,11 @@ def change(action):
     if action == "update" and not existing:
         raise RuntimeError("Camera extra was not selected")
     if PENDING.exists() and not service.health():
-        if action != "update" or not can_finish_recovery():
+        if not existing or not can_finish_recovery():
             raise RuntimeError("Recovery pending. Choose 3 to restore stock before installing.")
-        if probe("eligible") or probe("safe-stop"):
+        if probe("eligible"):
             raise RuntimeError("Cannot finish stock recovery. Check camera diagnostics and retry the update.")
-        stopped()
+        stopped(resume=True)
         if PENDING.exists():
             raise RuntimeError("Stock recovery still pending")
     if probe("validate"):
@@ -394,7 +399,7 @@ def change(action):
     previous_init = owned_launcher()
     if previous_init is not None:
         control("stop")
-        stopped()
+        stopped(resume=True)
     try:
         install(TARGET, payload)
         create_init()
@@ -404,7 +409,7 @@ def change(action):
         show_errors()
         if owns_init():
             control("stop")
-            stopped()
+            stopped(resume=True)
         if not boot and enabled():
             BOOT.unlink()
         if previous_init is None and owns_init():

@@ -225,7 +225,7 @@ def camera(directory, library):
 
 
 @contextlib.contextmanager
-def viewer(api, *, boot=False, retry=False):
+def viewer(api, *, retry=False):
     # Stock firmware can launch its own listener during the handoff. Reuse it.
     # Never take ownership of, or send a signal to, an unknown process here.
     with contextlib.ExitStack() as stack:
@@ -249,7 +249,7 @@ def viewer(api, *, boot=False, retry=False):
                         "Multiple WebRTC processes without a verified fallback: %s" % sorted(tasks))
             if tasks:
                 try:
-                    api.check_listeners(tasks, allow_viewers=boot)
+                    api.check_listeners(tasks, allow_viewers=True)
                 except RuntimeError:
                     previous = None
                 else:
@@ -259,7 +259,7 @@ def viewer(api, *, boot=False, retry=False):
                         api.guard(require_idle=not retry)
                         require(api.rtc_processes() == tasks and fallback.poll() is None,
                                 "WebRTC changed during startup handoff")
-                        api.check_listeners(tasks, allow_viewers=boot)
+                        api.check_listeners(tasks, allow_viewers=True)
                         survivor = {pid: tick for pid, tick in tasks.items() if pid != fallback.pid}
                         stack.close()
                         fallback = previous = None
@@ -269,8 +269,7 @@ def viewer(api, *, boot=False, retry=False):
                         previous = tasks
             else:
                 previous = None
-            require(time.monotonic() < until, "No stable WebRTC listener" if boot
-                    else "No stable idle WebRTC listener")
+            require(time.monotonic() < until, "No stable WebRTC listener")
             time.sleep(.2)
         yield tasks
 
@@ -322,13 +321,13 @@ def health_worker(check):
         require(not thread.is_alive(), "Camera health worker did not stop")
 
 
-def capture(api, device, size, choices, directory, library, *, boot=False, retry=False):
+def capture(api, device, size, choices, directory, library, *, retry=False):
     global stage
     stage = "cam_app adapter startup"
     with contextlib.ExitStack() as stack:
         cam, consumer = stack.enter_context(camera(directory, library))
         stage = "WebRTC startup"
-        listeners = stack.enter_context(viewer(api, boot=boot, retry=retry))
+        listeners = stack.enter_context(viewer(api, retry=retry))
         api.guard(require_idle=not retry)
         require(p.identify() == device, "Camera changed")
         with open("/dev/bus/usb/003/%03d" % device, "r+b", buffering=0) as usb:
@@ -408,27 +407,32 @@ def run(api, boot):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         FAILURE.unlink(missing_ok=True)
         SAVE_WAIT.unlink(missing_ok=True)
-        retry = ordinary_retry_used = False
+        retry = ordinary_retry_used = timeout_retry_used = False
         while True:
             try:
                 return run_once(api, boot, retry=retry)
             except api.TimingError as exc:
-                # A protected restart must finish before another handoff. Never
-                # loop on an ordinary timing error or retry a failed rebind.
+                # Only retry after a verified stock rebind. A camera that
+                # goes silent on a retry gets one more clean handoff (RC1).
                 if p.STOP or api.PENDING.exists():
                     raise
+                timeout = isinstance(exc, api.FrameTimeout)
+                if timeout and not retry and exc.delivered < 60:
+                    raise  # Initial activation still belongs to the installer.
+                if exc.delivered >= 900:
+                    ordinary_retry_used = timeout_retry_used = False
                 if not exc.protected_restart:
-                    # A minute of delivered 15 fps video earns another
-                    # retry. Two faults in quick succession stay on stock.
-                    if ordinary_retry_used and exc.delivered < 900:
-                        raise
+                    if ordinary_retry_used:
+                        if not timeout or timeout_retry_used:
+                            raise
+                        timeout_retry_used = True
                     ordinary_retry_used = True
             stage = "stock verification before automatic retry"
             api.guard(require_idle=False)
             api.verify_stock(allow_viewers=True)
             require(not p.STOP, "Cancelled before automatic retry")
-            print("Stock video verified. Retrying chamber pacing once.", flush=True)
-            boot = retry = True
+            print("Stock video verified. Restarting chamber pacing.", flush=True)
+            retry = True
 
 
 def run_once(api, boot, *, retry=False):
@@ -446,7 +450,7 @@ def run_once(api, boot, *, retry=False):
         until = time.monotonic() + (150 if boot and not retry else 0)
         while True:
             try:
-                device, tasks, size, choices = api.preflight(boot=boot, retry=retry)
+                device, tasks, size, choices = api.preflight(allow_viewers=True, retry=retry)
                 break
             except (OSError, RuntimeError, KeyError, ValueError):
                 if p.STOP or time.monotonic() >= until:
@@ -454,7 +458,7 @@ def run_once(api, boot, *, retry=False):
                 time.sleep(3)
         api.guard(require_idle=not retry)
         require(p.stock() == tasks and p.identify() == device and not p.STOP, "Camera changed")
-        api.check_listeners([int(tasks[1].name)], allow_viewers=boot)
+        api.check_listeners([int(tasks[1].name)], allow_viewers=True)
         with api.tracked_release(device):
             try:
                 stage = "stock camera release"
@@ -462,7 +466,7 @@ def run_once(api, boot, *, retry=False):
                 p.wait_removed(tasks)
                 stage = "printer health after release"
                 api.guard(require_idle=not retry)
-                capture(api, device, size, choices, directory, library, boot=boot, retry=retry)
+                capture(api, device, size, choices, directory, library, retry=retry)
             except Exception as exc:
                 if not p.STOP:
                     log_failure(exc)
@@ -539,8 +543,8 @@ def action(name, api):
             api.guard()
             listeners = api.rtc_processes()
             require(len(listeners) == 1, "Unexpected WebRTC process count")
-            api.check_listeners(listeners)
+            api.check_listeners(listeners, allow_viewers=True)
     elif name == "validate":
-        api.preflight()
+        api.preflight(allow_viewers=True)
     else:
         p.check(require_idle=False)

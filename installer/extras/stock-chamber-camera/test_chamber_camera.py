@@ -401,8 +401,9 @@ class StreamTest(unittest.TestCase):
                 return 0
             output = []
             with mock_reader(usb), patch.object(s, "time", clock), \
-                    patch.object(s.p, "drain", drain), self.assertRaisesRegex(RuntimeError, "stopped producing"):
+                    patch.object(s.p, "drain", drain), self.assertRaisesRegex(s.FrameTimeout, "stopped producing") as fault:
                 s.sample(0, PERIOD, 5120, output.append, continuous=True)
+            self.assertEqual(fault.exception.delivered, 1)
             self.assertEqual(len(output), 1)
 
     def test_backlog_stop_records_timing_without_video_in_diagnostics(self):
@@ -1087,7 +1088,7 @@ class InstallerTests(unittest.TestCase):
             s.PENDING.write_text("[2, 456, 1234]")
             with patch.object(s, "reconcile") as reconcile:
                 s.main()
-                reconcile.assert_called_once_with({456: 1234})
+                reconcile.assert_called_once_with({456: 1234}, resume=False)
             self.assertFalse(s.PENDING.exists())
 
     def test_moonraker_clients_do_not_block_recovery_or_hide_warnings(self):

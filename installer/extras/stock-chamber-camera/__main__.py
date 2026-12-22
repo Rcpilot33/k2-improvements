@@ -30,6 +30,10 @@ class TimingError(RuntimeError):
     delivered = 0
 
 
+class FrameTimeout(TimingError):
+    """USB reads completed but the camera did not start a new frame."""
+
+
 def require_timing(ok, message):
     if not ok:
         raise TimingError(message)
@@ -362,13 +366,18 @@ def _sample(read, buf, stream, report):
         try:
             if continuous:
                 # Check the previous start before a new frame can hide a stall.
-                require(now - (c.last_start or align) < .45, "Camera stopped producing frames")
+                if now - (c.last_start or align) >= .45:
+                    raise FrameTimeout("Camera stopped producing frames")
             pause = stream.feed(buf, n, now)
         except RuntimeError as exc:
             if continuous:
-                # Only an established session can retry. Activation failures
-                # belong to the installer and its rollback transaction.
-                failure = TimingError if isinstance(exc, TimingError) and stream.delivered >= 60 else RuntimeError
+                # Preserve timeouts even during a recovery handoff so the
+                # service can clean up its listener and bound the next retry.
+                failure = RuntimeError
+                if isinstance(exc, FrameTimeout):
+                    failure = FrameTimeout
+                elif isinstance(exc, TimingError) and stream.delivered >= 60:
+                    failure = TimingError
                 error = failure(str(exc) + stream.timing_summary())
                 if isinstance(error, TimingError):
                     error.delivered = stream.delivered
@@ -572,17 +581,17 @@ def late_duplicate(tasks, managed, since, empty_snapshot=False, *, handoff_start
 
 
 def reconcile(during, since=None, empty_snapshot=False, *, pacing_listener=None,
-              handoff_started=None):
+              handoff_started=None, resume=False):
     """Keep the managed listener and retire only a proven duplicate."""
     current = rtc_processes()
     managed = p.stock()
     stock = int(managed[1].name)
     if set(current) == {stock}:
         return
-    # Live timing recovery may reconnect viewers on the original listener
-    # or a verified firmware launch. A receipt alone never grants this.
-    reconnect = bool(pacing_listener)
-    replacement = reconnect and during != pacing_listener
+    # A live recovery has the original identity in memory. An installer
+    # resuming an opted-in service must also pass the idle guard.
+    reconnect = bool(pacing_listener) or resume
+    replacement = bool(pacing_listener) and during != pacing_listener
     if replacement:
         require(not p.STOP and handoff_started is not None and since is not None and
                 len(pacing_listener) == 1 and len(during) <= 1 and
@@ -602,7 +611,7 @@ def reconcile(during, since=None, empty_snapshot=False, *, pacing_listener=None,
     require(current[pid] == start < current[stock], "WebRTC identity changed")
     fd = os.pidfd_open(pid)
     try:
-        guard(recovering=True, require_idle=False)
+        guard(recovering=True, require_idle=resume)
         check_listeners(current, retained=stock, allow_viewers=reconnect and not p.STOP)
         require((Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0")
                 == os.fsencode(p.RTC), "Unexpected WebRTC arguments")
@@ -711,12 +720,12 @@ def trial(sink):
     return count
 
 
-def preflight(*, boot=False, retry=False):
+def preflight(*, allow_viewers=False, retry=False):
     require(not PENDING.exists(), "Restore stock camera operation before another trial")
     device, tasks, size, choices = p.check(require_idle=False) if retry else p.check()
     guard(require_idle=not retry)
     unique_stock()
-    check_listeners([int(tasks[1].name)], allow_viewers=boot)
+    check_listeners([int(tasks[1].name)], allow_viewers=allow_viewers)
     require(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
             "Python with process descriptor support required for safe recovery")
     fd = os.pidfd_open(os.getpid())
@@ -798,8 +807,8 @@ def main():
             print("Stock camera unavailable while pacing or disconnected.", exc)
         try:
             guard()
-            check_listeners(tasks)
-            print("Idle and viewer checks passed.")
+            check_listeners(tasks, allow_viewers=True)
+            print("Idle and listener checks passed. Pacing may reconnect viewers.")
         except (RuntimeError, OSError, KeyError, ValueError) as exc:
             print("Recovery blocked.", exc)
             return
@@ -815,12 +824,17 @@ def main():
     if args == ["performance"]:
         performance()
         return
-    if args == ["restore"]:
+    if args in (["restore"], ["resume"]):
         # Called under the manager's exclusive lock. Never bind an arbitrary
         # disconnected camera when there was no trial during this boot.
         p.check_model()
         guard()
         device = p.identify()
+        resume = args == ["resume"]
+        if resume:
+            import service
+            service.firmware()
+            p.camera_compatibility()
         if PENDING.exists():
             require(not PENDING.is_symlink(), "Unexpected recovery link")
             receipt = json.loads(PENDING.read_text())
@@ -841,13 +855,15 @@ def main():
             # boot-local creation time bounds the original short failed start.
             p.restore(device)
             if during:
-                reconcile(during)
+                reconcile(during, resume=resume)
             elif len(rtc_processes()) > 1:
                 if since is None:
                     since = boot_time() - (time.time() - PENDING.stat().st_mtime)
-                reconcile({}, since, empty_snapshot=empty_snapshot)
-            verify_stock()
+                reconcile({}, since, empty_snapshot=empty_snapshot, resume=resume)
+            verify_stock(allow_viewers=resume)
             PENDING.unlink()
+        elif resume:
+            verify_stock(allow_viewers=True)
         else:
             unique_stock()
         print("Stock camera services verified.")
