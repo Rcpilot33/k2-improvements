@@ -1219,6 +1219,7 @@ class InstallationTests(unittest.TestCase):
                 self.assertIn(b"def mapped_reader(", package.read("chamber_usb.py"))
                 self.assertIn(b"with p.mapped_reader(", package.read("__main__.py"))
                 self.assertIn(b"def probe_queue(", package.read("__main__.py"))
+                self.assertIn(b"single or full_start", package.read("__main__.py"))
                 self.assertIn(b"confirmed_triples=stream.confirmed_triples", package.read("service.py"))
                 self.assertIn(b"raw_frames=True", package.read("service.py"))
                 self.assertIn(b"def wait_for_restart(", package.read("service.py"))

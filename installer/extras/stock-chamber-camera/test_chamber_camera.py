@@ -611,6 +611,43 @@ class StreamTest(unittest.TestCase):
             self.assertEqual([r[offset:] for r in output[2:]],
                              [b"second", b"a"*5108+b"b"*5108+b"tail", b"next"])
 
+    def test_rc1_frame_17317_single_payload_third_frame(self):
+        # Observed 488-byte read, 12-byte header, 8f, PTS +66666 at 1.31 ms.
+        # Only metadata was recorded. Simulate the video and following idle.
+        for fid in (0, 1):
+            out = []
+            pts = 0xfffffff0
+            st = self.held_pair(out, 0, fid=fid, pts=pts, raw=True)
+            data = b"\0\0\0\1\x41" + b"x"*471
+            buf = bytearray(8192)
+            buf[:488] = stock_packet(0x8e | (1-fid), pts+66666, data)
+            self.assertEqual(st.feed(buf, 488, 10.00131), 0)
+            self.assertEqual(len(out), 2)
+            buf[:12] = stock_packet(0x8c | fid, pts+66666)
+            st.feed(buf, 12, 10.002)
+            self.assertEqual(out[2:], [b"second", data])
+            self.assertEqual((st.confirmed_triples, st.peak_queue, st.delivered), (1, 3, 4))
+            feed(st, stock_packet(0x8e | fid, pts+133332, b"next"), 10.07)
+            self.assertEqual(out[4:], [b"next"])
+
+    def test_single_payload_queue_still_needs_valid_eof_and_confirmation(self):
+        for flags, step, age in [(0x8d, 66666, .001), (0x8e, 66666, .001),
+                                 (0xcf, 66666, .001), (0x8f, 70000, .001),
+                                 (0x8f, 66666, .021)]:
+            out = []
+            st = self.held_pair(out, 0, raw=True)
+            with self.assertRaises(RuntimeError):
+                feed(st, stock_packet(flags, 133332+step, bytes(476)), 10.+age)
+            self.assertEqual(len(out), 2)
+        for flags, pts, age in [(0x8d, 199998, .002), (0x8c, 199999, .002),
+                                (0x8c, 199998, .010)]:
+            out = []
+            st = self.held_pair(out, 0, raw=True)
+            feed(st, stock_packet(0x8f, 199998, bytes(476)), 10.00131)
+            with self.assertRaises(s.TimingError):
+                feed(st, stock_packet(flags, pts), 10.+age)
+            self.assertEqual((len(out), st.confirmed_triples), (2, 0))
+
     def test_rc1_established_reader_resyncs_without_usb_or_webrtc_restart(self):
         # RC1 frame 15593. A fourth full payload followed the third EOF
         # with the expected FID toggle and timestamp. Simulate its tail.
@@ -950,6 +987,33 @@ class StreamTest(unittest.TestCase):
         wire += s.HEADER.pack(b"K2CE",1,0,0,0,0)
         with self.assertRaises((ValueError, av.error.FFmpegError)):
             d.decode(BytesIO(wire))
+
+    @unittest.skipUnless(av, "PC decoder requires PyAV and NumPy")
+    def test_decode_single_packet_queue_with_real_h264(self):
+        from fractions import Fraction
+        enc = av.CodecContext.create("libx264", "w")
+        enc.width, enc.height, enc.pix_fmt = 1920, 1080, "yuv420p"
+        enc.time_base = Fraction(1, 15)
+        enc.options = {"preset": "ultrafast", "tune": "zerolatency", "threads": "1"}
+        frame = av.VideoFrame.from_ndarray(np.full((1620, 1920), 128, dtype=np.uint8),
+                                           format="yuv420p")
+        self.stream = s.Stream(5120, PERIOD, self.output.write, continuous=True)
+        for i, now in enumerate((9.85, 9.98, 10., 10.00131)):
+            frame.pts = i
+            packet, = enc.encode(frame)
+            data = bytes(packet)
+            if i == 3:
+                self.assertLessEqual(len(data), 470)
+                data += b"\0\0\0\1\x0c" + b"\xff"*(470-len(data)) + b"\x80"
+            for off in range(0, len(data), 5108):
+                flags = (0x8e if off+5108 >= len(data) else 0x8c) | (i % 2)
+                feed(self.stream, stock_packet(flags, i*66666, data[off:off+5108]), now)
+        self.assertEqual(self.stream.delivered, 2)
+        feed(self.stream, stock_packet(0x8c, 199998), 10.003)
+        self.assertEqual(self.stream.confirmed_triples, 1)
+        self.output.write(s.HEADER.pack(b"K2CE", 4, 0, 0, 0, 0))
+        self.output.seek(0)
+        self.assertEqual(d.decode(self.output)["decoded"], 4)
 
     @unittest.skipUnless(av, "PC decoder requires PyAV and NumPy")
     def test_120_seconds_motion(self):

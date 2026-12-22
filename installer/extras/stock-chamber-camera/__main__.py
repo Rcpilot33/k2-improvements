@@ -121,13 +121,19 @@ class Stream:
         on_time = now < start + .3*c.period
         if not self.held and on_time and n == buf[0]:
             return False
-        if buf[0] == 12 and buf[1] == (0x8c | (1-c.fids[-1])):
+        expected = 0x8c | (1-c.fids[-1])
+        if buf[0] == 12 and buf[1] in (expected, expected | 2):
             stamp = struct.unpack_from("<I", buf, 2)[0]
-            idle = n == 12 and stamp == self.last_pts
+            idle = n == 12 and buf[1] == expected and stamp == self.last_pts
             if idle and now < start + .5*c.period and now < self.held_eof + .1*c.period:
                 return not self.held
             step = (stamp - self.last_pts) & 0xffffffff
-            next_frame = n == c.maximum == 5120 and 65000 <= step <= 68000
+            # A small H.264 picture can fit in one UVC payload. Require
+            # explicit EOF and room for a start code, NAL header and data.
+            # feed() still holds it until the queue is confirmed idle.
+            single = buf[1] == (expected | 2) and n >= 12 + 5
+            full_start = buf[1] == expected and n == c.maximum
+            next_frame = c.maximum == 5120 and (single or full_start) and 65000 <= step <= 68000
             # An established live feed can catch up without dropping H.264
             # frames or restarting USB, cam_app or the viewer.
             can_resync = (self.raw_frames and self.delivered - self.last_resync >= 60
