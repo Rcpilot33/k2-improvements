@@ -375,7 +375,7 @@ menu_stock_chamber_camera() {
         read_prompt choice
         case "$choice" in
             1)
-                printf '\n  Leave the printer idle with heaters off. Camera viewers may disconnect and reconnect.\n'
+                printf '\n  Leave the printer idle. Manual heating and open viewers are OK.\n'
                 printf '  Video will restart. Live viewing, AI and timelapse need testing.\n'
                 confirm 'Enable or update continuous chamber camera pacing?' || continue
                 if chamber_camera_action install; then
@@ -389,8 +389,8 @@ menu_stock_chamber_camera() {
                 chamber_camera_action performance || warn 'Could not verify camera performance.'
                 ;;
             3)
-                printf '\n  Recovery may stop a verified duplicate WebRTC listener.\n'
-                confirm 'Idle with heaters off and viewers closed? Restore stock video and remove pacing?' || continue
+                printf '\n  Leave the printer idle. Camera viewers may reconnect.\n'
+                confirm 'Restore stock video and remove pacing?' || continue
                 chamber_camera_action remove || warn 'Stock recovery incomplete. Choose 4 for diagnostics before printing.'
                 ;;
             4)

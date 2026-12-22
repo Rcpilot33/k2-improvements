@@ -39,17 +39,14 @@ def cancel(*args):
 def idle():
     url = ("http://127.0.0.1:7125/printer/objects/query?"
            "webhooks=state&print_stats=state&idle_timeout=state"
-           "&virtual_sdcard=is_active&pause_resume=is_paused&extruder=target"
-           "&heater_bed=target&heater_generic%20chamber_heater=target&motor_control=motor_ready")
+           "&virtual_sdcard=is_active&pause_resume=is_paused&motor_control=motor_ready")
     with urlopen(url, timeout=2) as r:
         s = json.load(r)["result"]["status"]
     require(s["webhooks"]["state"] == "ready" and
             s["print_stats"]["state"] in ("standby", "complete", "cancelled") and
             s["idle_timeout"]["state"].lower() in ("idle", "ready") and
             s["motor_control"]["motor_ready"] and not s["pause_resume"]["is_paused"] and
-            not s["virtual_sdcard"]["is_active"] and
-            all(s[key]["target"] == 0 for key in
-                ("extruder", "heater_bed", "heater_generic chamber_heater")),
+            not s["virtual_sdcard"]["is_active"],
             "Printer must be ready and idle")
 
 
@@ -96,20 +93,23 @@ def parse_descriptors(data):
     return (26 if version < 0x110 else 34 if version < 0x150 else 48), choices
 
 
-def stock_pid(exe, suffix):
-    pid = int(Path("/var/run/main-video0%s.pid" % suffix).read_text().strip())
+CAM_ARGS = ("-i", str(LINK), "-t", "0", "-w", "1920", "-h", "1080", "-f", "15", "-c")
+CAM_PID = Path("/var/run/main-video0.pid")
+RTC_PID = Path("/var/run/main-video0_webrtc_local.pid")
+
+
+def stock_task(exe, pid):
     task = Path("/proc") / str(pid)
     require(pid > 1 and os.readlink(task / "exe") == exe, "Check stock PID for " + exe)
     if exe == CAM:
         args = (task / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")[1:]
-        require(args == [b"-i", bytes(LINK), b"-t", b"0", b"-w", b"1920", b"-h",
-                         b"1080", b"-f", b"15", b"-c"], "Expected stock H264 1080p15 command")
+        require(args == list(map(os.fsencode, CAM_ARGS)), "Expected stock H264 1080p15 command")
         require(any(os.readlink(f) == "/dev/video0" for f in (task / "fd").iterdir()),
                 "Stock camera has not opened video0")
     return task
 
 
-def stock():
+def stock_hardware():
     require(LINK.resolve(strict=True) == Path("/dev/video0") and
             USB.resolve() in Path("/sys/class/video4linux/video0").resolve(strict=True).parents,
             "Stock link or camera path mismatch")
@@ -120,7 +120,12 @@ def stock():
     require(cam["manufactory"] == "STD-9613V2" and cam["cur_version"] == "20240727V003"
             and cam.get("can_update") is False and not cam.get("newest_fw_path"),
             "Unexpected camera firmware or pending update")
-    return stock_pid(CAM, ""), stock_pid(RTC, "_webrtc_local")
+
+
+def stock():
+    stock_hardware()
+    return (stock_task(CAM, int(CAM_PID.read_text().strip())),
+            stock_task(RTC, int(RTC_PID.read_text().strip())))
 
 
 def uvc_counts(device):
@@ -460,19 +465,23 @@ def wait_removed(pids):
     raise RuntimeError("Stock hotplug handler did not finish removing the camera")
 
 
+class StockUnavailable(RuntimeError):
+    pass
+
+
 def restore(device):
     require(identify() == device, "USB device changed, check the printer before continuing")
     if not (CONTROL / "driver").exists():
         (UVC / "bind").write_text(BIND_ID)
     for _ in range(45):
         try:
-            stock()
+            tasks = stock()
             first = uvc_counts(device)
             time.sleep(.8)
-            if uvc_counts(device)[0] > first[0]:
+            if identify() == device and stock() == tasks and uvc_counts(device)[0] > first[0]:
                 print("Stock camera restored, frame counter advancing.", flush=True)
                 return
         except (OSError, ValueError, RuntimeError, KeyError):
             pass
         time.sleep(.3)
-    raise RuntimeError("Stock camera not verified. Do not print until the camera has recovered.")
+    raise StockUnavailable("Stock camera not verified. Do not print until the camera has recovered.")

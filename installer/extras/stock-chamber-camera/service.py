@@ -337,16 +337,27 @@ def capture(api, device, size, choices, directory, library, *, retry=False):
             started = time.monotonic()
 
             def check(event):
-                require(cam.poll() is None and api.rtc_processes() == listeners and
-                        p.identify() == device, "Camera or WebRTC changed")
+                require(p.identify() == device, "Camera changed")
+                if cam.poll() is not None or api.rtc_processes() != listeners:
+                    raise api.CaptureLost("Camera or WebRTC changed")
                 publish(dict(event, since=started, device=device, owner=os.getpid(),
                              camera=cam.pid, rtc=next(iter(listeners))))
 
             with health_worker(check) as report:
                 try:
-                    api.sample(usb.fileno(), period, maximum, consumer.deliver,
-                               continuous=True, report=report, raw_frames=True)
+                    try:
+                        api.sample(usb.fileno(), period, maximum, consumer.deliver,
+                                   continuous=True, report=report, raw_frames=True)
+                    except (RuntimeError, OSError) as error:
+                        # A dead consumer can close its socket before the next
+                        # health check. Never retry an unrelated USB error.
+                        if (isinstance(error, api.TimingError) or p.STOP or
+                                not isinstance(cam.poll(), int) or p.identify() != device):
+                            raise
+                        raise api.CaptureLost("cam_app exited during pacing") from error
                 except api.TimingError as exc:
+                    if isinstance(exc, api.CaptureLost):
+                        exc.delivered = consumer.count
                     # Keep the verified PID and start tick in memory for this
                     # handoff only, including sessions started from the menu.
                     exc.pacing_listener = listeners
@@ -417,13 +428,15 @@ def run(api, boot):
                 if p.STOP or api.PENDING.exists():
                     raise
                 timeout = isinstance(exc, api.FrameTimeout)
-                if timeout and not retry and exc.delivered < 60:
+                if not retry and exc.delivered < 60 and (timeout or isinstance(exc, api.CaptureLost)):
                     raise  # Initial activation still belongs to the installer.
                 if exc.delivered >= 900:
                     ordinary_retry_used = timeout_retry_used = False
                 if not exc.protected_restart:
                     if ordinary_retry_used:
                         if not timeout or timeout_retry_used:
+                            print("Pacing retries exhausted. Stock video verified and left running.",
+                                  flush=True)
                             raise
                         timeout_retry_used = True
                     ordinary_retry_used = True
@@ -528,11 +541,11 @@ def action(name, api):
         p.resources(before, after)
         return
     if name == "verify-stock":
-        api.verify_stock()
+        api.verify_stock(allow_viewers=True)
         return
     if name == "safe-stop":
         api.guard()
-        api.check_listeners(api.rtc_processes())
+        api.check_listeners(api.rtc_processes(), allow_viewers=True)
         return
     firmware()
     adapter()
@@ -546,5 +559,13 @@ def action(name, api):
             api.check_listeners(listeners, allow_viewers=True)
     elif name == "validate":
         api.preflight(allow_viewers=True)
+    elif name == "eligible" and api.PENDING.exists():
+        # A dead cam_app is exactly what the updater must be able to fix.
+        # Check compatibility here, then verify frames under the recovery lock.
+        device = p.identify()
+        api.recovery_record(device)
+        p.camera_compatibility()
+        if (p.CONTROL / "driver").exists():
+            p.stock_hardware()
     else:
         p.check(require_idle=False)

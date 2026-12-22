@@ -1088,7 +1088,7 @@ class InstallerTests(unittest.TestCase):
             s.PENDING.write_text("[2, 456, 1234]")
             with patch.object(s, "reconcile") as reconcile:
                 s.main()
-                reconcile.assert_called_once_with({456: 1234}, resume=False)
+                reconcile.assert_called_once_with({456: 1234}, resume=True)
             self.assertFalse(s.PENDING.exists())
 
     def test_moonraker_clients_do_not_block_recovery_or_hide_warnings(self):
@@ -1169,18 +1169,19 @@ class InstallerTests(unittest.TestCase):
                         s.p.negotiate(5,26,{(3,6)})
                     self.assertNotIn((2,False),controls)
 
-    def test_print_or_heater_blocks_trial(self):
+    def test_idle_allows_manual_heating_but_blocks_motion_print_pause_and_unready(self):
         import json
         status = dict(webhooks=dict(state="ready"), print_stats=dict(state="complete"),
                       idle_timeout=dict(state="Ready"),motor_control=dict(motor_ready=True),
                       pause_resume=dict(is_paused=False),virtual_sdcard=dict(is_active=False),
-                      extruder=dict(target=0), heater_bed=dict(target=0))
-        status["heater_generic chamber_heater"] = dict(target=0)
+                      extruder=dict(target=210), heater_bed=dict(target=60))
+        status["heater_generic chamber_heater"] = dict(target=45)
         def fake(*args, **kwargs):
             return BytesIO(json.dumps({"result":{"status":status}}).encode())
         with patch.object(s.p,"urlopen",fake):
             s.p.idle()
-            for obj,key,value in [("extruder","target",140),("print_stats","state","printing"),
+            for obj,key,value in [("idle_timeout","state","Printing"),("print_stats","state","printing"),
+                                  ("motor_control","motor_ready",False),("print_stats","state","paused"),
                                   ("virtual_sdcard","is_active",True),("pause_resume","is_paused",True)]:
                 with patch.dict(status[obj], {key:value}),self.assertRaises(RuntimeError):
                     s.p.idle()

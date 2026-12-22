@@ -239,6 +239,7 @@ stock-chamber-camera-bounded-queue-v1|stock-chamber-camera|is_stock_chamber_came
 stock-chamber-camera-restart-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Recover chamber video after WebRTC restarts during camera handoff and resume pacing after protected Klipper updates. Video may briefly restart
 stock-chamber-camera-single-payload-v1|stock-chamber-camera|is_stock_chamber_camera|Keep chamber pacing active when a complete queued frame fits in one USB payload. Video may briefly restart
 stock-chamber-camera-viewer-recovery-v1|stock-chamber-camera|is_stock_chamber_camera|Resume chamber pacing after a frame timeout and reconnect live viewers. Camera sessions may briefly disconnect
+stock-chamber-camera-stock-repair-v1|stock-chamber-camera|is_stock_chamber_camera|Recover stale chamber camera processes and retry pacing with viewers or manual heating active. Video may reconnect
 EOF
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then

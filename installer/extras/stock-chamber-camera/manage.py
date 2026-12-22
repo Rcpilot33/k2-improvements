@@ -244,12 +244,12 @@ def diagnostics():
         if instance["command"][-1] == "run":
             print("Check option 4 again after the camera starts.")
         else:
-            print("Leave the printer idle with heaters off. Boot may restart video. Check option 4 again.")
+            print("Leave the printer idle. Boot may restart video. Check option 4 again.")
         return 0
     if probe("diagnose"):
         return 1
     if PENDING.exists() and not service.health():
-        print("Leave the printer idle with heaters off.")
+        print("Leave the printer idle. Manual heating and open viewers are OK.")
         if enabled() and managed(TARGET):
             if TARGET.read_bytes() != bundle():
                 print("Use Update installer / apply updates to finish recovery and keep pacing enabled.")
@@ -356,7 +356,7 @@ def change(action):
             print("No managed pacing installation or pending recovery.")
             return
         if probe("safe-stop"):
-            raise RuntimeError("Close viewers and leave the printer idle")
+            raise RuntimeError("Check printer readiness and camera listeners before removal")
         if owns_init():
             control("stop")
         stopped()

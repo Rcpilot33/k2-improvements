@@ -348,6 +348,16 @@ class BootConnections(unittest.TestCase):
         api.p.check.assert_called_with(require_idle=False)
         self.assertIn("late frame", service.FAILURE.read_text())
 
+    def test_camera_exit_retries_once_after_stock_frames_are_verified(self):
+        cam = Mock()
+        cam.poll.return_value = 1
+        service.camera.return_value = contextlib.nullcontext((cam, Mock(count=185)))
+        self.sample.side_effect = [BrokenPipeError("camera exited"), None]
+        with patch.object(api, "verify_stock") as verified:
+            service.run(api, True)
+        verified.assert_called_once_with(allow_viewers=True)
+        self.assertEqual(self.sample.call_count, 2)
+
     def test_restart_needs_both_klipper_and_motors(self):
         for state, motor, expected in (("shutdown", True, False), ("ready", False, False),
                                        ("ready", "false", False), ("ready", True, True)):
@@ -675,15 +685,16 @@ class BootConnections(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"8000.*38219, 47875"):
             api.check_listeners([15], allow_viewers=True)
 
-    def test_manual_activation_with_multiple_viewers_keeps_idle_and_removal_guards(self):
+    def test_manual_activation_and_removal_allow_multiple_viewers_but_require_idle(self):
         (self.net / "tcp").write_text(self.listener + self.tcp +
                                     "2: 00000000:1F40 peer 01 q t r u m 104\n")
         self.idle.side_effect = RuntimeError("printing")
         with self.assertRaisesRegex(RuntimeError, "printing"):
             service.run(api, False)
-        self.idle.side_effect = None
-        with self.assertRaisesRegex(RuntimeError, "Close all camera viewers"):
+        with self.assertRaisesRegex(RuntimeError, "printing"):
             service.action("safe-stop", api)
+        self.idle.side_effect = None
+        service.action("safe-stop", api)
         self.released.assert_not_called()
         service.action("validate", api)
         service.run(api, False)
@@ -1185,6 +1196,156 @@ class RecoveryTests(unittest.TestCase):
                 self.assertFalse(receipt.exists())
 
 
+class StockRepairTests(unittest.TestCase):
+    """Reproduce RC2 with a dead camera PID and two distinct WebRTC listeners."""
+
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        use = stack.enter_context
+        self.root = root = Path(use(tempfile.TemporaryDirectory()))
+        (root/"proc").mkdir()
+        (root/"driver").touch()
+        (root/"tmp").mkdir()
+        (root/"tmp"/".video_3-1:1.0").write_text(str(api.p.LINK))
+        pending = root/"pending"
+        pending.write_text("[2,10254,470000]")
+        use(patch.multiple(api.p, CONTROL=root, CAM_PID=root/"cam.pid", RTC_PID=root/"rtc.pid",
+                           check_model=Mock(), identify=Mock(return_value=2),
+                           camera_compatibility=Mock(), stock_hardware=Mock(),
+                           uvc_counts=Mock(side_effect=[(2,0), (14,0), (15,0), (45,0)])))
+        api.p.CAM_PID.write_text("10371")
+        api.p.RTC_PID.write_text("10378")
+        use(patch.multiple(service, firmware=Mock(), health=Mock(return_value=None), adapter=Mock()))
+        def path(name):
+            return root / name.lstrip("/")
+        use(patch.multiple(api, PENDING=pending, Path=path, guard=Mock(), check_listeners=Mock()))
+        use(patch.object(api.p, "Path", path))
+        use(patch.object(api.time, "sleep"))
+        use(patch.object(api.os, "readlink", lambda file: file.read_text()))
+        use(patch.object(api.os, "pidfd_open", lambda pid: pid, create=True))
+        use(patch.object(api.os, "close"))
+        use(patch.object(api.select, "select", return_value=([10254], [], [])))
+        self.signal = use(patch.object(api.signal, "pidfd_send_signal", create=True,
+                                      side_effect=self.retire))
+        self.launch = use(patch.object(api.subprocess, "run", side_effect=self.launch_camera))
+        use(patch.object(sys, "argv", ["camera", "resume"]))
+        self.process(10254, api.p.RTC, 470000)
+        self.process(10378, api.p.RTC, 477430)
+
+    def process(self, pid, exe, start):
+        task = self.root/"proc"/str(pid)
+        task.mkdir()
+        (task/"exe").write_text(exe)
+        (task/"stat").write_text("%d (proc) S 1 " % pid + "0 "*17 + str(start))
+        args = api.p.CAM_ARGS if exe == api.p.CAM else ()
+        (task/"cmdline").write_bytes(b"\0".join(map(os.fsencode, (exe, *args))) + b"\0")
+        (task/"fd").mkdir()
+        (task/"fd"/"4").write_text("/dev/video0")
+        return task
+
+    def retire(self, pid, sig):
+        self.assertEqual((pid, sig), (10254, api.signal.SIGTERM))
+        (self.root/"proc"/str(pid)/"exe").unlink()
+
+    def launch_camera(self, command, **kwargs):
+        self.assertEqual(command, ["start-stop-daemon", "-S", "-b", "-m", "-p",
+                                   str(api.p.CAM_PID), "--exec", api.p.CAM, "--", *api.p.CAM_ARGS])
+        self.process(10800, api.p.CAM, 490000)
+        api.p.CAM_PID.write_text("10800")
+
+    def test_pending_upgrade_can_repair_without_a_working_camera(self):
+        service.action("eligible", api)
+        self.launch.assert_not_called()
+        self.signal.assert_not_called()
+        api.main()
+        self.launch.assert_called_once()
+        self.signal.assert_called_once()
+        self.assertEqual(api.rtc_processes(), {10378: 477430})
+        self.assertTrue(all(c.kwargs["allow_viewers"] for c in api.check_listeners.call_args_list))
+        self.assertFalse(api.PENDING.exists())
+        self.assertEqual(api.p.uvc_counts.call_count, 4)
+
+    def test_removal_adopts_only_the_verified_replacement_without_relaunch(self):
+        sys.argv[1] = "restore"
+        self.process(10601, api.p.CAM, 480000)
+        api.main()
+        self.launch.assert_not_called()
+        self.assertEqual(api.p.CAM_PID.read_text().strip(), "10601")
+        self.assertFalse(api.PENDING.exists())
+
+    def test_missing_listener_restarts_without_relaunching_camera(self):
+        self.process(10371, api.p.CAM, 477330)
+        for pid in (10254, 10378):
+            shutil.rmtree(self.root/"proc"/str(pid))
+
+        def launch_listener(command, **kwargs):
+            self.assertEqual(command, ["start-stop-daemon", "-S", "-b", "-m", "-p",
+                                       str(api.p.RTC_PID), "--exec", api.p.RTC])
+            self.process(10900, api.p.RTC, 490100)
+            api.p.RTC_PID.write_text("10900")
+
+        self.launch.side_effect = launch_listener
+        api.main()
+        self.launch.assert_called_once()
+        self.signal.assert_not_called()
+        self.assertFalse(api.PENDING.exists())
+
+    def test_automatic_handoff_keeps_receipt_if_last_socket_is_not_listening(self):
+        self.process(10371, api.p.CAM, 477330)
+        self.retire(10254, api.signal.SIGTERM)
+        api.PENDING.unlink()
+        api.check_listeners.side_effect = RuntimeError("missing listener")
+        with patch.object(api, "protected_release", return_value=contextlib.nullcontext([2])), \
+                self.assertRaisesRegex(RuntimeError, "missing listener"):
+            with api.tracked_release(2):
+                pass
+        self.assertTrue(api.PENDING.exists())
+        self.signal.assert_not_called()
+
+    def test_stalled_video_keeps_repair_pending(self):
+        api.p.uvc_counts.side_effect = None
+        api.p.uvc_counts.return_value = (4, 0)
+        with self.assertRaises(api.p.StockUnavailable):
+            api.main()
+        self.launch.assert_called_once()
+        self.signal.assert_not_called()
+        self.assertTrue(api.PENDING.exists())
+
+    def test_reused_pid_is_never_replaced_or_signalled(self):
+        self.process(10371, "/bin/other", 480000)
+        with self.assertRaisesRegex(RuntimeError, "Check stock PID"):
+            api.main()
+        self.assert_unmodified()
+
+    def test_wrong_arguments_and_multiple_candidates_are_rejected(self):
+        task = self.process(10601, api.p.CAM, 480000)
+        (task/"cmdline").write_bytes(b"other\0")
+        with self.assertRaisesRegex(RuntimeError, "1080p15"):
+            api.main()
+        self.process(10700, api.p.CAM, 480100)
+        with self.assertRaisesRegex(RuntimeError, "Ambiguous"):
+            api.main()
+        self.assert_unmodified()
+
+    def test_incompatible_hardware_and_changed_device_are_rejected(self):
+        api.p.stock_hardware.side_effect = RuntimeError("wrong firmware")
+        with self.assertRaisesRegex(RuntimeError, "wrong firmware"):
+            service.action("eligible", api)
+        with self.assertRaisesRegex(RuntimeError, "wrong firmware"):
+            api.main()
+        api.p.identify.return_value = 3
+        with self.assertRaisesRegex(RuntimeError, "Camera changed"):
+            api.main()
+        self.assert_unmodified()
+
+    def assert_unmodified(self):
+        self.launch.assert_not_called()
+        self.signal.assert_not_called()
+        self.assertTrue(api.PENDING.exists())
+        self.assertEqual(api.p.CAM_PID.read_text(), "10371")
+
+
 class InstallationTests(unittest.TestCase):
     stop_and_verify = staticmethod(manager.stopped)
 
@@ -1290,6 +1451,8 @@ class InstallationTests(unittest.TestCase):
                 self.assertIn(b"def probe_queue(", package.read("__main__.py"))
                 self.assertIn(b"single or full_start", package.read("__main__.py"))
                 self.assertIn(b"class FrameTimeout(", package.read("__main__.py"))
+                self.assertIn(b"def repair_process(", package.read("__main__.py"))
+                self.assertNotIn(b"heater_bed=target", package.read("chamber_usb.py"))
                 self.assertIn(b"timeout_retry_used", package.read("service.py"))
                 self.assertIn(b"confirmed_triples=stream.confirmed_triples", package.read("service.py"))
                 self.assertIn(b"raw_frames=True", package.read("service.py"))

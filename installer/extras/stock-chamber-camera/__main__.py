@@ -8,7 +8,9 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -28,6 +30,10 @@ class TimingError(RuntimeError):
     handoff_started = None
     protected_restart = False
     delivered = 0
+
+
+class CaptureLost(TimingError):
+    """A paced camera or listener exited after startup."""
 
 
 class FrameTimeout(TimingError):
@@ -451,7 +457,7 @@ def protected_release(device):
         try:
             yield verified
         finally:
-            p.restore(device)
+            restore_stock(device)
             verified.append(device)
             parent.sendall(b"V")
     finally:
@@ -494,15 +500,120 @@ def camera_snapshot():
     return _camera_snapshot()
 
 
-def unique_stock():
+def unique_stock(*, require_listener=False):
     stock = p.stock()
-    processes, _ = camera_snapshot()
+    processes, listeners = camera_snapshot()
     verify_unique(stock, processes)
+    if require_listener:
+        check_listeners(listeners, allow_viewers=True)
 
 
 def rtc_processes():
     _, listeners = camera_snapshot()
     return listeners
+
+
+def recovery_record(device):
+    """Read the boot-local handoff record without requiring a running camera."""
+    require(not PENDING.is_symlink(), "Unexpected recovery link")
+    receipt = json.loads(PENDING.read_text())
+    during = {}
+    since = None
+    if isinstance(receipt, dict):
+        receipt, since = receipt["device"], receipt["rebind"]
+        require(type(since) in (int, float) and since > 0, "Invalid recovery time")
+    elif isinstance(receipt, list):
+        receipt, pid, start = receipt
+        require(type(pid) is int and pid > 1 and type(start) is int and start > 0,
+                "Invalid WebRTC recovery identity")
+        during[pid] = start
+    require(type(receipt) is int and receipt == device,
+            "Camera changed since the test. Check the camera manually.")
+    return during, since
+
+
+def check_repair_device(device):
+    import service
+    service.firmware()
+    p.camera_compatibility()
+    recovery_record(device)
+    require(p.identify() == device, "Camera changed during stock repair")
+    p.stock_hardware()
+    require(Path("/tmp/.video_3-1:1.0").read_text().strip() == str(p.LINK),
+            "Stock hotplug tracking missing")
+
+
+def repair_process(device, exe, pid_file, args):
+    # Never ask hotplug to remove a stale PID. Its stop path signals by
+    # number. Repair only a dead entry, after the normal startup grace period.
+    require(not pid_file.is_symlink() and pid_file.is_file(), "Unexpected camera PID file")
+    original = pid_file.read_bytes()
+    old = int(original)
+    require(old > 1, "Invalid stock PID")
+    if (Path("/proc") / str(old)).exists():
+        p.stock_task(exe, old)
+        return False
+
+    def candidates():
+        check_repair_device(device)
+        processes, listeners = camera_snapshot()
+        require(not pid_file.is_symlink() and pid_file.read_bytes() == original and
+                not (Path("/proc") / str(old)).exists(), "Stock PID changed during repair")
+        return [pid for pid, program in processes.items() if program == exe], listeners
+
+    matches, listeners = candidates()
+    require(len(matches) <= 1, "Ambiguous stock process ownership for " + exe)
+    if not matches:
+        # Match auto_uvc.sh's main-video0 launch exactly. Invoking the whole
+        # add handler would also start a second listener on port 8000.
+        command = ["start-stop-daemon", "-S", "-b", "-m", "-p", str(pid_file), "--exec", exe]
+        if args:
+            command.extend(["--", *args])
+        subprocess.run(command, check=True, timeout=5)
+        print("Restarted missing stock process", exe, flush=True)
+        return True
+
+    # Firmware already relaunched the process. Adopt only a unique, stable
+    # stock process with the exact arguments and device or listener.
+    pid, = matches
+
+    def validate():
+        task = p.stock_task(exe, pid)
+        fields = (task / "stat").read_text().rsplit(")", 1)[1].split()
+        require(fields[1] == "1" and (task / "cmdline").read_bytes() ==
+                b"\0".join(map(os.fsencode, (exe, *args))) + b"\0",
+                "Unexpected replacement process")
+        if exe == p.RTC:
+            check_listeners(listeners, allow_viewers=True)
+        return int(fields[19])
+
+    start = validate()
+    out = tempfile.NamedTemporaryFile(dir=pid_file.parent, delete=False)
+    temp = Path(out.name)
+    try:
+        with out:
+            out.write(("%d\n" % pid).encode())
+        require(candidates() == (matches, listeners) and validate() == start,
+                "Stock process changed during repair")
+        os.replace(temp, pid_file)
+    finally:
+        temp.unlink(missing_ok=True)
+    print("Verified replacement stock process", exe, pid, flush=True)
+    return True
+
+
+def restore_stock(device):
+    # Only the lock owner repairs PID files. The independent emergency helper
+    # may bind the driver, but never launches processes or edits PID files.
+    try:
+        p.restore(device)
+    except p.StockUnavailable:
+        check_repair_device(device)
+        repaired = repair_process(device, p.CAM, p.CAM_PID, p.CAM_ARGS)
+        listener = repair_process(device, p.RTC, p.RTC_PID, ())
+        if not (repaired or listener):
+            raise
+        p.restore(device)
 
 
 def check_listeners(tasks, *, allow_viewers=False, retained=None):
@@ -681,7 +792,9 @@ def tracked_release(device):
                     require(p.identify() == device, "Camera changed during recovery")
                 reconcile(during, since, empty_snapshot=not during and since is not None,
                           pacing_listener=pacing_listener, handoff_started=handoff_started)
-            unique_stock()
+            # The last attempt may leave stock running without another
+            # pacing preflight. Verify the surviving socket in that case too.
+            unique_stock(require_listener=True)
             PENDING.unlink()
         except Exception:
             print("Stock recovery needs inspection. Check camera services before printing.",
@@ -836,31 +949,18 @@ def main():
             service.firmware()
             p.camera_compatibility()
         if PENDING.exists():
-            require(not PENDING.is_symlink(), "Unexpected recovery link")
-            receipt = json.loads(PENDING.read_text())
-            during = {}
-            since = None
-            empty_snapshot = isinstance(receipt, dict)
-            if empty_snapshot:
-                receipt, since = receipt["device"], receipt["rebind"]
-                require(type(since) in (int, float) and since > 0, "Invalid recovery time")
-            elif isinstance(receipt, list):
-                receipt, pid, start = receipt
-                require(type(pid) is int and pid > 1 and type(start) is int and start > 0,
-                        "Invalid WebRTC recovery identity")
-                during[pid] = start
-            require(type(receipt) is int and receipt == device,
-                    "Camera changed since the test. Check the camera manually.")
+            during, since = recovery_record(device)
+            empty_snapshot = since is not None
             # A v1 device-only receipt predates the rebind snapshot. Its
             # boot-local creation time bounds the original short failed start.
-            p.restore(device)
+            restore_stock(device)
             if during:
-                reconcile(during, resume=resume)
+                reconcile(during, resume=True)
             elif len(rtc_processes()) > 1:
                 if since is None:
                     since = boot_time() - (time.time() - PENDING.stat().st_mtime)
-                reconcile({}, since, empty_snapshot=empty_snapshot, resume=resume)
-            verify_stock(allow_viewers=resume)
+                reconcile({}, since, empty_snapshot=empty_snapshot, resume=True)
+            verify_stock(allow_viewers=True)
             PENDING.unlink()
         elif resume:
             verify_stock(allow_viewers=True)
