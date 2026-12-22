@@ -1217,8 +1217,15 @@ class StockRepairTests(unittest.TestCase):
         api.p.CAM_PID.write_text("10371")
         api.p.RTC_PID.write_text("10378")
         use(patch.multiple(service, firmware=Mock(), health=Mock(return_value=None), adapter=Mock()))
+
         def path(name):
-            return root / name.lstrip("/")
+            # Only redirect printer paths. NamedTemporaryFile already creates
+            # the replacement PID file inside the test directory.
+            if name in ("/proc", "/tmp/.video_3-1:1.0"):
+                return root / name.lstrip("/")
+            self.assertTrue(Path(name).is_relative_to(root))
+            return Path(name)
+
         use(patch.multiple(api, PENDING=pending, Path=path, guard=Mock(), check_listeners=Mock()))
         use(patch.object(api.p, "Path", path))
         use(patch.object(api.time, "sleep"))
