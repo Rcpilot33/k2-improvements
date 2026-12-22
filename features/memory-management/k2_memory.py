@@ -9,6 +9,8 @@ import time
 STATE = Path("/mnt/UDISK/root/.k2-improvements/installer-state/updater/memory-management")
 RESTART_GUARDS = Path("/tmp")
 PROC = Path("/proc")
+PENDING_RESET = Path("/var/run/k2-memory-firmware-restart")
+HANDOFF_SECONDS = 120
 PREFIX = ("retries = ", "cmd[", "Tn_data[", "data_send:", "cmd_485_send_data",
           "msg:", "state:", "cmd:", "GET_BOX_STATE")
 PROBES = tuple("retries = 0, cmd = 0x%d 0x3 %s" % (address, tail)
@@ -130,6 +132,49 @@ class LogBatch:
         self.original(record)
 
 
+def protected_restart():
+    return any((PROC / guard.suffix[1:]).is_dir()
+               for guard in RESTART_GUARDS.glob("k2-memory-protected.*")
+               if guard.suffix[1:].isdigit())
+
+
+def boot_id():
+    return (PROC / "sys/kernel/random/boot_id").read_text().strip()
+
+
+def remember_restart():
+    # This event runs on the outgoing Klippy instance, even when the next
+    # connection fails before ready. Never let maintenance interrupt a reset.
+    try:
+        PENDING_RESET.unlink(missing_ok=True)
+        if (protected_restart() or not (STATE / "selected").is_dir()
+                or not (STATE.parent / "clear-page-cache-after-restart").is_dir()):
+            return
+        stamp = "%s %d\n" % (boot_id(), time.monotonic_ns())
+        with PENDING_RESET.open("x") as pending:
+            pending.write(stamp)
+    except OSError:
+        logging.warning("K2 memory could not save firmware restart request", exc_info=True)
+
+
+def take_restart():
+    # Only the first ready instance owns the request. Failed connections
+    # never reach here. Reject partial records and timestamps from other boots.
+    try:
+        stamp = PENDING_RESET.read_bytes()
+        PENDING_RESET.unlink()
+        if not stamp.endswith(b"\n"):
+            return False
+        boot, when = stamp.decode("ascii").split()
+        age = time.monotonic_ns() - int(when)
+        return boot == boot_id() and 0 <= age <= HANDOFF_SECONDS * 10**9
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        logging.warning("K2 memory ignored invalid firmware restart request", exc_info=True)
+        return False
+
+
 class MemoryManagement:
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -141,14 +186,13 @@ class MemoryManagement:
         self.restart_window = None
         # Capture ownership during configuration, before the protected script
         # can observe readiness, finish its own clear and remove its guard.
-        self.standard_reset = (
-            self.printer.get_start_args().get("start_reason") == "firmware_restart"
-            and not any((PROC / guard.suffix[1:]).is_dir()
-                        for guard in RESTART_GUARDS.glob("k2-memory-protected.*")
-                        if guard.suffix[1:].isdigit()))
+        self.start_reason = self.printer.get_start_args().get("start_reason")
+        self.protected = protected_restart()
+        self.standard_reset = self.start_reason == "firmware_restart" and not self.protected
         self.motion_available = False
         self.quiet_since = None
         self.print_job = self.print_buffer = None
+        self.printer.register_event_handler("klippy:firmware_restart", remember_restart)
         self.printer.register_event_handler("klippy:ready", self.ready)
         self.printer.register_event_handler("klippy:disconnect", self.disconnect)
         self.printer.register_event_handler("klippy:shutdown", self.disconnect)
@@ -161,6 +205,11 @@ class MemoryManagement:
         if self.stop.is_set() or self.worker is not None:
             return
         try:
+            # A replacement host reports startup even after FIRMWARE_RESTART.
+            # Drain the record on ordinary and protected resets too.
+            if take_restart() and self.start_reason == "startup" and not self.protected:
+                self.standard_reset = True
+                logging.info("K2 memory recovered firmware restart request after Klippy reload")
             self.toolhead = self.printer.lookup_object("toolhead")
             self.mutex = self.printer.lookup_object("gcode").get_mutex()
             self.batch = LogBatch(self.printer.bglogger)
@@ -206,6 +255,7 @@ class MemoryManagement:
         return {"batching": bool(self.batch and self.batch.active),
                 "idle_interval": self.idle_interval,
                 "restart_window": self.restart_window,
+                "restart_handoff": HANDOFF_SECONDS,
                 "print_buffer": self.print_buffer,
                 "monitor": bool(self.helper_ready and self.motion_available
                                 and self.worker and self.worker.is_alive()

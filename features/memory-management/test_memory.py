@@ -21,6 +21,11 @@ class Fixture(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        for name, path in (("PENDING_RESET", "pending"), ("RESTART_GUARDS", "guards"),
+                           ("PROC", "proc"), ("STATE", "memory")):
+            mock = patch.object(mm, name, self.root / path)
+            mock.start()
+            self.addCleanup(mock.stop)
         self.log = self.root / "klippy.log"
         self.handler = logging.handlers.TimedRotatingFileHandler(str(self.log), when="midnight")
         self.handler.bg_thread = threading.current_thread()
@@ -81,6 +86,99 @@ class Fixture(unittest.TestCase):
             self.assertFalse(protected.standard_reset)
             self.assertTrue(mm.load_config(cfg).standard_reset)
 
+    def enable_handoff(self):
+        self.option = self.root / "clear-page-cache-after-restart"
+        self.option.mkdir()
+        (mm.STATE / "selected").mkdir(parents=True)
+        self.boot = mm.PROC / "sys/kernel/random/boot_id"
+        self.boot.parent.mkdir(parents=True)
+        self.boot.write_text("boot1\n")
+        mm.RESTART_GUARDS.mkdir()
+
+    def lifecycle(self, reason):
+        config = Mock()
+        printer = config.get_printer()
+        printer.get_start_args.return_value = {"start_reason": reason}
+        handlers = {}
+        printer.register_event_handler.side_effect = handlers.__setitem__
+        worker = mm.load_config(config)
+        self.addCleanup(worker.disconnect)
+        return worker, handlers
+
+    def check_ready(self, reason, expected):
+        worker, events = self.lifecycle(reason)
+        with patch.object(mm, "LogBatch"), patch.object(mm.threading, "Thread"), \
+                patch.object(mm.importlib.util, "spec_from_file_location"), \
+                patch.object(mm.importlib.util, "module_from_spec") as module:
+            events["klippy:ready"]()
+            worker.worker.start.assert_called_once()
+            worker.maintain()
+            monitor = module.return_value.monitor
+            monitor.assert_called_once()
+            self.assertIs(monitor.call_args.kwargs["firmware_restart"], expected)
+        self.assertFalse(mm.PENDING_RESET.exists())
+
+    def test_failed_connect_then_fresh_process_claims_restart_once(self):
+        self.enable_handoff()
+        with patch.object(mm.time, "monotonic_ns", return_value=100_000_000_000) as clock:
+            _, running = self.lifecycle("startup")
+            running["klippy:firmware_restart"]()
+            running["klippy:disconnect"]()
+            # RC1 failed MCU configuration before klippy:ready. A new
+            # process came up with start_reason=startup 53 seconds later.
+            _, failed = self.lifecycle("firmware_restart")
+            failed["klippy:disconnect"]()
+            self.assertTrue(mm.PENDING_RESET.exists())
+            clock.return_value += 53_000_000_000
+            self.check_ready("startup", True)
+            self.check_ready("startup", False)
+
+    def test_normal_reset_drains_handoff_and_plain_restart_does_not_claim(self):
+        self.enable_handoff()
+        for reason in ("firmware_restart", "restart", None):
+            mm.remember_restart()
+            self.check_ready(reason, reason == "firmware_restart")
+            self.check_ready("startup", False)
+
+    def test_handoff_requires_selection_and_excludes_protected_resets(self):
+        self.enable_handoff()
+        for setting in (self.option, mm.STATE / "selected"):
+            setting.rmdir()
+            mm.remember_restart()
+            self.assertFalse(mm.PENDING_RESET.exists())
+            setting.mkdir()
+        mm.remember_restart()
+        guard = mm.RESTART_GUARDS / "k2-memory-protected.123"
+        guard.mkdir()
+        (mm.PROC / "123").mkdir()
+        self.check_ready("startup", False)
+        mm.remember_restart()
+        self.assertFalse(mm.PENDING_RESET.exists())
+        self.check_ready("firmware_restart", False)
+        guard.rmdir()
+        mm.remember_restart()
+        self.check_ready("startup", True)
+
+    def test_handoff_rejects_stale_future_different_boot_and_partial_records(self):
+        self.enable_handoff()
+        with patch.object(mm.time, "monotonic_ns", return_value=200_000_000_000):
+            for stamp in ("boot1 79999999999\n", "boot1 200000000001\n",
+                          "boot2 199000000000\n", "boot1 199000000000"):
+                mm.PENDING_RESET.write_text(stamp)
+                self.check_ready("startup", False)
+            mm.PENDING_RESET.write_text("bad\n")
+            with self.assertLogs(level="WARNING"):
+                self.check_ready("startup", False)
+            mm.PENDING_RESET.write_text("boot1 80000000000\n")
+            self.check_ready("startup", True)
+
+    def test_handoff_io_failure_does_not_break_standard_reset(self):
+        self.enable_handoff()
+        with patch.object(mm, "PENDING_RESET", self.root / "missing" / "pending"):
+            with self.assertLogs(level="WARNING"):
+                mm.remember_restart()
+            self.check_ready("firmware_restart", True)
+
     def test_worker_restarts_and_motion(self):
         cfg = Mock()
         printer = cfg.get_printer()
@@ -112,6 +210,7 @@ class Fixture(unittest.TestCase):
                 self.assertTrue(active.get_status(11.)["monitor"])
                 self.assertEqual(active.get_status(11.)["idle_interval"], 900)
                 self.assertEqual(active.get_status(11.)["restart_window"], 60)
+                self.assertEqual(active.get_status(11.)["restart_handoff"], 120)
                 self.assertEqual(active.get_status(11.)["quiet_seconds"], 10.)
                 for args in ((10., 21., False), (22., 21., True)):
                     tool.check_busy.return_value = args

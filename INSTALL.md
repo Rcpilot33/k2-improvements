@@ -491,11 +491,15 @@ other messages to the stock handler immediately. Batches are limited to
 4 KiB with target waits of 100 ms for INFO and 10 ms for paired diagnostics.
 An abrupt power loss can lose the last buffered records.
 
-After a standard firmware reset, the worker checks every ten seconds for
-up to one minute for Klipper and the motors to be ready and the printer
-to be quiet. A print detected during this window cancels the request.
-Power-on and host-only restarts do not trigger it. The installer handles
-protected resets itself after its final checks, so they clear only once.
+With option 5 on, a standard firmware reset leaves a one-time request in
+`/var/run/k2-memory-firmware-restart`. If reconnection fails and Klippy
+relaunches, the first instance to reach Ready within two minutes on the
+same boot can pick it up. From Ready, the worker checks every ten seconds
+for up to one minute for the motors to be ready and the printer to be
+quiet. A print detected during this window cancels the request. A verified
+clear appears as `firmware-restart` in option 6. Power-on and host-only
+restarts do not create requests. The installer handles protected resets
+itself after its final checks, so they clear only once.
 
 The first idle clear is due 15 minutes after Klipper starts. An idle,
 manual or restart clear resets that interval. All three require

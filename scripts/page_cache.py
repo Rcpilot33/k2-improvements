@@ -325,6 +325,8 @@ def verify():
         raise RuntimeError("running idle interval does not match the installed helper")
     if state.get("restart_window") != RESTART_WINDOW:
         raise RuntimeError("running worker lacks the firmware restart clear window")
+    if state.get("restart_handoff") != 120:
+        raise RuntimeError("running worker lacks firmware restart handoff across Klippy reloads")
 
 
 def main():

@@ -135,7 +135,8 @@ class PageCacheTest(unittest.TestCase):
 
     def test_verify_rejects_missing_or_old_running_timer(self):
         for interval in (None, 1800, 900):
-            status = dict(monitor=True, batching=True, print_buffer=None, restart_window=60)
+            status = dict(monitor=True, batching=True, print_buffer=None, restart_window=60,
+                          restart_handoff=120)
             if interval is not None:
                 status["idle_interval"] = interval
             cache.urlopen.return_value = reply(k2_memory=status)
@@ -145,6 +146,10 @@ class PageCacheTest(unittest.TestCase):
                 else:
                     with self.assertRaisesRegex(RuntimeError, "running idle interval"):
                         cache.verify()
+        del status["restart_handoff"]
+        cache.urlopen.return_value = reply(k2_memory=status)
+        with self.assertRaisesRegex(RuntimeError, "restart handoff"):
+            cache.verify()
         del status["restart_window"]
         cache.urlopen.return_value = reply(k2_memory=status)
         with self.assertRaisesRegex(RuntimeError, "restart clear window"):
