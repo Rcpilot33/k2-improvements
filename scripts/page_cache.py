@@ -19,6 +19,9 @@ QUERY = ("http://127.0.0.1:7125/printer/objects/query?webhooks=state"
 HEATERS = ("extruder", "heater_bed", "heater_generic chamber_heater")
 STATE = Path("/mnt/UDISK/root/.k2-improvements/installer-state/updater/memory-management")
 HISTORY = Path("/var/run/k2-memory-history")
+DEFERRED_HISTORY = Path("/var/run/k2-memory-deferred")
+MAINTENANCE_REVISION = 7
+STATUS_CLOCK = None
 INTERVAL = 900
 PRINT_INTERVAL = 900
 RESTART_WINDOW = 60
@@ -96,6 +99,25 @@ def history():
     return HISTORY.read_text().splitlines()[-20:]
 
 
+def status_time():
+    # Creality's reactor uses mymovie.Py_get_monotonic, not Python's clock.
+    # Status and Stats timestamps must be compared in the producer's domain.
+    if STATUS_CLOCK is None:
+        raise RuntimeError("Klipper status clock unavailable")
+    return STATUS_CLOCK()
+
+
+def record_deferred(reason):
+    if isinstance(reason, BaseException):
+        reason = "%s: %s" % (type(reason).__name__, reason)
+    reason = " ".join(str(reason).split())[:240]
+    rows = DEFERRED_HISTORY.read_text().splitlines()[-19:] if DEFERRED_HISTORY.exists() else []
+    rows.append("%.3f %s deferred %s" % (time.monotonic(), time.strftime("%H:%M:%S"), reason))
+    tmp = DEFERRED_HISTORY.with_suffix(".new")
+    tmp.write_text("\n".join(rows) + "\n")
+    tmp.replace(DEFERRED_HISTORY)
+
+
 def last_clear(printing=False):
     # Keep an overdue idle clear pending for cooldown. A print clear must
     # still respect recent manual, restart and idle clears.
@@ -151,7 +173,7 @@ def print_timing():
                 or (previous and (timing != previous or not 0 < stamp - last_stamp <= 5))):
             raise RuntimeError("unstable Klipper timing")
         previous, last_stamp = timing, stamp
-    if not 0 <= time.monotonic() - last_stamp < 5:
+    if not 0 <= status_time() - last_stamp < 5:
         raise RuntimeError("stale Klipper timing")
     return timing
 
@@ -170,24 +192,35 @@ def require_print(job):
     s = result["status"]
     p, activity = s["print_stats"], s["k2_memory"]
     layer, total = p["info"]["current_layer"], p["info"]["total_layer"]
-    if not (s["webhooks"]["state"] == "ready" and s["motor_control"]["motor_ready"] is True
-            and s["idle_timeout"]["state"] == "Printing" and p["state"] == "printing"
-            and s["virtual_sdcard"]["is_active"] is True and s["pause_resume"]["is_paused"] is False
-            and activity["monitor"] is True and activity["batching"] is True
-            and activity["stationary"] is False and 2 <= activity["print_buffer"] < math.inf
-            and 0 <= time.monotonic() - result["eventtime"] < 1
-            and p["filename"] and p["filename"] == job[0]
-            and abs(result["eventtime"] - p["total_duration"] - job[1]) < 1
-            and PRINT_INTERVAL <= p["print_duration"] <= p["total_duration"]
-            and type(layer) is int and type(total) is int and 1 < layer < total):
-        raise RuntimeError("waiting for steady printing")
+    age = status_time() - result["eventtime"]
+    if not 0 <= age < 1:
+        raise RuntimeError("unverifiable print status age %.3fs in Klipper clock" % age)
+    checks = (
+        (s["webhooks"]["state"] == "ready", "Klipper not ready"),
+        (s["motor_control"]["motor_ready"] is True, "motors not ready"),
+        (s["idle_timeout"]["state"] == "Printing", "idle state not Printing"),
+        (p["state"] == "printing", "print state not printing"),
+        (s["virtual_sdcard"]["is_active"] is True, "SD print inactive"),
+        (s["pause_resume"]["is_paused"] is False, "print paused"),
+        (activity["monitor"] is True, "motion monitor unavailable"),
+        (activity["batching"] is True, "log batching inactive"),
+        (activity["stationary"] is False, "motion not active"),
+        (2 <= activity["print_buffer"] < math.inf, "live print buffer below 2s or invalid"),
+        (bool(p["filename"]) and p["filename"] == job[0], "print file changed"),
+        (abs(result["eventtime"] - p["total_duration"] - job[1]) < 1, "print start changed"),
+        (PRINT_INTERVAL <= p["print_duration"] <= p["total_duration"], "print duration not eligible"),
+        (type(layer) is int and type(total) is int and 1 < layer < total, "layer not eligible"),
+    )
+    failed = [reason for passed, reason in checks if not passed]
+    if failed:
+        raise RuntimeError("waiting for steady printing: " + "; ".join(failed))
     for name in HEATERS:
         target, current = s[name]["target"], s[name]["temperature"]
         if not (type(target) in (int, float) and type(current) in (int, float)
                 and 0 <= target < math.inf and math.isfinite(current)
                 and (target > 0 or name != "extruder")
                 and (not target or abs(current - target) < 4)):
-            raise RuntimeError("heater not settled")
+            raise RuntimeError("heater not settled: %s" % name)
     return timing
 
 
@@ -195,8 +228,12 @@ def check_disk():
     values = {line.split(":")[0]: int(line.split()[1])
               for line in (PROC / "meminfo").read_text().splitlines()
               if line.startswith(("Dirty:", "Writeback:", "Buffers:"))}
-    if values["Writeback"] or values["Dirty"] >= 4096 or values["Buffers"] < 65536:
-        raise RuntimeError("waiting for writeback or buffer threshold")
+    if values["Writeback"]:
+        raise RuntimeError("writeback active: %d KiB" % values["Writeback"])
+    if values["Dirty"] >= 4096:
+        raise RuntimeError("dirty memory: %d KiB; needs less than 4096 KiB" % values["Dirty"])
+    if values["Buffers"] < 65536:
+        raise RuntimeError("buffers: %d KiB; needs at least 65536 KiB" % values["Buffers"])
 
 
 def clear_once(managed=False, stop=None, job=None, *, restart_at=None):
@@ -235,8 +272,10 @@ def clear_once(managed=False, stop=None, job=None, *, restart_at=None):
     # Sync can take time. Never assume an earlier check or motor readiness
     # alone still means the printer is idle.
     if job is not None:
-        if stop.is_set() or not print_enabled() or require_print(job) != timing:
+        if stop.is_set() or not print_enabled():
             return
+        if require_print(job) != timing:
+            raise RuntimeError("Klipper timing changed while syncing writes")
         check_disk()
         if stop.is_set() or not print_enabled():
             return
@@ -265,7 +304,22 @@ def locked_clear(managed, stop=None, job=None, *, restart_at=None):
         return clear_once(managed, stop, job, restart_at=restart_at)
 
 
-def monitor(stop, stationary, print_job=lambda: None, *, firmware_restart=False):
+def monitor(stop, stationary, print_job=lambda: None, *, firmware_restart=False, status_clock=None):
+    global STATUS_CLOCK
+    STATUS_CLOCK = status_clock
+    last_report = -math.inf
+
+    def deferred(reason):
+        nonlocal last_report
+        now = time.monotonic()
+        if now - last_report < 60:
+            return
+        last_report = now
+        try:
+            record_deferred(reason)
+        except (OSError, UnicodeError):
+            # Diagnostics must not stop the worker or alter retry deadlines.
+            pass
     # Independent deadlines, with no backlog after a long print.
     started = time.monotonic()
     due = started + INTERVAL
@@ -289,18 +343,22 @@ def monitor(stop, stationary, print_job=lambda: None, *, firmware_restart=False)
                         and print_enabled() and locked_clear(True, stop, job)):
                     print_due = time.monotonic() + PRINT_INTERVAL
                 continue
-            if time.monotonic() < due or not stationary() or not enabled():
+            if time.monotonic() < due or not enabled():
                 continue
             due = max(due, last_clear() + INTERVAL)
+            if time.monotonic() >= due and not stationary():
+                deferred("idle not verified: printer active, paused, busy or status unavailable")
+                continue
             if time.monotonic() >= due and locked_clear(True, stop):
                 due = time.monotonic() + INTERVAL
-        except UnverifiedClear:
+        except UnverifiedClear as exc:
+            deferred(exc)
             restart_pending = False
             print_due = time.monotonic() + PRINT_INTERVAL
             due = time.monotonic() + INTERVAL
         except (OSError, RuntimeError, KeyError, TypeError, ValueError, IndexError,
-                HTTPException, OverflowError, subprocess.SubprocessError):
-            # Busy, writeback or unverifiable state. Retry without log spam.
+                HTTPException, OverflowError, subprocess.SubprocessError) as exc:
+            deferred(exc)
             continue
 
 
@@ -352,6 +410,8 @@ def verify():
         raise RuntimeError("running worker lacks the firmware restart clear window")
     if state.get("restart_handoff") != 120:
         raise RuntimeError("running worker lacks firmware restart handoff across Klippy reloads")
+    if state.get("maintenance_revision") != MAINTENANCE_REVISION:
+        raise RuntimeError("running worker lacks Klipper-clock maintenance and deferral history")
 
 
 def main():
@@ -370,6 +430,9 @@ if __name__ == "__main__":
         elif sys.argv[1:] == ["--history"]:
             print("Uptime (s), time, source, 16 KiB capacity before -> after")
             print("\n".join(history()) or "No verified clears this boot.")
+            print("\nDeferred maintenance (at most once per minute; does not reset cooldown):")
+            print(DEFERRED_HISTORY.read_text().rstrip() if DEFERRED_HISTORY.exists()
+                  else "No recorded deferrals this boot.")
         elif sys.argv[1:] == ["--verify"]:
             verify()
         else:

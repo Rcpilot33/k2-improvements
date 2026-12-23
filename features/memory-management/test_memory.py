@@ -211,6 +211,7 @@ class Fixture(unittest.TestCase):
                 self.assertEqual(active.get_status(11.)["idle_interval"], 900)
                 self.assertEqual(active.get_status(11.)["restart_window"], 60)
                 self.assertEqual(active.get_status(11.)["restart_handoff"], 120)
+                self.assertEqual(active.get_status(11.)["maintenance_revision"], 7)
                 self.assertEqual(active.get_status(11.)["quiet_seconds"], 10.)
                 for args in ((10., 21., False), (22., 21., True)):
                     tool.check_busy.return_value = args
@@ -247,6 +248,16 @@ class Fixture(unittest.TestCase):
                 active.worker.join(2)
                 self.assertFalse(active.worker.is_alive())
                 self.assertNotIn("emit", vars(self.handler))
+
+    def test_worker_supplies_reactor_clock_to_the_installed_helper(self):
+        cfg = Mock()
+        active = mm.load_config(cfg)
+        helper = Mock(INTERVAL=900, RESTART_WINDOW=60, MAINTENANCE_REVISION=7)
+        with patch.object(mm.importlib.util, 'spec_from_file_location'), \
+             patch.object(mm.importlib.util, 'module_from_spec', return_value=helper):
+            active.maintain()
+        self.assertIs(helper.monitor.call_args.kwargs['status_clock'], active.reactor.monotonic)
+        self.assertEqual(active.maintenance_revision, 7)
 
     def test_custom_files_and_disabled_settings_survive(self):
         cfg, klip, state = [self.root / s for s in ("cfg", "klipper", "state")]

@@ -525,6 +525,19 @@ UDISK flush runs. Manual and restart clears do not require the buffer
 threshold. History labels clears as `scheduled` (idle), `printing`,
 `firmware-restart` (standard) or `manual/restart` (manual or protected).
 
+Print status and Stats freshness use Klipper's own reactor clock. Creality's
+clock can be slightly ahead of Python's monotonic clock; this no longer falsely
+defers otherwise eligible maintenance. Stale and future readings are still
+rejected in the correct clock domain.
+
+**View maintenance history this boot** also shows why an attempt was deferred,
+including writeback, dirty/buffer thresholds, camera activity, timing, heater
+stability and print eligibility. Deferrals are recorded at most once per minute
+and retain the last 20 entries in `/var/run/k2-memory-deferred`. Successful clears
+remain in `/var/run/k2-memory-history`; deferred attempts never reset the cooldown.
+Both logs describe the current boot and are bounded. A logging failure leaves
+maintenance retries running.
+
 These checks sample printer activity. A new move could start after the
 last check. Rebuilding cache can briefly increase CPU and disk activity.
 This experiment does not guarantee defragmentation or prevent OOMs.
@@ -532,7 +545,10 @@ The independent memory diagnostics recorder and camera options are unchanged.
 For an existing installation, use **Update installer / apply updates**
 while idle with heater targets at zero and apply the recommended Memory
 management refresh. It performs a protected restart and verifies the
-running 15-minute timer and standard restart support. Check for **Active**.
+running 15-minute timer, standard restart support and clock/deferral-history
+revision. Check for **Active**. Existing installations receive this refresh via
+the new `k2-plus-memory-status-clock-v7` migration; completed older migrations
+remain recorded. Failed refreshes stay pending for retry.
 All three settings are preserved. If option 5 was on, it now covers
 standard firmware restarts too.
 

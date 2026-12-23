@@ -37,6 +37,9 @@ class PageCacheTest(unittest.TestCase):
         (base / "buddyinfo").write_text("Node 0, zone Normal 572 356 119 44 16 4 1 2 0 0 0\n")
         (base / "vmstat").write_text("drop_pagecache 1\ndrop_slab 0\n")
         for mock in (patch.object(cache, "PROC", base),
+                     patch.object(cache, "STATUS_CLOCK", None),
+                     patch.object(cache, "DEFERRED_HISTORY", base / "deferred"),
+                     patch.object(cache, "HISTORY", base / "history"),
                      patch.object(cache.os, "sysconf", return_value=4096, create=True),
                      patch.object(cache.os, "sync", create=True),
                      patch.object(cache, "urlopen")):
@@ -165,7 +168,7 @@ class PageCacheTest(unittest.TestCase):
     def test_verify_rejects_missing_or_old_running_timer(self):
         for interval in (None, 1800, 900):
             status = dict(monitor=True, batching=True, print_buffer=None, restart_window=60,
-                          restart_handoff=120)
+                          restart_handoff=120, maintenance_revision=7)
             if interval is not None:
                 status["idle_interval"] = interval
             cache.urlopen.return_value = reply(k2_memory=status)
@@ -183,6 +186,65 @@ class PageCacheTest(unittest.TestCase):
         cache.urlopen.return_value = reply(k2_memory=status)
         with self.assertRaisesRegex(RuntimeError, "restart clear window"):
             cache.verify()
+
+    def test_verify_rejects_running_v6_worker_after_new_files_are_installed(self):
+        status = dict(monitor=True, batching=True, print_buffer=None, idle_interval=900,
+                      restart_window=60, restart_handoff=120)
+        cache.urlopen.return_value = reply(k2_memory=status)
+        with self.assertRaisesRegex(RuntimeError, "Klipper-clock"):
+            cache.verify()
+
+    def test_print_uses_klipper_clock_without_accepting_stale_or_future_status(self):
+        self.prepare_print()
+        self.flag.mkdir()
+        cache.STATUS_CLOCK = lambda: 1100.075
+        def shifted(eventtime):
+            data = json.load(self.printing())
+            data['result']['eventtime'] = eventtime
+            data['result']['status']['print_stats']['total_duration'] = eventtime - self.job[1]
+            return BytesIO(json.dumps(data).encode())
+        cache.urlopen.side_effect = [shifted(1100.065), shifted(1100.065)]
+        with patch.object(cache, 'page_drops', side_effect=[1, 2]):
+            cache.clear_once(True, self.stop, self.job)
+        self.assertEqual(self.drop.read_text(), '1\n')
+        for eventtime in (1099., 1100.2):
+            cache.urlopen.side_effect = [shifted(eventtime)]
+            with self.assertRaisesRegex(RuntimeError, 'status age'):
+                cache.require_print(self.job)
+        cache.STATUS_CLOCK = None
+        with self.assertRaisesRegex(RuntimeError, 'clock unavailable'):
+            cache.print_timing()
+
+    def test_deferrals_are_rate_limited_and_do_not_postpone_the_next_clear(self):
+        now = [1000.]
+        class Clock:
+            def wait(self, seconds):
+                now[0] += seconds
+                return now[0] > 2030
+        with patch.object(cache.time, 'monotonic', side_effect=lambda: now[0]), \
+             patch.object(cache, 'print_enabled', return_value=True), \
+             patch.object(cache, 'locked_clear', side_effect=RuntimeError('writeback active: 4 KiB')) as clear:
+            cache.monitor(Clock(), lambda: False, lambda: ('job', 0.))
+        rows = cache.DEFERRED_HISTORY.read_text().splitlines()
+        self.assertEqual([float(row.split()[0]) for row in rows], [1900., 1960., 2020.])
+        self.assertTrue(all('writeback active: 4 KiB' in row for row in rows))
+        self.assertGreater(clear.call_count, len(rows))
+        self.assertFalse(cache.HISTORY.exists())
+        self.assertEqual(cache.last_clear(True), 0.)
+
+    def test_deferral_history_is_bounded_and_log_failure_does_not_stop_retries(self):
+        for number in range(25):
+            cache.record_deferred('reason %d\nextra line' % number)
+        rows = cache.DEFERRED_HISTORY.read_text().splitlines()
+        self.assertEqual(len(rows), 20)
+        self.assertIn('reason 5 extra line', rows[0])
+        self.prepare_restart()
+        (cache.STATE / 'disabled').rmdir()
+        for failure in (OSError('log unavailable'), UnicodeError('invalid log encoding')):
+            with patch.object(cache, 'record_deferred', side_effect=failure), \
+                 patch.object(cache, 'locked_clear', side_effect=RuntimeError('busy')) as clear:
+                self.run_monitor(duration=930, firmware=False)
+            self.assertGreater(clear.call_count, 1)
 
     def prepare_restart(self):
         state = cache.PROC / "memory-management"
@@ -335,6 +397,7 @@ class PageCacheTest(unittest.TestCase):
             mock.start()
             self.addCleanup(mock.stop)
         cache.subprocess.run.return_value.returncode = 1
+        cache.STATUS_CLOCK = cache.time.monotonic
         self.timing()
 
     def timing(self, carto=True, change=None):
@@ -471,7 +534,7 @@ class PageCacheTest(unittest.TestCase):
             raise cache.UnverifiedClear("history unavailable")
         with patch.object(cache, "locked_clear", side_effect=action):
             cache.time.monotonic.side_effect = lambda: now[0]
-            cache.monitor(Clock(), lambda: False, lambda: self.job)
+            cache.monitor(Clock(), lambda: False, lambda: self.job, status_clock=cache.time.monotonic)
         self.assertEqual(attempts, [1000, 1900])
 
     def test_print_rechecks_counters_across_sync(self):
@@ -482,7 +545,8 @@ class PageCacheTest(unittest.TestCase):
             log = cache.KLIPPY_LOG
             log.write_bytes(log.read_bytes().replace(b"print_stall=2", b"print_stall=3"))
         cache.os.sync.side_effect = stall
-        self.assertFalse(cache.clear_once(True, self.stop, self.job))
+        with self.assertRaisesRegex(RuntimeError, "timing changed while syncing"):
+            cache.clear_once(True, self.stop, self.job)
         cache.os.sync.assert_called_once()
         self.assertFalse(self.drop.exists())
 

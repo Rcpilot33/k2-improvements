@@ -36,6 +36,8 @@ def urlopen(*args, **kwargs):
         worker["restart_window"] = 60
     if os.environ["FAIL_VERIFY"] not in ("old-worker", "v4"):
         worker["restart_handoff"] = 120
+    if os.environ["FAIL_VERIFY"] not in ("old-worker", "v4", "v6"):
+        worker["maintenance_revision"] = 7
     return io.StringIO(json.dumps({"result": {"status": {"k2_memory": worker}}}))
 '''
             entry = b'if __name__ == "__main__":'
@@ -46,7 +48,7 @@ echo restart >> "$TEST_DIR/restarts"
 test "$FAIL_RESTART" = 0
 ''')
             env = dict(os.environ, TEST_DIR=base.as_posix(), K2_PYTHON=Path(sys.executable).as_posix())
-            run = subprocess.run([BASH, "-c", r'''
+            run = subprocess.run([BASH, "-s"], input=r'''
 set -eu
 export INSTALLER_DIR="$TEST_DIR" MIGRATION_STATE_DIR="$TEST_DIR/state"
 export KLIPPER_DIR="$TEST_DIR/klipper" PRINTER_CFG_DIR="$TEST_DIR/config"
@@ -65,10 +67,11 @@ K2_PRINTER_MODEL=F008
 fw=1.1.8.0
 detect_printer_fw() { echo "$fw"; }
 migration_catalog | awk -F'|' '$2=="memory-management"' > entries
-test "$(wc -l < entries)" -eq 6
+test "$(wc -l < entries)" -eq 7
 migration_catalog() { cat entries; }
 pending_ids() { migration_pending_entries | cut -d'|' -f1 | paste -sd, -; }
 v6=k2-plus-memory-allocation-stalls-v6
+v7=k2-plus-memory-status-clock-v7
 echo prior-id > "$MIGRATION_COMPLETED"
 echo memory-management > "$MIGRATION_INSTALLED_SNAPSHOT"
 echo memory-management > plan
@@ -83,6 +86,7 @@ grep -qx k2-plus-memory-idle-clear-v3 "$MIGRATION_COMPLETED"
 grep -qx k2-plus-memory-firmware-clear-v4 "$MIGRATION_COMPLETED"
 grep -qx k2-plus-memory-restart-handoff-v5 "$MIGRATION_COMPLETED"
 grep -qx "$v6" "$MIGRATION_COMPLETED"
+grep -qx "$v7" "$MIGRATION_COMPLETED"
 grep -q 'Allocation stalls since boot' state/memory-management/page_cache.py
 grep -qx 'HANDOFF_SECONDS = 120' klipper/klippy/extras/k2_memory.py
 grep -qx 'RESTART_WINDOW = 60' state/memory-management/page_cache.py
@@ -122,7 +126,7 @@ mkdir state/memory-management/print-enabled
 # Users who already completed v1 and v2 get all subsequent refreshes together.
 printf '%s\n' prior-id k2-plus-memory-management-v1 k2-plus-memory-print-clear-v2 > "$MIGRATION_COMPLETED"
 sed 's/^INTERVAL = 900$/INTERVAL = 1800/' scripts/page_cache.py > state/memory-management/page_cache.py
-test "$(pending_ids)" = "k2-plus-memory-idle-clear-v3,k2-plus-memory-firmware-clear-v4,k2-plus-memory-restart-handoff-v5,$v6"
+test "$(pending_ids)" = "k2-plus-memory-idle-clear-v3,k2-plus-memory-firmware-clear-v4,k2-plus-memory-restart-handoff-v5,$v6,$v7"
 test "$(migration_pending_components)" = memory-management
 FAIL_VERIFY=1
 if migration_apply_components plan; then exit 19; fi
@@ -136,15 +140,15 @@ test -d state/memory-management/print-enabled
 test -z "$(migration_pending_components)"
 # Upgrading from v3 with restart clearing off must keep it off. A running
 # v3 worker reports the correct idle interval but lacks restart support.
-grep -Ev '^k2-plus-memory-(firmware-clear-v4|restart-handoff-v5|allocation-stalls-v6)$' "$MIGRATION_COMPLETED" > completed-v3
+grep -Ev '^k2-plus-memory-(firmware-clear-v4|restart-handoff-v5|allocation-stalls-v6|status-clock-v7)$' "$MIGRATION_COMPLETED" > completed-v3
 cat completed-v3 > "$MIGRATION_COMPLETED"
 rmdir state/clear-page-cache-after-restart
 echo '# v3 module' > klipper/klippy/extras/k2_memory.py
 echo '# v3 helper' > state/memory-management/page_cache.py
-test "$(pending_ids)" = "k2-plus-memory-firmware-clear-v4,k2-plus-memory-restart-handoff-v5,$v6"
+test "$(pending_ids)" = "k2-plus-memory-firmware-clear-v4,k2-plus-memory-restart-handoff-v5,$v6,$v7"
 FAIL_VERIFY=old-worker
 if migration_apply_components plan; then exit 20; fi
-test "$(pending_ids)" = "k2-plus-memory-firmware-clear-v4,k2-plus-memory-restart-handoff-v5,$v6"
+test "$(pending_ids)" = "k2-plus-memory-firmware-clear-v4,k2-plus-memory-restart-handoff-v5,$v6,$v7"
 FAIL_VERIFY=0
 migration_apply_components plan
 is_memory_management
@@ -155,14 +159,14 @@ grep -qx '# custom' config/printer.cfg
 test -z "$(migration_pending_components)"
 mkdir state/clear-page-cache-after-restart
 # A stale running worker must keep both updates pending after file copy.
-grep -Ev '^k2-plus-memory-(restart-handoff-v5|allocation-stalls-v6)$' "$MIGRATION_COMPLETED" > completed-v4
+grep -Ev '^k2-plus-memory-(restart-handoff-v5|allocation-stalls-v6|status-clock-v7)$' "$MIGRATION_COMPLETED" > completed-v4
 cat completed-v4 > "$MIGRATION_COMPLETED"
 echo '# v4 module' > klipper/klippy/extras/k2_memory.py
 echo '# v4 helper' > state/memory-management/page_cache.py
-test "$(pending_ids)" = "k2-plus-memory-restart-handoff-v5,$v6"
+test "$(pending_ids)" = "k2-plus-memory-restart-handoff-v5,$v6,$v7"
 FAIL_VERIFY=v4
 if migration_apply_components plan; then exit 21; fi
-test "$(pending_ids)" = "k2-plus-memory-restart-handoff-v5,$v6"
+test "$(pending_ids)" = "k2-plus-memory-restart-handoff-v5,$v6,$v7"
 FAIL_VERIFY=0
 migration_apply_components plan
 is_memory_management
@@ -173,17 +177,17 @@ grep -qx '# custom' config/printer.cfg
 test -z "$(migration_pending_components)"
 # Upgrade an installed v5 helper. Failed restart or verification must
 # leave v6 pending even when the file already matches on retry.
-grep -vxF "$v6" "$MIGRATION_COMPLETED" > completed-v5
+grep -Ev "^($v6|$v7)$" "$MIGRATION_COMPLETED" > completed-v5
 cat completed-v5 > "$MIGRATION_COMPLETED"
 echo '# v5 helper' > state/memory-management/page_cache.py
-test "$(pending_ids)" = "$v6"
+test "$(pending_ids)" = "$v6,$v7"
 FAIL_RESTART=1
 if migration_apply_components plan; then exit 22; fi
-test "$(pending_ids)" = "$v6"
+test "$(pending_ids)" = "$v6,$v7"
 FAIL_RESTART=0
 FAIL_VERIFY=1
 if migration_apply_components plan; then exit 23; fi
-test "$(pending_ids)" = "$v6"
+test "$(pending_ids)" = "$v6,$v7"
 FAIL_VERIFY=0
 before=$(wc -l < restarts)
 migration_apply_components plan
@@ -194,6 +198,27 @@ test -d state/clear-page-cache-after-restart
 test -d state/memory-management/disabled
 test -d state/memory-management/print-enabled
 grep -qx '# custom' config/printer.cfg
+# Existing v6 installations receive v7 through the updater, with retry on
+# failed restart or stale running worker. Previously completed IDs stay complete.
+grep -vxF "$v7" "$MIGRATION_COMPLETED" > completed-v6
+cat completed-v6 > "$MIGRATION_COMPLETED"
+echo '# v6 helper' > state/memory-management/page_cache.py
+test "$(pending_ids)" = "$v7"
+FAIL_RESTART=1
+if migration_apply_components plan; then exit 24; fi
+test "$(pending_ids)" = "$v7"
+FAIL_RESTART=0
+FAIL_VERIFY=v6
+if migration_apply_components plan; then exit 25; fi
+test "$(pending_ids)" = "$v7"
+FAIL_VERIFY=0
+migration_apply_components plan
+test -z "$(migration_pending_components)"
+grep -q 'status_clock=self.reactor.monotonic' klipper/klippy/extras/k2_memory.py
+grep -q 'Deferred maintenance' state/memory-management/page_cache.py
+test -d state/clear-page-cache-after-restart
+test -d state/memory-management/disabled
+test -d state/memory-management/print-enabled
 migration_repair_component memory-management || exit 17
 test -d state/memory-management/print-enabled
 migration_mark_component_current memory-management
@@ -203,6 +228,7 @@ test "$(grep -c k2-plus-memory-idle-clear-v3 "$MIGRATION_COMPLETED")" -eq 1
 test "$(grep -c k2-plus-memory-firmware-clear-v4 "$MIGRATION_COMPLETED")" -eq 1
 test "$(grep -c k2-plus-memory-restart-handoff-v5 "$MIGRATION_COMPLETED")" -eq 1
 test "$(grep -cxF "$v6" "$MIGRATION_COMPLETED")" -eq 1
+test "$(grep -cxF "$v7" "$MIGRATION_COMPLETED")" -eq 1
 test -z "$(migration_pending_components)"
 grep -qx prior-id "$MIGRATION_COMPLETED"
 test -d state/memory-management/disabled
@@ -215,5 +241,5 @@ test -d state/memory-management/disabled
 echo prior-id > "$MIGRATION_COMPLETED"
 test -z "$(migration_pending_components)"
 if migration_repair_component memory-management; then exit 15; fi
-'''], cwd=base, env=env, capture_output=True, text=True, timeout=90)
+''', cwd=base, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

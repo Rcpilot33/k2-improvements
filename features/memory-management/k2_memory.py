@@ -184,6 +184,7 @@ class MemoryManagement:
         self.helper_ready = False
         self.idle_interval = None
         self.restart_window = None
+        self.maintenance_revision = None
         # Capture ownership during configuration, before the protected script
         # can observe readiness, finish its own clear and remove its guard.
         self.start_reason = self.printer.get_start_args().get("start_reason")
@@ -256,6 +257,7 @@ class MemoryManagement:
                 "idle_interval": self.idle_interval,
                 "restart_window": self.restart_window,
                 "restart_handoff": HANDOFF_SECONDS,
+                "maintenance_revision": self.maintenance_revision,
                 "print_buffer": self.print_buffer,
                 "monitor": bool(self.helper_ready and self.motion_available
                                 and self.worker and self.worker.is_alive()
@@ -273,9 +275,11 @@ class MemoryManagement:
             spec.loader.exec_module(helper)
             self.idle_interval = helper.INTERVAL
             self.restart_window = helper.RESTART_WINDOW
+            self.maintenance_revision = helper.MAINTENANCE_REVISION
             self.helper_ready = True
             helper.monitor(self.stop, lambda: self.quiet_since is not None,
-                           lambda: self.print_job, firmware_restart=self.standard_reset)
+                           lambda: self.print_job, firmware_restart=self.standard_reset,
+                           status_clock=self.reactor.monotonic)
         except Exception:
             logging.exception("K2 scheduled maintenance stopped")
 
