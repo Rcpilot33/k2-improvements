@@ -45,9 +45,12 @@ Flashing instructions are available [here](./firmware/README.md).
    Complete Touch calibration and run `SAVE_CONFIG`.
 6. Wait for the protected `SAVE_CONFIG` firmware restart to finish. Power-cycle
    before homing only if the restart reports an error.
-7. Tune final Z with an actual first-layer print. Touch calibration establishes
+7. [Update your slicer's machine start G-code](../../INSTALL.md#update-your-slicers-machine-start-g-code)
+   and reslice the test print so `START_PRINT` receives the chamber temperature
+   and filament type.
+8. Tune final Z with an actual first-layer print. Touch calibration establishes
    the model threshold and speed; it does not replace print-level Z tuning.
-8. The default selector and shared calibration actions are installed with
+9. The default selector and shared calibration actions are installed with
    Cartographer. Optionally enable **Cartographer plate workflow** to reveal
    selectors for separate `textured_pei`, `epoxy`, `high_temp`, and `custom`
    model pairs and add automatic slicer selection.

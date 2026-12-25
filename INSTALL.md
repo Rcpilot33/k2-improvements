@@ -2,7 +2,8 @@
 
 For a first installation, [back up the printer](#before-installation),
 [run the bootstrap for your model](#bootstrap), then [choose your probe setup](#choose-the-setup-path).
-Before printing, follow the instructions for [stock PR Touch](#stock-pr-touch-first-print-preparation)
+Before printing, [update your slicer's machine start G-code](#update-your-slicers-machine-start-g-code),
+then follow the instructions for [stock PR Touch](#stock-pr-touch-first-print-preparation)
 or [Cartographer calibration](#cartographer-mount-offsets-and-calibration).
 
 Already running K2 Improvements? Go directly to [optional extras](#optional-extras),
@@ -262,6 +263,46 @@ omits those components.
 
 Optional quality-of-life and hardware-specific features are deliberately
 excluded from the guided core installation paths.
+
+## Update your slicer's machine start G-code
+
+> [!IMPORTANT]
+> Whether you use **stock PR Touch** or **Cartographer**, update each printer
+> preset you use in **OrcaSlicer or Creality Print**, even without KAMP.
+> The printer installer can't edit the presets on your computer.
+
+The `START_PRINT` macro uses the chamber target for print preparation and the
+filament type to select the material's Z offset. A separate `M191` command
+doesn't pass the chamber target to `START_PRINT`.
+
+1. Open the printer preset for your model and nozzle. Save a user copy so
+   you can keep the original preset. Open **Machine G-code → Machine start G-code**.
+2. Choose **one** of the following options.
+   - **Standard purge and default plate settings** — Replace only the existing
+     `START_PRINT` line with the line below. Keep the quotes around the material
+     value and leave the tool selection and purge commands in place.
+
+     ```gcode
+     START_PRINT EXTRUDER_TEMP=[nozzle_temperature_initial_layer] BED_TEMP=[bed_temperature_initial_layer_single] CHAMBER_TEMP=[overall_chamber_temperature] MATERIAL="{filament_type[initial_tool]}"
+     ```
+
+   - **KAMP adaptive purge or automatic plate selection** — Replace the entire
+     **Machine start G-code** block with the template matching your slicer and
+     installed options. Choose [K2 Plus](./installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-plus),
+     [K2 Pro with OrcaSlicer](./installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-pro-orcaslicer)
+     or [K2 Pro with Creality Print](./installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-pro-creality-print).
+3. Save the preset, select it in your project and **reslice**. Existing 3MF
+   projects can retain older settings. Previously exported G-code won't change.
+4. Open the exported `.gcode` file and find the `START_PRINT` command near the
+   beginning. Check that it includes all four values. This example shows
+   the output for PLA with a 35 °C chamber target.
+
+   ```gcode
+   START_PRINT EXTRUDER_TEMP=220 BED_TEMP=50 CHAMBER_TEMP=35 MATERIAL="PLA"
+   ```
+
+Continue with [stock PR Touch](#stock-pr-touch-first-print-preparation)
+or [Cartographer calibration](#cartographer-mount-offsets-and-calibration).
 
 ## Stock PR Touch first-print preparation
 
@@ -710,4 +751,5 @@ work, enforce prerequisites, and provide clearer recovery instructions.
 - [Firmware compatibility by printer model](./README.md#validated-firmware)
 - [Bed measurement and aluminium-tape shimming](./bed_leveling)
 - [Cartographer setup and calibration](./features/cartographer/SETUP.md)
-- [Slicer `START_PRINT` setup](./features/macros/start_print/README.md)
+- [Update your slicer's machine start G-code](#update-your-slicers-machine-start-g-code)
+- [Material Z offsets and `START_PRINT`](./features/macros/start_print/README.md#slicer-setup)

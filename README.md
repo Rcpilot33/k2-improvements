@@ -20,7 +20,7 @@ calibration, and maintenance workflows for both printers.
 | What do you want to do? | Guide |
 |---|---|
 | Install K2 Improvements | [Prepare the printer](./INSTALL.md#before-installation), then [run the installer for your model](./INSTALL.md#bootstrap) |
-| Set up for a first print | [Stock PR Touch](./INSTALL.md#stock-pr-touch-first-print-preparation) or [Cartographer setup and calibration](./features/cartographer/SETUP.md) |
+| Set up for a first print | [Update your slicer's machine start G-code](./INSTALL.md#update-your-slicers-machine-start-g-code), then follow [stock PR Touch](./INSTALL.md#stock-pr-touch-first-print-preparation) or [Cartographer setup and calibration](./features/cartographer/SETUP.md). |
 | Configure OrcaSlicer or Creality Print | [Machine start, filament changes, and Fluidd layer reporting](./installer/extras/kamp-adaptive-purge/slicer-templates/README.md) |
 | Add a feature | [Optional features and their guides](#optional-features) |
 | Update an existing printer | [Update the installer](./INSTALL.md#updating) or [back up and restore settings around a firmware OTA](./INSTALL.md#recover-after-a-firmware-ota) |
@@ -148,6 +148,11 @@ the same migration is not repeatedly offered. A factory reset clears this
 update-tracker state.
 
 ## Before the first print
+
+> [!IMPORTANT]
+> **Both probe setups** — [Update your slicer's machine start G-code](./INSTALL.md#update-your-slicers-machine-start-g-code)
+> and reslice so `START_PRINT` receives the chamber temperature and filament
+> type. This step applies with or without KAMP.
 
 ### Stock PR Touch
 
