@@ -61,6 +61,23 @@ operations are destructive.
 For the most predictable installation, start with freshly installed firmware
 or a factory-reset stock printer.
 
+#### Multiple CFS units
+
+> [!WARNING]
+> A Creality factory reset can change CFS unit numbers even if the cables
+> stay in place. For example, selecting **1A** after a reset may feed from
+> the unit previously numbered **2**.
+>
+> Before resetting, record each physical unit's number and the spools in
+> its slots. After setup, compare the touchscreen's slot assignments with
+> the physical spools. Check the slicer's mapping before your first print.
+
+If you want a particular unit to be CFS 1, you can try completing initial
+setup with only that unit connected. Power off the printer before disconnecting
+or reconnecting CFS cables. Verify the numbers again with all units connected.
+
+#### Reset over SSH
+
 Creality's standard reset can be triggered over SSH:
 
 ```sh
@@ -621,6 +638,11 @@ over 1 MiB to `k2-installer.log.1`. For an error in the separately
 downloaded bootstrap, capture the SSH output.
 
 ## Factory reset and cleanup
+
+> [!WARNING]
+> If you have [multiple CFS units](#multiple-cfs-units), record their numbers
+> before either reset. Verify them on the touchscreen afterward, even if you
+> left the cables in place.
 
 **Maintenance and recovery → Factory reset and cleanup tools** offers a dry
 run and two separately confirmed destructive reset paths:

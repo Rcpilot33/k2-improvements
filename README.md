@@ -69,6 +69,12 @@ or a factory-reset stock printer. Back up the printer configuration, custom
 macros, saved meshes, calibration data, and anything else you want to keep
 before resetting it.
 
+> [!WARNING]
+> **Multiple CFS units** — A factory reset can swap unit numbers even if the
+> cables stay in place. Record which physical unit is CFS 1, CFS 2 and so on
+> before resetting. After setup, verify the [CFS assignments](./INSTALL.md#multiple-cfs-units)
+> on the touchscreen before sending your first print.
+
 Creality's standard factory reset can be requested from an existing root SSH
 session with this command:
 
