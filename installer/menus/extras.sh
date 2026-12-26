@@ -470,10 +470,9 @@ install_extra() {
         case "$req" in
             is_cartographer)
                 printf '  This extra requires Cartographer to be installed first.\n'
-                printf '  On a fresh K2 Plus, install Cartographer via:\n\n'
+                printf '  Install Cartographer from either menu path.\n\n'
                 printf '    - Install or change setup -> Cartographer setup\n'
-                printf '    - Maintenance -> Core component installer -> cartographer\n'
-                printf '    - Or Jacob10383'"'"'s original gimme-the-jamin.sh\n\n'
+                printf '    - Maintenance -> Core component installer -> cartographer\n\n'
                 printf '  Once Cartographer is installed and Klipper has restarted with the\n'
                 printf '  new config, this extra will become available.\n\n'
                 ;;
