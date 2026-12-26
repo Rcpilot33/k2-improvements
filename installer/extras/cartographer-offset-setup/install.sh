@@ -1,7 +1,7 @@
 #!/bin/sh
 # Switch Cartographer mount offsets without modifying cartographer.cfg.
 #
-# cartographer.cfg remains the Jamin/default baseline. JimmyV profile values are
+# cartographer.cfg remains the Stranula/default baseline. JimmyV profile values are
 # written to custom/overrides.cfg, which is included later and therefore wins.
 
 set -eu
@@ -64,7 +64,7 @@ elif [ "$CURRENT_Y" = "12" ] && { [ "$CURRENT_MESH_MIN" = "5, 12" ] || [ "$CURRE
 elif [ "$CURRENT_Y" = "17" ] && { [ "$CURRENT_MESH_MIN" = "5, 17" ] || [ "$CURRENT_MESH_MIN" = "5, 11" ]; } && [ "$CURRENT_MESH_MAX" = "$JIMMYV_MESH_MAX" ]; then
     CURRENT_PROFILE="JimmyV final back-mount with 3DO camera"
 elif [ -z "$CURRENT_Y" ] && [ -z "$CURRENT_MESH_MIN" ] && [ -z "$CURRENT_MESH_MAX" ]; then
-    CURRENT_PROFILE="Jamin/default (cartographer.cfg baseline)"
+    CURRENT_PROFILE="Stranula/default (cartographer.cfg baseline)"
 else
     CURRENT_PROFILE="custom/mixed overrides"
 fi
@@ -74,7 +74,7 @@ echo "=== Cartographer mount setup ==="
 echo
 echo "Current profile: $CURRENT_PROFILE"
 echo
-echo "Jamin/default baseline from cartographer.cfg:"
+echo "Stranula/default baseline from cartographer.cfg:"
 echo "  x_offset:         ${CARTO_X:-not set}"
 echo "  y_offset:         ${CARTO_Y:-not set}"
 echo "  mesh_min:         ${CARTO_MESH_MIN:-not set}"
@@ -87,7 +87,7 @@ echo "  position_endstop: $STOCK_ENDSTOP"
 echo "  position_min:     $STOCK_MIN"
 echo
 echo "Pick your mount:"
-echo "  1. Jamin/default - remove mount overrides and use cartographer.cfg"
+echo "  1. Stranula/default - remove mount overrides and use cartographer.cfg"
 echo "  2. JimmyV legacy UNTESTED       - y=36, mesh=5,36 to $JIMMYV_MESH_MAX"
 echo "  3. JimmyV final no 3DO          - y=12, mesh=5,12 to $JIMMYV_MESH_MAX"
 echo "  4. JimmyV final 3DO             - y=17, mesh=5,17 to $JIMMYV_MESH_MAX"
@@ -98,7 +98,7 @@ printf 'Choose: '
 read -r choice
 
 case "$choice" in
-    1) PROFILE=jamin; LABEL='Jamin/default' ;;
+    1) PROFILE=stranula; LABEL='Stranula/default' ;;
     2) PROFILE=jimmyv_legacy; LABEL='JimmyV legacy back-mount' ;;
     3) PROFILE=jimmyv_final_12; LABEL='JimmyV final back-mount without 3DO camera' ;;
     4) PROFILE=jimmyv_final_17; LABEL='JimmyV final back-mount with 3DO camera' ;;
@@ -205,7 +205,7 @@ awk -v profile="$PROFILE" -v front_travel="$FRONT_TRAVEL" -v stock_endstop="$STO
     -v custom_mesh_min="$CUSTOM_MESH_MIN" -v custom_mesh_max="$CUSTOM_MESH_MAX" \
     -v custom_stepper="$CUSTOM_STEPPER" '
 function emit_values(section) {
-    if (profile == "jamin") return
+    if (profile == "stranula") return
     if (profile == "jimmyv_legacy" && section == "[cartographer]") {
         print "# cartographer-offset-setup: JimmyV legacy mount"
         print "y_offset: 36"
@@ -267,7 +267,7 @@ function is_managed_key(section, line) {
 is_managed_key(section, $0) { next }
 { print }
 END {
-    if (profile != "jamin") {
+    if (profile != "stranula") {
         if (!("[cartographer]" in seen)) {
             print ""
             print "[cartographer]"
@@ -294,7 +294,7 @@ END {
 
 # If a JimmyV profile caused these sections to be created, do not leave empty section
 # headers behind when switching back to the baseline profile.
-if [ "$PROFILE" = "jamin" ] || { [ "$PROFILE" = "custom" ] && [ "$CUSTOM_STEPPER" = "baseline" ]; }; then
+if [ "$PROFILE" = "stranula" ] || { [ "$PROFILE" = "custom" ] && [ "$CUSTOM_STEPPER" = "baseline" ]; }; then
     CLEAN_CFG="${NEW_CFG}.clean"
     awk '
     function flush_section() {
