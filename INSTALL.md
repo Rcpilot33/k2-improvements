@@ -167,7 +167,8 @@ Skip this section when keeping stock PR Touch.
 Complete the stock Creality setup first. Then:
 
 1. Power off the printer.
-2. Install the correct Cartographer mount. The Jamin mount uses Y-homing spacers.
+2. Install the correct Cartographer mount. The default
+   [Stranula mount](https://www.printables.com/model/1198696-k2-plus-cartographer-mount-shroud-and-spacers) uses Y-homing spacers.
    JimmyV mounts use no spacers.
 3. Install the wiring and USB connection.
 4. Confirm whether the probe is Cartographer V3 or V4.
@@ -386,7 +387,7 @@ also fails. Read the complete
 
 The installer offers a mount picker after the automated Cartographer steps:
 
-- **Jamin:** tested on printer hardware
+- **Stranula (default)** uses Y-homing spacers and has been tested on the Plus and Pro
 - **JimmyV legacy:** untested; retains the documented 36 mm back-mount profile
 - **JimmyV final without 3DO camera:** uses the published 12 mm profile
 - **JimmyV final with 3DO camera:** uses the published 17 mm profile
@@ -410,7 +411,7 @@ and recovery**.
 
 | Extra | Purpose |
 |---|---|
-| [Cartographer offset setup](./installer/extras/cartographer-offset-setup/README.md) | Select Jamin, JimmyV legacy/final, or custom offsets; requires Cartographer. |
+| [Cartographer offset setup](./installer/extras/cartographer-offset-setup/README.md) | Choose Stranula, JimmyV legacy/final, or custom offsets for Cartographer. |
 | Cartographer plate workflow ([macros](./installer/extras/cartographer-macros/README.md), [automatic selection](./installer/extras/surface-selection-wrapper/README.md)) | Reveals the four named plate selectors and installs slicer-driven surface selection; the default selector and shared actions are installed with Cartographer. |
 | [Global Carto Touch Z Offsets](./installer/extras/global-touch-offsets/README.md) | Adds a live editor for saved Cartographer Touch-model `z_offset` values; requires the combined Rcpilot33 Fluidd build. |
 | [Remove legacy Axis Twist](./installer/extras/axis-twist-removal/README.md) | Manual Extras action shown only when ATC is detected; never included in Apply all updates. Backs up ATC files/calibration, restores the firmware-matched stock probe, preserves Cartographer XY offsets, and performs the protected restart. The option disappears after removal. Re-mesh and recheck Z offsets afterward. |

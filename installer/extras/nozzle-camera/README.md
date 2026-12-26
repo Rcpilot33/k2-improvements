@@ -54,7 +54,7 @@ again to start another 10-minute viewing period.
 - Removal keeps recovery backups, shared shell-command support, and ffmpeg.
   Unfamiliar or modified camera files are not automatically deleted. Remove
   any manually added stock-camera entry from Fluidd's camera settings yourself.
-- Switching back to Jamin/default makes the extra available again, but does
+- Switching back to Stranula/default makes the extra available again, but does
   not reinstall it automatically. Refit the factory camera before reinstalling.
 - For camera-dependent AI and persistent power when Cartographer uses that
   connector, configure **JimmyV AI / nozzle USB power protection** separately.

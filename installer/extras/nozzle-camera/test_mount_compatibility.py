@@ -95,7 +95,7 @@ esac
             result = self.run_shell('. "$INSTALLER_DIR/scripts/stock_nozzle_camera.sh"; stock_nozzle_camera_available')
             self.assertEqual(result.returncode, 1)
 
-    def test_jamin_and_explicit_custom_mounts_remain_available(self):
+    def test_stranula_and_explicit_custom_mounts_remain_available(self):
         for value in ("", "[cartographer]\n# cartographer-offset-setup: custom mount\ny_offset: 12\n"):
             self.overrides.write_text(value)
             result = self.run_shell('. "$INSTALLER_DIR/scripts/stock_nozzle_camera.sh"; stock_nozzle_camera_available')
