@@ -608,18 +608,6 @@ printer because Creality's build contains vendor-specific interfaces.
 See the [XS3002 recovery entry in the FAQ](./FAQ.md) for diagnostic commands,
 the confirmed failure sequence, and the validated recovery.
 
-## Legacy entry points
-
-The K2 Pro uses `menu.sh`. The K2 Plus also accepts these legacy entry points.
-
-```sh
-sh /mnt/UDISK/root/k2-improvements/gimme-the-jamin.sh
-sh /mnt/UDISK/root/k2-improvements/no-carto.sh
-```
-
-The menu paths are recommended because they report status, skip completed
-work, enforce prerequisites, and provide clearer recovery instructions.
-
 ## Additional help
 
 - [FAQ and troubleshooting](./FAQ.md)

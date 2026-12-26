@@ -88,7 +88,15 @@ class RepositoryRefreshTests(unittest.TestCase):
             remote, seed = self.make_remote(root)
             checkout = root / "checkout"
             recovery = root / "recovery"
+            retired = ("no-carto.sh", "gimme-the-jamin.sh")
+            for name in (*retired, "menu.sh"):
+                (seed / name).write_text("#!/bin/sh\n")
+            self.git_run("add", *retired, "menu.sh", cwd=seed)
+            self.commit_file(seed, "one\n", "old setup scripts")
+            self.git_run("push", cwd=seed)
             self.git_run("clone", "--branch", "main", str(remote), str(checkout))
+            (checkout / "settings").write_text("keep")
+            self.git_run("rm", *retired, cwd=seed)
             self.commit_file(seed, "two\n", "forward")
             self.git_run("push", cwd=seed)
 
@@ -96,6 +104,10 @@ class RepositoryRefreshTests(unittest.TestCase):
 
             self.assertIn("Fast-forward", output)
             self.assertEqual((checkout / "tracked.txt").read_text(), "two\n")
+            self.assertTrue((checkout / "menu.sh").is_file())
+            for name in retired:
+                self.assertFalse((checkout / name).exists())
+            self.assertEqual((checkout / "settings").read_text(), "keep")
             self.assertFalse(recovery.exists())
 
     def test_switch_from_single_branch_keeps_current_checkout_and_backup(self):

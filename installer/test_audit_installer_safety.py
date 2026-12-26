@@ -108,13 +108,14 @@ printf 'unreachable\\n'
         for path in ("/bin", "/etc", "/lib", "/sbin", "/usr", "/var"):
             self.assertIn(path, source)
 
-    def test_legacy_setup_markers_are_unique_per_run(self):
+    def test_retired_setup_scripts_are_absent_from_checkout_and_instructions(self):
+        instructions = [ROOT / filename for filename in ("README.md", "INSTALL.md", "FAQ.md")]
+        instructions.extend((ROOT / "installer/menus").glob("*.sh"))
         for name in ("no-carto.sh", "gimme-the-jamin.sh"):
-            source = (ROOT / name).read_text(encoding="utf-8")
-            with self.subTest(name=name):
-                self.assertIn("mktemp -d", source)
-                self.assertIn("$RUN_MARKERS/${FEATURE}", source)
-                self.assertNotIn("/tmp/${FEATURE}", source)
+            self.assertFalse((ROOT / name).exists(), name)
+            for path in instructions:
+                with self.subTest(name=name, path=path):
+                    self.assertNotIn(name, path.read_text(encoding="utf-8"))
 
     def test_prtouch_cleanup_removes_the_entire_saved_section(self):
         source = (
