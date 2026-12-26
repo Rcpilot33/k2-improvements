@@ -85,6 +85,32 @@ class MountActivationTests(unittest.TestCase):
         result.stderr = result.stderr.decode()
         return result
 
+    def test_default_picker_credits_stranula_without_rewriting_existing_settings(self):
+        result = self.run_picker("1\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Current profile: Stranula/default", result.stdout)
+        self.assertIn("1. Stranula/default", result.stdout)
+        self.assertIn("Stranula/default is already configured - no change", result.stdout)
+        self.assertEqual(self.overrides.read_text(), self.original)
+        self.assertFalse(self.restart_log.exists())
+
+    def test_offset_label_uses_effective_settings_after_installer_update(self):
+        script = ROOT / "installer/detect/features.sh"
+
+        def label():
+            return subprocess.check_output(
+                [BASH, "-c", '. "$1" && detect_carto_offset_label', "test", script.as_posix()],
+                env=dict(os.environ, PRINTER_CFG_DIR=self.custom.parent.as_posix()),
+                text=True,
+            ).strip()
+
+        self.assertEqual(label(), "Stranula (x=0 y=-15)")
+        for y, expected in ((12, "JimmyV final no 3DO"), (7, "custom")):
+            self.overrides.write_text(self.original + f"[cartographer]\ny_offset: {y}\n")
+            self.assertEqual(label(), f"{expected} (x=0 y={y})")
+        (self.custom / "cartographer.cfg").unlink()
+        self.assertEqual(label(), "(no cartographer)")
+
     def test_changed_profile_restarts_once_and_preserves_other_settings(self):
         result = self.run_picker()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -97,7 +123,7 @@ class MountActivationTests(unittest.TestCase):
         self.assertEqual((self.custom / "cartographer.cfg").read_text(), self.baseline)
         self.assertEqual(len(list(self.custom.glob("overrides.cfg.before-cartographer-offset-*"))), 1)
 
-    def test_pro_mount_limits_and_return_to_jamin(self):
+    def test_pro_mount_limits_and_return_to_stranula(self):
         # Exercise the managed baseline render used before the mount picker.
         carto = ROOT / "features/cartographer"
         script = ('get_sn_mac.sh() { echo F012; }\n. "$1/mesh_limits.sh" && '
@@ -127,6 +153,7 @@ class MountActivationTests(unittest.TestCase):
             self.assertIn(f"mesh_min: 5, {y}\n", saved)
         result = self.run_picker("1\n", TEST_PRINTER_MODEL="F012")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("applied Stranula/default", result.stdout)
         self.assertNotIn("mesh_max:", self.overrides.read_text())
         self.assertNotIn("[stepper_y]", self.overrides.read_text())
         self.assertEqual((self.custom / "cartographer.cfg").read_text(), baseline)
@@ -154,7 +181,7 @@ class MountActivationTests(unittest.TestCase):
         self.assertNotIn('mesh_front_travel:', self.overrides.read_text())
         self.assertIn('mesh_min: 5, 12', self.overrides.read_text())
 
-    def test_disable_or_switch_to_jamin_removes_opt_in(self):
+    def test_disable_or_switch_to_stranula_removes_opt_in(self):
         for choice in ('3\nn\n', '1\n'):
             with self.subTest(choice=choice):
                 self.assertEqual(self.run_picker('3\ny\n').returncode, 0)

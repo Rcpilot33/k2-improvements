@@ -169,9 +169,10 @@ For the single-Z K2 Pro, use the stock-probe Pro sequence in the
 
 ### Cartographer
 
-Select the profile that matches the physical mount. The printer-tested Jamin
-profile uses Y-homing spacers. JimmyV mounts use no spacers. The final JimmyV
-profiles use a 12 mm Y offset without the 3DO nozzle camera and 17 mm with it.
+Select the profile that matches the physical mount. The default Stranula
+mount uses Y-homing spacers and has been tested on both the Plus and Pro.
+JimmyV mounts use no spacers. The final JimmyV profiles use a 12 mm Y offset
+without the 3DO nozzle camera and 17 mm with it.
 The legacy JimmyV profile is **untested**. Custom offsets are supported.
 
 The Cartographer installer changes the untouched stock `19,19` probe count to
@@ -246,7 +247,8 @@ replacement hardware is fitted. Run any required calibration after activation.
 Additional acknowledgements:
 
 - [@Guilouz](https://github.com/Guilouz)
-- [@stranula](https://github.com/stranula)
+- [Stranula](https://github.com/stranula) designed the default Cartographer
+  mount and hosts the [mount, shroud and spacers](https://www.printables.com/model/1198696-k2-plus-cartographer-mount-shroud-and-spacers) on Printables.
 - [@juliosueiras](https://github.com/juliosueiras)
 - [Moonraker](https://github.com/Arksine/moonraker)
 - [Klipper](https://github.com/Klipper3d/klipper)

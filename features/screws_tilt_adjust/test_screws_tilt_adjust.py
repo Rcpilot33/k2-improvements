@@ -81,7 +81,7 @@ class SafeProbeCoordinateTests(unittest.TestCase):
             MODULE.calculate_safe_probe_coordinate(28., 0., 352., 0.),
             28.)
 
-    def test_jamin_offset_keeps_reachable_physical_screw_coordinate(self):
+    def test_stranula_offset_keeps_reachable_physical_screw_coordinate(self):
         probe_y = MODULE.calculate_safe_probe_coordinate(
             28., 0., 352., -15.)
         self.assertEqual(probe_y, 28.)

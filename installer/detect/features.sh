@@ -346,7 +346,7 @@ detect_carto_offset_label() {
         [ -n "$override_y" ] && y="$override_y"
     fi
     case "${x:-?} ${y:-?}" in
-        "0 -15") echo "Jamin (x=0 y=-15)" ;;
+        "0 -15") echo "Stranula (x=0 y=-15)" ;;
         "0 36")  echo "JimmyV legacy (x=0 y=36)" ;;
         "0 12")  echo "JimmyV final no 3DO (x=0 y=12)" ;;
         "0 17")  echo "JimmyV final 3DO (x=0 y=17)" ;;
