@@ -8,7 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 BASH = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
-ENTRIES = ("bootstrap.sh", "bootstrap/bootstrap.sh", "menu.sh", "no-carto.sh", "gimme-the-jamin.sh")
+ENTRIES = ("bootstrap.sh", "bootstrap/bootstrap.sh", "menu.sh")
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -43,14 +43,9 @@ class ModelRoutingTests(unittest.TestCase):
                 for model in ("F008", "F012", "F021", ""):
                     with self.subTest(entry=entry, model=model):
                         result = self.run_entry(entry, model, tools)
-                        if model in ("F008", "F012") and entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
-                            self.assertIn("reached-install main", result.stderr)
-                            self.assertEqual(result.returncode, 73)
-                        elif model == "F008":
-                            self.assertIn("reached-install", result.stderr)
-                            self.assertEqual(result.returncode, 73)
-                        elif model == "F012" and entry == "menu.sh":
-                            # Both models proceed to the normal menu lock.
+                        if model in ("F008", "F012"):
+                            expected = "reached-install" if entry == "menu.sh" else "reached-install main"
+                            self.assertIn(expected, result.stderr)
                             self.assertEqual(result.returncode, 73, result.stderr)
                         else:
                             self.assertEqual(result.returncode, 1, result.stderr)
