@@ -10,6 +10,8 @@ ota_firmware_repair_supported() {
         F008:*.*.*.*.*) return 1 ;;
         F008:1.1.*.*) printer_fw_at_least "$2" 1.1.3.13 && printer_fw_at_least 1.1.8.0 "$2" ;;
         F012:1.1.5.5|F012:1.1.8.3|F021:1.1.5.5|F021:1.1.8.3) return 0 ;;
+        F012:1.1.8.9|F012:1.1.8.16|F021:1.1.8.9|F021:1.1.8.16)
+            check_firmware_profile "$1" "$2" ;;
         *) return 1 ;;
     esac
 }
@@ -263,6 +265,7 @@ ota_review() (
     fw=$(detect_installed_firmware)
     printf 'Reviewing local setup. Installed firmware: %s, saved baseline: %s\n' \
         "${fw:-unknown}" "$(ota_baseline_firmware || echo 'none')"
+    check_firmware_profile "${K2_PRINTER_MODEL:-}" "$fw" || return 1
     if ! ota_bootstrap_check; then
         confirm 'Repair bootstrap prerequisites first?' && migration_require_idle && ota_repair_bootstrap || return 1
     fi

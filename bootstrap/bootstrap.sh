@@ -53,6 +53,19 @@ if [ "$MODEL" = F012 ]; then
     esac
 fi
 
+if [ "$MODEL" = F021 ]; then
+    # The standalone bootstrap downloads this file alongside the script.
+    if [ "$CURDIR" != /tmp/bootstrap ] && [ -f "$CURDIR/../installer/detect/printer_fw.sh" ]; then
+        . "$CURDIR/../installer/detect/printer_fw.sh"
+    elif [ -f "$CURDIR/printer_fw.sh" ]; then
+        . "$CURDIR/printer_fw.sh"
+    else
+        echo 'Missing printer profile check. Download the latest K2 Standard bootstrap.' >&2
+        exit 1
+    fi
+    check_firmware_profile "$MODEL" "$(detect_installed_firmware)" || exit 1
+fi
+
 # Run install script from Entware if needed
 . "$CURDIR/prerequisites.sh"
 if bootstrap_entware_ready "$CURDIR"; then

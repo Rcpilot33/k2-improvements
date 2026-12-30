@@ -73,6 +73,13 @@ set -u
 . installer/menus/update.sh
 . installer/menus/ota_review.sh
 detect_installed_firmware() { echo "$FW"; }
+get_sn_mac.sh() {
+    case "$1" in
+        board) echo "$BOARD"; return "${BOARD_STATUS:-0}" ;;
+        structure_version) echo "$STRUCTURE"; return "${STRUCTURE_STATUS:-0}" ;;
+        *) return 1 ;;
+    esac
+}
 ota_bootstrap_check() { return 0; }
 has_cartographer_configuration() { return 1; }
 is_start_print_fast_stop_eligible() { return 1; }
@@ -80,7 +87,8 @@ ota_component_ready() { return 0; }
 python3() { return "$RUNTIME_STATUS"; }
 """
         environment = dict(os.environ, MIGRATION_STATE_DIR=self.state.as_posix(),
-                           FW="1.1.8.0", K2_PRINTER_MODEL="F008", RUNTIME_STATUS="0")
+                           FW="1.1.8.0", K2_PRINTER_MODEL="F008", RUNTIME_STATUS="0",
+                           BOARD="CR0CN200400C10", STRUCTURE="0")
         environment.update(env)
         result = subprocess.run([BASH, "-c", setup + script], cwd=ROOT, env=environment,
                                 input=stdin.encode(), capture_output=True, timeout=15)
@@ -112,6 +120,10 @@ ota_review
         original = self.snapshot.read_bytes()
         repaired = self.state / "repaired"
         for model, fw, allowed in (
+            ("F021", "1.1.8.9", True), ("F021", "1.1.8.16", True),
+            ("F012", "1.1.8.9", True), ("F012", "1.1.8.16", True),
+            ("F008", "1.1.8.9", False), ("F008", "1.1.8.16", False),
+            ("F021", "1.1.8.10", False), ("F012", "1.1.8.16-beta", False),
             ("F021", "1.1.8.3", True), ("F021", "1.1.5.5", True), ("F021", "9.9.9", False),
             ("F012", "1.1.8.3", True), ("F012", "1.1.5.5", True),
             ("F008", "1.1.5.5", True), ("F008", "1.1.8.0", True),
@@ -132,6 +144,95 @@ ota_review
                 self.assertEqual(repaired.exists(), allowed)
                 if not allowed:
                     self.assertEqual(self.snapshot.read_bytes(), original)
+
+    def test_new_profiles_checked_before_settings_repair_or_restart(self):
+        original = self.snapshot.read_bytes()
+        archive = self.state / "settings-stock-probe.zip"
+        archive.write_bytes(b"saved")
+        marker = self.state / "settings-restart-pending"
+        marker.touch()
+        script = """
+ota_settings() { echo unexpected-settings; }
+migration_require_idle() { return 0; }
+sh() { echo unexpected-restart; }
+ota_review
+"""
+        for fw in ("1.1.8.9", "1.1.8.16"):
+            for model in ("F021", "F012"):
+                cases = [dict(BOARD=""), dict(BOARD="CR0CN240319C13"), dict(BOARD_STATUS="1")]
+                if model == "F021":
+                    cases.extend(dict(STRUCTURE=value) for value in ("1", "2", "", "00", "unknown"))
+                    cases.append(dict(STRUCTURE_STATUS="1"))
+                for fields in cases:
+                    with self.subTest(fw=fw, model=model, fields=fields):
+                        result = self.shell(script, K2_PRINTER_MODEL=model, FW=fw, **fields)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertNotIn("unexpected-", result.stdout)
+                        self.assertEqual(self.snapshot.read_bytes(), original)
+                        self.assertTrue(marker.exists())
+                        self.assertEqual(archive.read_bytes(), b"saved")
+            pro = self.shell('ota_firmware_repair_supported F012 "$FW"', FW=fw, STRUCTURE_STATUS="1")
+            self.assertEqual(pro.returncode, 0, pro.stderr)
+
+    def test_standard_cartographer_ota_retry_with_completed_migrations(self):
+        original = (b"firmware=1.1.8.3\nmodel=K2 Standard\nsetup=cartographer\nstate=captured\n"
+                    b"option=kamp-adaptive-purge\noption=nozzle-camera\noption=r3men-bed\n"
+                    b"option=nozzle-usb-cartographer\noption=global-prtouch-offsets\n")
+        self.snapshot.write_bytes(original)
+        marker = self.state / "settings-restart-pending"
+        marker.touch()
+        archive = self.state / "settings-cartographer.zip"
+        archive.write_bytes(b"saved")
+        completed = self.state / "completed-migrations"
+        catalog = (ROOT / "installer/migrations/catalog.sh").read_text().splitlines()
+        installed = {"cartographer", "save-config-restart", "virtual-sdcard-guard"}
+        rows = (line.split("|", 2) for line in catalog if "|" in line)
+        completed.write_bytes("".join(mid + "\n" for mid, component, _ in rows if component in installed).encode())
+        before = completed.read_bytes()
+        script = """
+INSTALLER_DIR=$PWD
+. installer/migrations/catalog.sh
+has_cartographer_configuration() { return 0; }
+ota_settings() { [ "$1" = check ]; }
+ota_component_ready() {
+    case "$1" in
+        cartographer) [ -f "$MIGRATION_STATE_DIR/ready" ] ;;
+        *) return 0 ;;
+    esac
+}
+extra_line() { :; }
+confirm() { return 0; }
+migration_require_idle() { return 0; }
+migration_component_applicable() { return 0; }
+migration_component_installed() { ota_component_ready "$1"; }
+migration_reconcile_fluidd_layout() { return 0; }
+migration_repair_component() { echo "repair $1"; [ "$1" = cartographer ]; }
+sh() {
+    echo "restart ${1##*/}"
+    [ "$RESTART" = ok ] && touch "$MIGRATION_STATE_DIR/ready"
+}
+ota_review
+"""
+        env = dict(FW="1.1.8.16", K2_PRINTER_MODEL="F021")
+        failed = self.shell(script, RESTART="failed", **env)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("final protected restart failed", failed.stderr)
+        self.assertEqual(self.snapshot.read_bytes(), original)
+        self.assertTrue(marker.exists())
+        self.assertEqual(completed.read_bytes(), before)
+        result = self.shell(script, RESTART="ok", **env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("repair cartographer", result.stdout)
+        self.assertEqual(result.stdout.count("restart klippy_code_restart.sh"), 1)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.snapshot.read_text().splitlines(), [
+            "firmware=1.1.8.16", "model=K2 Standard", "setup=cartographer",
+            "state=verified", "option=kamp-adaptive-purge"])
+        again = self.shell(script, RESTART="failed", **env)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("repair cartographer", again.stdout)
+        self.assertEqual(completed.read_bytes(), before)
+        self.assertEqual(archive.read_bytes(), b"saved")
 
     def test_erased_option_stays_in_repair_plan_after_failure(self):
         original = self.snapshot.read_bytes()
@@ -339,6 +440,19 @@ menu_update_installer
                 self.assertEqual(result.returncode, 0, result.stderr)
                 actions = [line.split("ACTION ")[1] for line in result.stdout.splitlines() if "ACTION " in line]
                 self.assertEqual(actions, [action])
+
+    def test_standard_files_only_update_preserves_pending_review(self):
+        original = self.snapshot.read_bytes()
+        result = self.shell("""
+clear() { :; }
+migration_pull_installer() { echo "pull review=$1"; }
+menu_review_setup() { echo unexpected-review; }
+menu_update_installer
+""", "3\ny\n0\n", FW="1.1.8.16", K2_PRINTER_MODEL="F021")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("pull review=no", result.stdout)
+        self.assertNotIn("unexpected-review", result.stdout)
+        self.assertEqual(self.snapshot.read_bytes(), original)
 
     def test_preflight_rechecks_repair_and_denies_changes_during_print(self):
         script = """

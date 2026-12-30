@@ -64,6 +64,10 @@ insert a separate Creality-controlled bed-stabilization delay before
 
 Use the firmware image for your printer model. Both models have a release numbered `1.1.5.5`.
 
+This branch also includes [OTA recovery testing](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816)
+for `1.1.8.9` and `1.1.8.16` on board `CR0CN200400C10` with the K2 Standard
+(F021, structure 0) or K2 Pro (F012). Physical validation is pending.
+
 ## Quick start
 
 ### Recommended clean starting point

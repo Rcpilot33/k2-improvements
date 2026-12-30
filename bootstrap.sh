@@ -79,6 +79,9 @@ PY
 }
 
 download "$BASE_URL/bootstrap/bootstrap.sh" "$BOOTSTRAP_DIR/bootstrap.sh"
+if [ "$MODEL" = F021 ]; then
+    download "$BASE_URL/installer/detect/printer_fw.sh" "$BOOTSTRAP_DIR/printer_fw.sh"
+fi
 download "$BASE_URL/bootstrap/prerequisites.sh" "$BOOTSTRAP_DIR/prerequisites.sh"
 download "$BASE_URL/bootstrap/repository-refresh.sh" "$BOOTSTRAP_DIR/repository-refresh.sh"
 download "$BASE_URL/bootstrap/entware/install.sh" "$BOOTSTRAP_DIR/entware/install.sh"

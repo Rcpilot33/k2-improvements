@@ -50,6 +50,10 @@ On the K2 Plus, the installer is expected to work from `1.1.3.13` through
 throughout that range. For a new Plus installation, choose `1.1.5.2` or later
 within the range for the stock firmware fixes introduced in `1.1.5.2`.
 On the Pro, OTA review offers these repairs on `1.1.5.5` and `1.1.8.3`.
+On this test branch, OTA review also allows `1.1.8.9` and `1.1.8.16` on
+board `CR0CN200400C10` for the Pro (F012) and Standard (F021, structure 0).
+These additions have been checked offline. See the
+[Standard recovery steps](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816).
 See [firmware compatibility by model](./README.md#validated-firmware).
 
 ## Before installation
@@ -455,7 +459,9 @@ installation does not inherit the previous installation's migration state.
 
 ### Recover after a firmware OTA
 
-After a firmware OTA on a configured K2 Plus or Pro, open the existing installer.
+After a firmware OTA, open the existing installer. If the menu already flags
+a firmware change and needs a newer installer, use **6 → 3, Update installer
+files only**, then **6 → 1** after the menu reloads.
 Before the menus open, it checks the Entware packages and tools, SFTP, PATH,
 boot links, root home, printer directories and installer checkout. It offers
 to repair missing prerequisites. If the checkout itself cannot launch, rerun

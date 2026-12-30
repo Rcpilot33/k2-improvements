@@ -7,6 +7,10 @@ Use firmware intended for the exact printer. The K2 SE is outside this test.
 ## Install over SSH
 
 With the printer idle, run `get_sn_mac.sh model`. Continue only if it prints `F021`.
+On `1.1.8.9` and `1.1.8.16`, also check that `get_sn_mac.sh board` prints
+`CR0CN200400C10` and `get_sn_mac.sh structure_version` prints `0`.
+Structures 1 and 2 use different factory profiles. The installer blocks setup
+and repairs if it cannot verify the base profile on these releases.
 Run the following as root.
 
 ```sh
@@ -71,6 +75,24 @@ For the fixed purge, apply the **Macros** update before using the new
 [Standard start templates](installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-standard-f021).
 Replace the machine start block in saved slicer presets and reslice. Earlier
 fixed-purge exports keep their original coordinates. KAMP presets still use `LINE_PURGE`.
+
+### Recover after an OTA to 1.1.8.9 or 1.1.8.16
+
+The installer supports a supervised recovery test with either probe on the
+original Standard hardware above. Both releases have been checked offline.
+
+1. Before the OTA, use **6 → 5** to save the setup. If the OTA already ran,
+   keep your existing backups and skip this step.
+2. With the printer idle, choose **6 → 3, Update installer files only**.
+   Confirm the update and let the menu reload on `K2-standard-support`.
+3. Choose **6 → 1, Review installed setup and firmware change**. Check the
+   probe setup, settings differences and proposed repairs. If you already
+   restored settings, continue the same review. Let the installer handle
+   the protected restart.
+4. Wait for the installer to verify the setup on the new firmware before
+   homing or printing. If verification fails, keep the backup and save
+   `/mnt/UDISK/printer_data/logs/k2-installer.log`. After addressing the
+   failure, retry **6 → 1**.
 
 ### Cancel from Fluidd
 

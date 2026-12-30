@@ -14,13 +14,17 @@ ENTRIES = ("bootstrap.sh", "bootstrap/bootstrap.sh", "menu.sh", "no-carto.sh", "
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
 class ModelRoutingTests(unittest.TestCase):
-    def run_entry(self, entry, model, tools, *args, branch=""):
+    def run_entry(self, entry, model, tools, *args, branch="", structure="0", board="CR0CN200400C10"):
         # Stop at the first install operation. Exercise the real entry script,
         # including its relative paths, without running an install on this host.
         harness = """
         PATH="$(cd "$TOOLS" && pwd):/usr/bin:$PATH"
         get_sn_mac.sh() {
-            if [ "$1" = model ]; then printf '%s\\n' "$MODEL"; else echo test-board; fi
+            case "$1" in
+                model) echo "$MODEL" ;;
+                board) echo "$BOARD" ;;
+                structure_version) echo "$STRUCTURE" ;;
+            esac
         }
         exec 3>&2
         stop_install() { echo "reached-install ${BRANCH:-}" >&3; exit 73; }
@@ -33,7 +37,8 @@ class ModelRoutingTests(unittest.TestCase):
         """
         return subprocess.run(
             [BASH, "-c", harness, (ROOT / entry).as_posix(), *args],
-            env=dict(os.environ, MODEL=model, TOOLS=tools.as_posix(), K2_BRANCH=branch),
+            env=dict(os.environ, MODEL=model, TOOLS=tools.as_posix(), K2_BRANCH=branch,
+                     STRUCTURE=structure, BOARD=board),
             capture_output=True, text=True, timeout=10, cwd=ROOT,
         )
 
@@ -60,13 +65,33 @@ class ModelRoutingTests(unittest.TestCase):
                             self.assertNotIn("reached-install", result.stderr)
                             self.assertIn(model or "unknown", result.stdout + result.stderr)
 
+    def test_standard_bootstrap_blocks_unverified_profiles_before_entware(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for structure in ("1", "2", "", "00"):
+                with self.subTest(structure=structure):
+                    result = self.run_entry("bootstrap/bootstrap.sh", "F021", Path(tmp), structure=structure)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("structure_version 0", result.stderr)
+                    self.assertNotIn("reached-install", result.stderr)
+            result = self.run_entry("bootstrap/bootstrap.sh", "F021", Path(tmp), board="CR0CN240319C13")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("CR0CN200400C10", result.stderr)
+
     def test_pro_menu_browse_diagnostics_and_exit(self):
         self.check_menu("F012", "K2 PRO INSTALLER")
 
     def test_standard_menu_browse_diagnostics_and_exit(self):
         self.check_menu("F021", "K2 STANDARD INSTALLER")
 
-    def check_menu(self, model, title):
+    def test_unverified_standard_menu_only_offers_installer_refresh(self):
+        result = self.run_menu("F021", structure="2")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"structure_version 0", result.stderr)
+        self.assertIn(b"Update installer files only?", result.stdout)
+        self.assertNotIn(b"Repair the listed bootstrap", result.stdout)
+        self.assertNotIn(b"INSTALL OR CHANGE SETUP", result.stdout)
+
+    def run_menu(self, model, structure="0"):
         # Run the entry point with its lock and state confined to the fixture.
         menu = (ROOT / "menu.sh").read_text().replace(
             "INSTALLER_LOCK=/tmp/k2-improvements-installer.lock",
@@ -75,7 +100,13 @@ class ModelRoutingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             harness = """
             K2_MENU_LOCK_PID=$$
-            get_sn_mac.sh() { echo "$MODEL"; }
+            get_sn_mac.sh() {
+                case "$1" in
+                    board) echo CR0CN200400C10 ;;
+                    structure_version) echo "$STRUCTURE" ;;
+                    *) echo "$MODEL" ;;
+                esac
+            }
             id() { echo 0; }
             clear() { :; }
             python3() {
@@ -86,12 +117,16 @@ class ModelRoutingTests(unittest.TestCase):
                 fi
             }
             """
-            result = subprocess.run(
+            return subprocess.run(
                 [BASH, "-c", harness + menu, (ROOT / "menu.sh").as_posix()],
                 input=b"n\n2\n0\n1\n\n0\n", capture_output=True, timeout=30,
-                env=dict(os.environ, MODEL=model, FIXTURE=Path(tmp).as_posix(), HOME=Path(tmp).as_posix(),
+                env=dict(os.environ, MODEL=model, STRUCTURE=structure,
+                         FIXTURE=Path(tmp).as_posix(), HOME=Path(tmp).as_posix(),
                          MIGRATION_STATE_DIR=(Path(tmp) / "updates").as_posix()),
             )
+
+    def check_menu(self, model, title):
+        result = self.run_menu(model)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
         output = result.stdout.decode()
         self.assertLess(output.index(title), output.index("INSTALL OR CHANGE SETUP"))
