@@ -46,6 +46,7 @@ menu_install_no_carto() {
 
     printf '\n%s\n' "$(c_yellow 'WARNING: this can take 5-15 minutes and will modify Klipper.')"
     printf '         Make sure no print is active.\n\n'
+    firmware_advisory "$K2_PRINTER_MODEL" "$(detect_installed_firmware)"
     if ! confirm "Proceed with stock probe / no-Cartographer setup?"; then return 0; fi
     migration_require_idle || return 1
     if [ "${bootstrap_needs_review:-0}" = 1 ]; then

@@ -12,6 +12,7 @@ bed-assist-stc-drop-v1|macros|is_macros|Add the printer-limited STC Bed Drop set
 cartographer-touchscreen-get-mesh-v1|cartographer|is_cartographer|Restore the Creality touchscreen mesh read used during self-check to prevent a missing get_mesh callback (2184)
 moonraker-maintained-fork-v1|moonraker-source|is_managed_moonraker|Switch existing managed Moonraker to Rcpilot33/moonraker k2, preserving printer configuration and virtualenv; restart Moonraker only
 moonraker-dashboard-subscriptions-v1|moonraker-source|is_managed_moonraker|Reuse Klipper configuration across dashboard connections, recover missing snapshots and release unused subscriptions when viewers disconnect. Restarts Moonraker only.
+moonraker-metadata-queue-v1|moonraker-source|is_managed_moonraker|Prevent Moonraker from freezing when a queued G-code file already has current metadata. Restarts Moonraker only.
 virtual-sdcard-ignored-tool-position-v2|virtual-sdcard-guard|is_virtual_sdcard_guard|Count ignored tool-selection lines in the saved file offset so refill and pause resumes start at complete G-code lines
 resume-off-fan-defaults-v1|macros|is_macros|Restore zero-speed model and side fans without generating an empty M106 speed after refill or pause
 cartographer-stationary-probe-motion-wait-v1|cartographer|is_cartographer|Complete positioning before stationary Scan probe sampling so Z tilt and screws tilt can start from a lowered bed while retaining the sensor sample timeout; reload through the protected restart
@@ -191,6 +192,8 @@ fluidd-test-updater-isolation-v8|fluidd|is_fluidd|Keep the stable Fluidd web upd
 fluidd-stable-consolidated-release-v9|fluidd|is_fluidd|Use stable consolidated Fluidd, refresh the K2 bridge and restore normal Fluidd web updates
 fluidd-stable-build-verification-v10|fluidd|is_fluidd|Replace remaining Fluidd test builds with stable releases, including printers that completed the earlier stable migration
 fluidd-filament-bridge-v11|fluidd|is_fluidd|Upgrade Fluidd and the K2 bridge for manual filament assignments, RFID scans and spool selection checks
+fluidd-bridge-notifications-v12|fluidd|is_fluidd|Reduce Moonraker CPU use by skipping fan and filament notifications when no WebSocket clients are connected
+fluidd-bridge-on-demand-v13|fluidd|is_fluidd|Stop idle K2 fan and filament polling and request only supported CFS fields while viewing
 chamber-fan-output-resync-v1|macros|is_macros|Resynchronize the chamber thermostat output after releasing Creality's direct case-fan request
 nozzle-camera-reactor-v1|nozzle-camera|is_nozzle_camera|Refresh the factory camera commands so streaming and automatic shutoff can run during printing
 nozzle-camera-shutoff-v2|nozzle-camera|is_nozzle_camera|Run the ten-minute factory camera shutoff even while print preparation is busy
@@ -202,6 +205,16 @@ nozzle-camera-jimmyv-removal-v1|nozzle-camera-mount-compatibility|is_nozzle_came
 nozzle-usb-cartographer-protection-v1|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Refresh opted-in nozzle-camera AI and USB power protection without changing the selected wiring mode
 nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Order nozzle USB power after factory GPIO initialization and block Klipper startup until Cartographer USB is detected
 EOF
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+        cat <<'EOF'
+k2-standard-single-z-fan-v1|macros|is_macros|Use single-Z startup, fan-only chamber control and 260 mm handoff on K2 Standard
+k2-standard-fixed-purge-v1|macros|is_macros|Add the K2 Standard fixed purge at the allowed front Y limit. Copy the updated fixed-purge slicer template and reslice.
+k2-standard-cancel-front-limit-v1|start-print-fast-stop|is_start_print_fast_stop|Recover cancel coordinates in place on K2 Standard mounts where Y0 is outside travel
+k2-standard-screw-points-v1|screws_tilt_adjust|is_screws_tilt|Use K2 Standard screw sampling points without dual-Z tilt
+k2-standard-screw-points-v2|screws_tilt_adjust|is_screws_tilt|Reload SCREWS_TILT_CALCULATE with measured K2 Standard screw centers at X17 and X248, Y49 and Y219
+k2-standard-carto-center-v1|cartographer|is_cartographer|Install the K2 Standard 130,130 Cartographer reference and optical homing. Verify the mount and recalibrate before use.
+EOF
+    fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
         cat <<'EOF'
 k2-pro-r3men-bed-beta-v1|r3men-bed|is_r3men_bed|Apply the Pro beta 4157.62 thermistor profile to an installed R3MEN bed

@@ -11,7 +11,7 @@ import printer_baseline as baseline
 class PrinterBaselineTests(unittest.TestCase):
     def test_hardware_identity(self):
         for model_id, expected in (("F008", "K2 Plus"), ("F012", "K2 Pro"),
-                                   ("F021", "unknown"), (None, "unknown")):
+                                   ("F021", "K2 Standard"), ("F099", "unknown"), (None, "unknown")):
             self.assertEqual(baseline.printer_model(model_id), expected)
 
     def test_main_cfg_limits_exclude_other_steppers_and_saved_comments(self):

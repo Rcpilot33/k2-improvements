@@ -92,6 +92,73 @@ migration_is_complete() {
                 self.assertEqual(output, ["a|macros|first", "b|macros|second|detail"])
                 self.assertEqual(calls, ["installed:macros"])
 
+    def test_standard_cancel_upgrade_retry_and_fresh_install(self):
+        component = "start-print-fast-stop"
+        for model, eligible in (("F021", True), ("F021", False),
+                                ("F008", True), ("F012", True)):
+            with self.subTest(model=model, eligible=eligible):
+                script = f'''
+K2_PRINTER_MODEL={model}
+. "${{UPDATE_SCRIPT%/menus/update.sh}}/migrations/catalog.sh"
+migration_catalog | awk -F '|' '$1 != "k2-standard-cancel-front-limit-v1" {{ print $1 }}' > "$MIGRATION_COMPLETED"
+migration_pending_components
+warn() {{ :; }}
+migration_mark_component_current {component} || true
+migration_pending_components
+'''
+                expected = [component] if model == "F021" and eligible else []
+                # A stale snapshot cannot bypass the firmware or macros gate.
+                result, _ = self.run_scan([], eligible=eligible, snapshot=(component,),
+                                          script=script)
+                self.assertEqual(result, expected * 2)
+                result, _ = self.run_scan([], eligible=eligible, installed=(component,),
+                                          script=script)
+                self.assertEqual(result, expected)
+
+        # Fresh macros install includes Fast Stop. No separate repair remains.
+        result, _ = self.run_scan([], eligible=True, installed=("macros", component),
+                                  script='''
+K2_PRINTER_MODEL=F021
+. "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
+migration_mark_component_current macros
+migration_mark_component_current macros
+grep -xc k2-standard-cancel-front-limit-v1 "$MIGRATION_COMPLETED"
+migration_pending_components
+''')
+        self.assertEqual(result, ["1"])
+
+    def test_standard_only_updates_existing_components_and_retries(self):
+        entries = (("k2-standard-single-z-fan-v1", "macros"),
+                   ("k2-standard-fixed-purge-v1", "macros"),
+                   ("k2-standard-carto-center-v1", "cartographer"),
+                   ("k2-standard-screw-points-v1", "screws_tilt_adjust"),
+                   ("k2-standard-screw-points-v2", "screws_tilt_adjust"))
+        for entry, component in entries:
+            for model in ("F021", "F012", "F008"):
+                with self.subTest(model=model, component=component):
+                    script = f'''
+K2_PRINTER_MODEL={model}
+. "${{UPDATE_SCRIPT%/menus/update.sh}}/migrations/catalog.sh"
+migration_catalog | awk -F '|' '$1 != "{entry}" {{ print $1 }}' > "$MIGRATION_COMPLETED"
+migration_pending_components
+migration_mark_component_current {component} >/dev/null || true
+migration_pending_components
+'''
+                    result, _ = self.run_scan([], installed=(component,), script=script)
+                    self.assertEqual(result, [component] if model == "F021" else [])
+                    result, _ = self.run_scan([], script=script)
+                    self.assertEqual(result, [])
+                    result, _ = self.run_scan([], present=(component,), script=script)
+                    self.assertEqual(result, [component, component] if model == "F021" else [])
+
+    def test_standard_excludes_unsupported_hardware_even_in_old_snapshot(self):
+        names = ("r3men-bed", "nozzle-camera", "nozzle-usb-cartographer",
+                 "nozzle-camera-mount-compatibility")
+        output, _ = self.run_scan([f"{n}-v1|{n}|check|refresh" for n in names],
+                                  installed=names, snapshot=names,
+                                  script="K2_PRINTER_MODEL=F021; migration_pending_components")
+        self.assertEqual(output, [])
+
     def test_pro_updates_are_offered_once_to_existing_installs(self):
         script = '''
 . "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
@@ -138,18 +205,39 @@ migration_pending_components
                                           "b|start-print-fast-stop|second"] if eligible else [])
                 self.assertEqual(calls, ["eligible"])
 
-    def test_filament_upgrade_is_offered_once_after_v10(self):
+    def test_bridge_upgrade_is_offered_once_after_v10_v11_or_v12(self):
         script = """
 . "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
-migration_catalog | cut -d '|' -f 1 | grep -vxF fluidd-filament-bridge-v11 > "$MIGRATION_COMPLETED"
+migration_catalog | cut -d '|' -f 1 | grep -Evx "$PENDING" > "$MIGRATION_COMPLETED"
 grep -qxF fluidd-stable-build-verification-v10 "$MIGRATION_COMPLETED"
 migration_pending_components
 migration_mark_component_current fluidd
 grep -qxF fluidd-filament-bridge-v11 "$MIGRATION_COMPLETED"
+grep -qxF fluidd-bridge-notifications-v12 "$MIGRATION_COMPLETED"
+grep -qxF fluidd-bridge-on-demand-v13 "$MIGRATION_COMPLETED"
 migration_pending_components
 """
-        output, _ = self.run_scan([], installed=('fluidd',), script=script)
-        self.assertEqual(output, ['fluidd'])
+        latest = 'fluidd-bridge-on-demand-v13'
+        for pending in ('fluidd-filament-bridge-v11|fluidd-bridge-notifications-v12|' + latest,
+                        'fluidd-bridge-notifications-v12|' + latest, latest):
+            with self.subTest(pending=pending):
+                output, _ = self.run_scan([], installed=('fluidd',),
+                                          script=f"PENDING='{pending}'\n" + script)
+                self.assertEqual(output, ['fluidd'])
+
+    def test_on_demand_bridge_skips_absent_fluidd_and_completed_upgrades(self):
+        script = """
+. "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
+migration_catalog | cut -d '|' -f 1 | grep -Evx "$PENDING" > "$MIGRATION_COMPLETED"
+migration_pending_components
+"""
+        for installed, pending in (((), 'fluidd-bridge-on-demand-v13'),
+                                   (('fluidd',), 'nothing-pending')):
+            with self.subTest(installed=installed):
+                output, calls = self.run_scan([], installed=installed,
+                                              script=f"PENDING='{pending}'\n" + script)
+                self.assertEqual(output, [])
+                self.assertTrue(all(call.endswith(':fluidd') for call in calls))
 
     def test_fluidd_precedes_dependent_components_and_count_stays_unique(self):
         catalog = ["f|fluidd|check|reason", "m|macros|check|reason",

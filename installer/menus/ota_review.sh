@@ -5,15 +5,6 @@ OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-to
 
 ota_baseline_firmware() { sed -n 's/^firmware=//p' "$OTA_SNAPSHOT" 2>/dev/null; }
 
-ota_firmware_repair_supported() {
-    case "$1:$2" in
-        F008:*.*.*.*.*) return 1 ;;
-        F008:1.1.*.*) printer_fw_at_least "$2" 1.1.3.13 && printer_fw_at_least 1.1.8.0 "$2" ;;
-        F012:1.1.5.5|F012:1.1.8.3) return 0 ;;
-        *) return 1 ;;
-    esac
-}
-
 ota_settings() {
     local action="$1" setup="$2"
     shift 2
@@ -161,16 +152,25 @@ ota_detect_options() {
 
 # Use the selected setup even when a firmware upgrade has erased its files.
 ota_filter_setup_options() {
-    awk -v setup="$1" '
-        setup == "cartographer" && ($0 == "global-prtouch-offsets" || $0 == "plate-aware-mesh") { next }
-        setup == "stock-probe" && ($0 == "global-touch-offsets" || $0 == "cartographer-plate-workflow") { next }
-        NF && !seen[$0]++
-    '
+    local option reason
+    awk 'NF && !seen[$0]++' | while IFS= read -r option; do
+        case "${K2_PRINTER_MODEL:-}:$1:$option" in
+            F021:*:r3men-bed|F021:*:nozzle-camera|F021:*:nozzle-usb-cartographer)
+                reason='This option requires hardware unavailable on K2 Standard.' ;;
+            *:cartographer:global-prtouch-offsets|*:cartographer:plate-aware-mesh)
+                reason='This option requires the stock probe.' ;;
+            *:stock-probe:global-touch-offsets|*:stock-probe:cartographer-plate-workflow)
+                reason='This option requires Cartographer.' ;;
+            *) printf '%s\n' "$option"; continue ;;
+        esac
+        if [ "${2:-}" = explain ]; then warn "Skipping $option. $reason"; fi
+    done
 }
 
 ota_write_snapshot() {
     local fw="$1" setup="$2" options="$3" state="$4" option tmp="$OTA_SNAPSHOT.new.$$"
     local model='K2 Plus'
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then model='K2 Standard'; fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then model='K2 Pro'; fi
     [ -n "$fw" ] || { warn 'Installed firmware version is unknown; keeping previous snapshot'; return 1; }
     mkdir -p "$MIGRATION_STATE_DIR" || return 1
@@ -190,8 +190,9 @@ ota_verify_setup() {
     ota_bootstrap_check || return 1
     missing=$(ota_scan "$setup" "$options")
     if [ -n "$missing" ]; then warn "Still needs review: $missing"; return 1; fi
-    python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" "$setup" $options || return 1
+    K2_PRINTER_MODEL="${K2_PRINTER_MODEL:-}" python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" "$setup" $options || return 1
     layouts=macros
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then layouts=; fi
     carto_layout=cartographer
     for component in $options; do
         case "$component" in
@@ -260,13 +261,18 @@ ota_review() (
     fw=$(detect_installed_firmware)
     printf 'Reviewing local setup. Installed firmware: %s, saved baseline: %s\n' \
         "${fw:-unknown}" "$(ota_baseline_firmware || echo 'none')"
+    check_firmware_profile "${K2_PRINTER_MODEL:-}" "$fw" || return 1
+    firmware_advisory "$K2_PRINTER_MODEL" "$fw"
+    if [ -n "$fw" ] && ! printer_fw_at_least "$fw" 1.1.5.5; then
+        info 'Skipping START_PRINT Fast Stop in this review. It requires a confirmed firmware version of 1.1.5.5 or newer.'
+    fi
     if ! ota_bootstrap_check; then
         confirm 'Repair bootstrap prerequisites first?' && migration_require_idle && ota_repair_bootstrap || return 1
     fi
     if [ -f "$OTA_SNAPSHOT" ]; then
         setup=$(sed -n 's/^setup=//p' "$OTA_SNAPSHOT")
         case "$setup" in cartographer|stock-probe) ;; *) warn 'Invalid setup in saved snapshot'; return 1 ;; esac
-        options=$(sed -n 's/^option=//p' "$OTA_SNAPSHOT" | ota_filter_setup_options "$setup")
+        options=$(sed -n 's/^option=//p' "$OTA_SNAPSHOT" | ota_filter_setup_options "$setup" explain) || return 1
     else
         if has_cartographer_configuration; then setup=cartographer; else setup=stock-probe; fi
         printf 'No saved setup snapshot. Detected %s. Select the previously installed setup:\n' "$setup"
@@ -337,10 +343,8 @@ ota_review() (
             esac
         done
         if [ -s "$tmp" ]; then
-            if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp" &&
-               ! ota_firmware_repair_supported "${K2_PRINTER_MODEL:-}" "$fw"; then
-                warn "The plan replaces firmware files. Check compatibility with printer model ${K2_PRINTER_MODEL:-unknown} on firmware ${fw:-unknown} before applying it."
-                return 1
+            if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp"; then
+                info "These repairs modify files supplied by Creality."
             fi
             if [ "$offsets_after_restart" = 1 ]; then
                 info 'Global No-Carto Z Offsets will be repaired after the first restart, then activated with a second restart.'

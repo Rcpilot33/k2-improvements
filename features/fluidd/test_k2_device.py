@@ -237,6 +237,137 @@ class CommandTests(unittest.IsolatedAsyncioTestCase):
         self.server.register_notification.assert_called_once_with(
             'k2_device:status_changed', 'k2_device_status_changed')
 
+    def viewer(self, uid):
+        client = types.SimpleNamespace(uid=uid, is_closed=False)
+        return types.SimpleNamespace(get_client_connection=lambda: client)
+
+    def native(self):
+        self.device._disconnect()
+        queue = asyncio.Queue()
+        socket = types.SimpleNamespace(write_message=AsyncMock(), read_message=queue.get,
+                                       close=Mock())
+        self.addAsyncCleanup(self.device.close)
+        return socket, queue
+
+    async def test_only_status_viewers_start_and_share_the_bridge(self):
+        native, messages = self.native()
+        self.server.register_event_handler.assert_called_once_with(
+            'websockets:client_removed', self.device._client_removed)
+        self.server.websocket_manager.get_count.return_value = 4
+        first, second = self.viewer(1), self.viewer(2)
+        polled = asyncio.Event()
+        native.write_message.side_effect = lambda _: polled.set()
+        with patch.object(bridge, 'websocket_connect', AsyncMock(return_value=native)) as connect:
+            self.device._notify()
+            self.server.send_event.assert_not_called()
+            self.assertIsNone(self.device.task)
+            self.assertFalse((await self.device._status_request(first))['connected'])
+            await self.device._status_request(first)
+            await self.device._status_request(second)
+            await asyncio.wait_for(polled.wait(), 1)
+            connect.assert_awaited_once()
+            native.write_message.assert_awaited_once()
+            self.assertEqual(json.loads(native.write_message.call_args.args[0]),
+                             {'method': 'get', 'params': {'boxsInfo': 1, 'boxConfig': 1}})
+            messages.put_nowait(json.dumps(dict(state=0, feedState=0, materialDetector1=1,
+                                               modelFanPct=0, caseFanPct=50, auxiliaryFanPct=100)))
+            messages.put_nowait(json.dumps({'params': {'boxsInfo': slot_info()}}))
+            messages.put_nowait(json.dumps({'params': {'boxConfig': {'autoRefill': 1},
+                                                       'caseFanPct': 25, 'other': 123}}))
+            await asyncio.wait_for(self.device.snapshot_ready.wait(), 1)
+            current = self.device.status()
+            self.assertEqual(current['fans'], {'model': 0, 'case': 25, 'side': 100})
+            self.assertTrue(current['can_feed'])
+            self.assertTrue(current['auto_refill'])
+            self.assertEqual(self.device.raw['materialDetector1'], 1)
+            self.assertNotIn('other', self.device.raw)
+            self.server.send_event.assert_called_with('k2_device:status_changed', current)
+            self.device._client_removed(self.viewer(9).get_client_connection())
+            self.device._client_removed(first.get_client_connection())
+            native.close.assert_not_called()
+            task = self.device.task
+            self.device._client_removed(second.get_client_connection())
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
+            self.assertIsNone(self.device.task)
+            native.close.assert_called_once()
+            self.assertFalse(self.device.status()['connected'])
+            self.assertFalse(self.device.status()['can_feed'])
+            self.assertEqual(self.device.status()['slots'], [])
+            self.assertEqual(self.device.seen, {})
+            self.assertFalse(self.device.snapshot_ready.is_set())
+            with self.assertRaisesRegex(RuntimeError, 'disconnected'):
+                await self.device._fan_request(Request(fan='model', speed=10))
+            self.api.run_gcode.assert_not_awaited()
+
+    async def test_rapid_reopen_cannot_reuse_old_snapshot_or_commands(self):
+        old, first_messages = self.native()
+        new, second_messages = self.native()
+        self.device.pending_until = time.monotonic() + 15
+        first_messages.put_nowait(json.dumps(dict(state=0, feedState=0, boxsInfo=slot_info(),
+                                                  boxConfig={}, modelFanPct=40)))
+        polled = asyncio.Event()
+        new.write_message.side_effect = lambda _: polled.set()
+        with patch.object(bridge, 'websocket_connect', AsyncMock(side_effect=[old, new])) as connect:
+            first = self.viewer(1)
+            await self.device._status_request(first)
+            await asyncio.wait_for(self.device.snapshot_ready.wait(), 1)
+            self.device._client_removed(first.get_client_connection())
+            current = await self.device._status_request(self.viewer(2))
+            self.assertIsNone(current['fans']['model'])
+            self.assertTrue(current['pending'])
+            await asyncio.wait_for(polled.wait(), 1)
+            self.assertEqual(connect.await_count, 2)
+            self.assertFalse(self.device.status()['can_feed'])
+            self.assertEqual(self.device.raw, {})
+            old.close.assert_called_once()
+            self.assertEqual(json.loads(new.write_message.call_args.args[0])['method'], 'get')
+            await self.device.close()
+            new.close.assert_called_once()
+            self.assertIsNone(self.device.task)
+
+    async def test_http_snapshot_expires_without_a_viewer(self):
+        native, messages = self.native()
+        messages.put_nowait(json.dumps(dict(state=0, feedState=0, boxsInfo=slot_info(),
+                                            boxConfig={'autoRefill': 0})))
+        request = types.SimpleNamespace(get_client_connection=lambda: None)
+        with patch.object(bridge, 'websocket_connect', AsyncMock(return_value=native)) as connect:
+            status = await asyncio.wait_for(self.device._status_request(request), 1)
+            self.assertEqual(status['bridge_version'], 13)
+            self.assertTrue(status['can_feed'])
+            self.server.send_event.assert_not_called()
+            old_timer = self.device.http_timer
+            await self.device._status_request(request)
+            self.assertTrue(old_timer.cancelled())
+            self.device.http_timer.cancel()
+            task = self.device.task
+            self.device._expire_http()
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
+            self.assertIsNone(self.device.task)
+            connect.assert_awaited_once()
+            native.close.assert_called_once()
+
+    async def test_closed_viewer_and_interrupted_connect_leave_no_work(self):
+        self.device._disconnect()
+        closed = self.viewer(1)
+        closed.get_client_connection().is_closed = True
+        await self.device._status_request(closed)
+        self.assertIsNone(self.device.task)
+        started = asyncio.Event()
+
+        async def connecting(*args, **kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        with patch.object(bridge, 'websocket_connect', connecting):
+            first = self.viewer(2)
+            await self.device._status_request(first)
+            await asyncio.wait_for(started.wait(), 1)
+            task = self.device.task
+            self.device._client_removed(first.get_client_connection())
+            await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), 1)
+            self.assertIsNone(self.device.task)
+            self.assertIsNone(self.device.ws)
+
     def test_native_deltas_keep_unchanged_zero_fans_and_idle_flags_valid(self):
         for key in ('state', 'feedState', 'modelFanPct', 'caseFanPct', 'auxiliaryFanPct'):
             self.device.seen[key] = time.monotonic() - 60

@@ -35,6 +35,24 @@ class InstallationTests(unittest.TestCase):
                              Path(configure_device.__file__).with_name('k2_device.py').read_bytes())
             configure_device.verify(root / 'moonraker', config)
 
+    def test_upgrade_replaces_only_managed_bridge_and_verifies_before_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / 'moonraker/components/k2_device.py'
+            target.parent.mkdir(parents=True)
+            target.write_text('"""K2 native device cards, previous version."""\n')
+            main = root / 'moonraker.conf'
+            original = '[server]\nport: 7125\n[include k2_device.conf]\n[include personal.conf]\n'
+            main.write_text(original)
+            (root / 'k2_device.conf').write_text(configure_device.HEADER + '[k2_device]\n')
+            with self.assertRaisesRegex(ValueError, 'needs an update'):
+                configure_device.verify(root, root)
+            for _ in range(2):
+                configure_device.configure(root, root)
+                configure_device.verify(root, root)
+                self.assertEqual(main.read_text(), original)
+                self.assertIn('"bridge_version": 13', target.read_text())
+
     @unittest.skipUnless(shutil.which('git'), 'git required')
     def test_owned_bridge_does_not_dirty_the_moonraker_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -117,10 +135,22 @@ class InstallationTests(unittest.TestCase):
             self.assertIn(call(stage, 0o755), chmod.call_args_list)
             self.assertIn(call(stage / 'index.html', 0o644), chmod.call_args_list)
 
+    def test_live_verifier_rejects_old_bridge_even_when_cards_are_present(self):
+        for version in (None, 12):
+            state = {'fans': {}, 'slots': [], 'can_scan': False}
+            if version is not None:
+                state['bridge_version'] = version
+            opener = Mock()
+            opener.open.return_value = io.BytesIO(json.dumps({'result': state}).encode())
+            with patch.object(configure_device.urllib.request, 'build_opener', return_value=opener):
+                with self.assertRaisesRegex(ValueError, 'updated K2 device bridge'):
+                    configure_device.verify_live()
+
     def test_live_verifier_requires_nginx_to_serve_the_application(self):
         for page, valid in [(b'<div id="app"></div>', True), (b'403 Forbidden', False)]:
             opener = Mock()
-            opener.open.side_effect = [io.BytesIO(json.dumps({'result': {'fans': {}, 'slots': [], 'can_scan': False}}).encode()),
+            state = {'bridge_version': 13, 'fans': {}, 'slots': [], 'can_scan': False}
+            opener.open.side_effect = [io.BytesIO(json.dumps({'result': state}).encode()),
                                        io.BytesIO(page)]
             with patch.object(configure_device.urllib.request, 'build_opener', return_value=opener):
                 if valid:

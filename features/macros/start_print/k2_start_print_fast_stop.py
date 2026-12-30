@@ -1,4 +1,4 @@
-"""Make managed print preparation honor Creality Fast Stop."""
+"""Support Creality Fast Stop during managed print preparation and cancellation."""
 
 import inspect
 import logging
@@ -14,6 +14,7 @@ SOAK_DWELL = re.compile(
 
 class K2StartPrintFastStop:
     def __init__(self, config):
+        self.config = config
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object("gcode")
         self.active = False
@@ -69,8 +70,49 @@ class K2StartPrintFastStop:
             self.stock_mesh_cancel = PRTouchMeshCancel(self)
             self.stock_mesh_cancel.install()
 
+        self._install_standard_cancel_recovery()
         self.active = True
         logging.info("START_PRINT Fast Stop enabled")
+
+    def _install_standard_cancel_recovery(self):
+        if self.printer.lookup_object("gcode_macro _K2_STANDARD", None) is None:
+            return
+        # SET_LIMITS can temporarily widen travel. Use the installed rail
+        # minimum, even while the live limits would allow a move to Y0.
+        front = self.config.getsection("stepper_y").getfloat("position_min", 0.)
+        if front <= 0.:
+            return
+        move = getattr(self.gcode, "gcode_move", None)
+        if not callable(getattr(move, "auto_protect_coordinate_system", None)):
+            logging.info("K2 Standard: no Creality coordinate recovery hook")
+            return
+        if (not callable(getattr(move, "cmd_G92", None))
+                or not callable(getattr(self.gcode, "create_gcode_command", None))
+                or not hasattr(move, "base_position")
+                or not hasattr(move, "last_position")):
+            logging.warning("K2 Standard: unsupported coordinate recovery API")
+            return
+
+        def recover_in_place():
+            # SAVE_ENDPRINT has already drained motion with M400. Creality
+            # normally travels to X0 Y0 and issues a bare G92. Parking at the
+            # front limit instead would shift the Y origin by that distance.
+            if not any(move.base_position[:3]):
+                return False
+            # Explicit XYZ equal to Klipper's current position clear the
+            # coordinate translation without moving. Pass parameters directly
+            # to avoid rounding at travel limits or parsing exponents as E.
+            params = dict(zip("XYZ", map(str, move.last_position[:3])))
+            params["E"] = "0"
+            self.gcode.run_script_from_command("G90")
+            move.cmd_G92(self.gcode.create_gcode_command("G92", "G92", params))
+            logging.info("K2 Standard: recovered cancel coordinates in place "
+                         "(Y minimum %.3f)", front)
+            return True
+
+        # Leave SAVE_ENDPRINT in charge of TURN_OFF_HEATERS and END_PRINT.
+        move.auto_protect_coordinate_system = recover_in_place
+        logging.info("K2 Standard: in-place cancel recovery enabled (Y minimum %.3f)", front)
 
     def _make_template_cancelable(self, template, stock_soaks=False):
         if getattr(template, "k2_fast_stop_active", False):

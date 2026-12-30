@@ -81,7 +81,8 @@ def verify_live(web_root=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open('http://127.0.0.1:7125/server/k2_device/status', timeout=5) as response:
         state = json.load(response)['result']
-    if (not isinstance(state.get('fans'), dict) or not isinstance(state.get('slots'), list)
+    if (state.get('bridge_version') != 13 or not isinstance(state.get('fans'), dict)
+            or not isinstance(state.get('slots'), list)
             or not isinstance(state.get('can_scan'), bool)):
         raise ValueError('Moonraker has not loaded the updated K2 device bridge')
     # An operational Moonraker bridge does not prove nginx can serve the UI.

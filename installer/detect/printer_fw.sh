@@ -8,6 +8,52 @@ detect_installed_firmware() {
     fi
 }
 
+# Coverage only. Never use a firmware list to authorize setup or OTA repairs.
+# Use the installed version here, since an OTA image may still be waiting to install.
+firmware_advisory() {
+    local model="$1" fw="$2"
+    case "$model:$fw" in
+        F008:1.1.*.*.*) ;;  # Extra fields are outside the documented range.
+        F008:1.1.*.*)
+            if printer_fw_at_least "$fw" 1.1.3.13 && printer_fw_at_least 1.1.8.0 "$fw"; then
+                return 0
+            fi ;;
+        F012:1.1.5.5|F012:1.1.8.3) return 0 ;;
+        F012:1.1.8.9|F012:1.1.8.16|F021:1.1.8.9|F021:1.1.8.16)
+            warn "Firmware $fw on $model has only been reviewed offline. Keep a backup before continuing."
+            return 0 ;;
+        *:|*:unknown)
+            warn 'Installed firmware is unknown. You can continue, but setup verification needs the installed version.'
+            return 0 ;;
+    esac
+    warn "Firmware $fw is untested on $model. You can continue. Keep a backup and review the changes first."
+    return 0
+}
+
+# Newer Standard images select different homing and heater profiles by
+# structure_version. Our managed Klipper startup uses the base profile only.
+check_firmware_profile() {
+    local board structure
+    case "$1:$2" in
+        F021:1.1.5.5|F021:1.1.8.3) return 0 ;;
+        F021:*|F012:1.1.8.9|F012:1.1.8.16) ;;
+        F008:*|F012:*) return 0 ;;
+        *) echo "Unsupported printer model: ${1:-unknown}" >&2; return 1 ;;
+    esac
+    board=$(get_sn_mac.sh board 2>/dev/null) || board=
+    if [ "$board" != CR0CN200400C10 ]; then
+        echo "Cannot verify the $1 profile on firmware ${2:-unknown}. Expected board CR0CN200400C10, found ${board:-unknown}." >&2
+        return 1
+    fi
+    if [ "$1" = F021 ]; then
+        structure=$(get_sn_mac.sh structure_version 2>/dev/null) || structure=
+        if [ "$structure" != 0 ]; then
+            echo "K2 Standard requires structure_version 0 for the base profile. Found ${structure:-unknown}. Setup and repairs are blocked." >&2
+            return 1
+        fi
+    fi
+}
+
 detect_printer_fw() {
     local v model
     v=$(detect_installed_firmware)

@@ -4,6 +4,10 @@ check_installer_model() {
     K2_PRINTER_MODEL=$(get_sn_mac.sh model 2>/dev/null) || K2_PRINTER_MODEL=
     case "$K2_PRINTER_MODEL" in
         F008) return 0 ;;
+        F021)
+            [ "$1" = menu ] && return 0
+            echo 'K2 Standard (F021). Use menu.sh to open the installer.' >&2
+            return 1 ;;
         F012)
             if [ "$1" = menu ]; then
                 return 0

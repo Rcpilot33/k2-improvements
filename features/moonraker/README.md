@@ -13,6 +13,13 @@ Benefits include:
 The installer creates a dedicated virtual environment, updates the service
 configuration, and preserves the K2-specific service integrations.
 
+During a full install, pip stages temporary files in `/mnt/UDISK/tmp` and
+skips its download and wheel caches. It discards the verbose pip file log
+while keeping normal installer output and errors visible. This avoids filling
+the printer's RAM-backed `/tmp` without editing `pip.conf` or removing existing
+files. **Update installer / apply updates** brings in this behavior for future
+installs. Service restoration and source-only updates skip pip.
+
 ## Maintained K2 source
 
 New installs use `https://github.com/Rcpilot33/moonraker.git`, branch `k2`.
@@ -53,5 +60,17 @@ Existing managed installations receive `moonraker-dashboard-subscriptions-v1`
 through **Update installer / apply updates**, including printers that already
 completed the fork migration. A modified checkout must be reconciled before
 updating. A failed refresh or restart leaves the update pending.
+
+## G-code metadata queue
+
+If metadata becomes current while a file waits in the queue, Moonraker
+removes that request before waking its waiters so the next file can run.
+Publish the Moonraker `k2` fix first. Fresh installs and upgrades check for
+`K2_METADATA_QUEUE_VERSION` in the selected Git revision.
+
+Existing managed installations receive `moonraker-metadata-queue-v1` through
+**Update installer / apply updates**, even after both earlier Moonraker
+updates. This update keeps the configuration and Python environment intact.
+It restarts only Moonraker and stays pending if the restart or verification fails.
 
 Local checks: `python -m unittest discover -s features/moonraker -p 'test_*.py'`.

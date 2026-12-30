@@ -6,7 +6,7 @@ CURDIR=$(pwd)
 REPO_URL="https://github.com/Rcpilot33/k2-improvements.git"
 MODEL=$(get_sn_mac.sh model 2>/dev/null) || MODEL=
 case "$MODEL" in
-    F008|F012) BRANCH="${K2_BRANCH:-main}" ;;
+    F008|F012|F021) BRANCH="${K2_BRANCH:-main}" ;;
     *) echo "Unsupported printer model: ${MODEL:-unknown}" >&2; exit 1 ;;
 esac
 
@@ -40,12 +40,31 @@ case "$BRANCH" in
         ;;
 esac
 
-# Older Plus-only branches do not have the Pro setup menu.
+# Only route each printer to branches with its setup menu.
+if [ "$MODEL" = F021 ]; then
+    case "$BRANCH" in
+        main|integration-testing|K2-standard-support) ;;
+        *) echo "Unsupported K2 Standard installer branch: $BRANCH. Use main for installation." >&2; exit 1 ;;
+    esac
+fi
 if [ "$MODEL" = F012 ]; then
     case "$BRANCH" in
         main|integration-testing|k2-pro-support) ;;
         *) echo "Unsupported K2 Pro installer branch: $BRANCH. Use main for installation." >&2; exit 1 ;;
     esac
+fi
+
+if [ "$MODEL" = F021 ]; then
+    # The standalone bootstrap downloads this file alongside the script.
+    if [ "$CURDIR" != /tmp/bootstrap ] && [ -f "$CURDIR/../installer/detect/printer_fw.sh" ]; then
+        . "$CURDIR/../installer/detect/printer_fw.sh"
+    elif [ -f "$CURDIR/printer_fw.sh" ]; then
+        . "$CURDIR/printer_fw.sh"
+    else
+        echo 'Missing printer profile check. Download the latest K2 Standard bootstrap.' >&2
+        exit 1
+    fi
+    check_firmware_profile "$MODEL" "$(detect_installed_firmware)" || exit 1
 fi
 
 # Run install script from Entware if needed
