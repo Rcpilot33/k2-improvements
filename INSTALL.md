@@ -46,15 +46,14 @@ Inside `rootfs`, `DISTRIB_TARGET` in `/etc/openwrt_release` identifies the board
 `CR0CN240110C10` for the Plus or `CR0CN200400C10` for the Pro.
 
 On the K2 Plus, the installer is expected to work from `1.1.3.13` through
-`1.1.8.0`, inclusive. OTA review offers repairs that replace firmware files
-throughout that range. For a new Plus installation, choose `1.1.5.2` or later
+`1.1.8.0`, inclusive. For a new Plus installation, choose `1.1.5.2` or later
 within the range for the stock firmware fixes introduced in `1.1.5.2`.
-On the Pro, OTA review offers these repairs on `1.1.5.5` and `1.1.8.3`.
-On this test branch, OTA review also allows `1.1.8.9` and `1.1.8.16` on
-board `CR0CN200400C10` for the Pro (F012) and Standard (F021, structure 0).
-These additions have been checked offline. See the
+
+Fresh setup and OTA recovery can proceed on firmware outside the
+[tested versions](./README.md#validated-firmware). Check your backup and
+review the proposed repairs before confirming. Model, hardware profile and
+component checks still apply. See the
 [Standard recovery steps](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816).
-See [firmware compatibility by model](./README.md#validated-firmware).
 
 ## Before installation
 

@@ -15,7 +15,8 @@ check_firmware_profile() {
     case "$1:$2" in
         F021:1.1.5.5|F021:1.1.8.3) return 0 ;;
         F021:*|F012:1.1.8.9|F012:1.1.8.16) ;;
-        *) return 0 ;;
+        F008:*|F012:*) return 0 ;;
+        *) echo "Unsupported printer model: ${1:-unknown}" >&2; return 1 ;;
     esac
     board=$(get_sn_mac.sh board 2>/dev/null) || board=
     if [ "$board" != CR0CN200400C10 ]; then

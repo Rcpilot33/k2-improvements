@@ -7,7 +7,7 @@ Use firmware intended for the exact printer. The K2 SE is outside this test.
 ## Install over SSH
 
 With the printer idle, run `get_sn_mac.sh model`. Continue only if it prints `F021`.
-On `1.1.8.9` and `1.1.8.16`, also check that `get_sn_mac.sh board` prints
+On releases other than `1.1.5.5` and `1.1.8.3`, also check that `get_sn_mac.sh board` prints
 `CR0CN200400C10` and `get_sn_mac.sh structure_version` prints `0`.
 Structures 1 and 2 use different factory profiles. The installer blocks setup
 and repairs if it cannot verify the base profile on these releases.
@@ -78,8 +78,9 @@ fixed-purge exports keep their original coordinates. KAMP presets still use `LIN
 
 ### Recover after an OTA to 1.1.8.9 or 1.1.8.16
 
-The installer supports a supervised recovery test with either probe on the
-original Standard hardware above. Both releases have been checked offline.
+Both releases have been checked offline for the original Standard hardware
+above. You can follow the same steps with either probe on later firmware.
+OTA review lets you decide whether to proceed on an untested release.
 
 1. Before the OTA, use **6 → 5** to save the setup. If the OTA already ran,
    keep your existing backups and skip this step.

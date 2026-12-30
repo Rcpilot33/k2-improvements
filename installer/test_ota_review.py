@@ -108,7 +108,23 @@ python3() { return "$RUNTIME_STATUS"; }
         self.assertIn("firmware=1.1.8.0", self.snapshot.read_text())
         self.assertIn("option=kamp-adaptive-purge", self.snapshot.read_text())
 
-    def test_core_repairs_require_a_supported_model_and_firmware_pair(self):
+    def test_fresh_setup_on_unlisted_firmware_records_only_selected_setup(self):
+        for model in ("F008", "F012", "F021"):
+            for setup in ("stock-probe", "cartographer"):
+                with self.subTest(model=model, setup=setup):
+                    self.snapshot.unlink(missing_ok=True)
+                    result = self.shell("""
+ota_detect_options() { :; }
+check_firmware_profile "$K2_PRINTER_MODEL" "$FW" && ota_setup_installed "$SETUP"
+""", K2_PRINTER_MODEL=model, FW="1.1.9.0", SETUP=setup)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    saved = self.snapshot.read_text()
+                    self.assertIn("firmware=1.1.9.0", saved)
+                    self.assertIn("setup=" + setup, saved)
+                    self.assertIn("state=verified", saved)
+                    self.assertNotIn("option=", saved)
+
+    def test_core_repairs_allow_unlisted_firmware_after_confirmation(self):
         script = """
 extra_line() { :; }
 ota_component_ready() { [ "$1" != macros ] || [ -f "$MIGRATION_STATE_DIR/repaired" ]; }
@@ -119,31 +135,24 @@ ota_review
 """
         original = self.snapshot.read_bytes()
         repaired = self.state / "repaired"
-        for model, fw, allowed in (
-            ("F021", "1.1.8.9", True), ("F021", "1.1.8.16", True),
-            ("F012", "1.1.8.9", True), ("F012", "1.1.8.16", True),
-            ("F008", "1.1.8.9", False), ("F008", "1.1.8.16", False),
-            ("F021", "1.1.8.10", False), ("F012", "1.1.8.16-beta", False),
-            ("F021", "1.1.8.3", True), ("F021", "1.1.5.5", True), ("F021", "9.9.9", False),
-            ("F012", "1.1.8.3", True), ("F012", "1.1.5.5", True),
-            ("F008", "1.1.5.5", True), ("F008", "1.1.8.0", True),
-            ("F008", "1.1.3.13", True), ("F008", "1.1.4.8", True),
-            ("F008", "1.1.4.11", True), ("F008", "1.1.6.4", True),
-            ("F008", "1.1.7.0", True), ("F008", "1.1.3.12", False),
-            ("F008", "1.1.8.0.1", False), ("F008", "1.1.6.beta", False),
-            ("F008", "1.1.6.4.1", False), ("F008", "1.1.8.0.0", False),
-            ("F012", "1.1.4.11", False),
-            ("F008", "1.1.8.3", False), ("F012", "1.1.8.0", False),
-            ("", "1.1.5.5", False), ("F012", "9.9.9", False),
-        ):
-            with self.subTest(model=model, fw=fw):
+        for model in ("F008", "F012", "F021"):
+            for fw in ("1.1.3.12", "1.1.5.5", "1.1.8.0", "1.1.8.3", "1.1.8.9",
+                       "1.1.8.16", "1.1.9.0", "1.1.9.0-beta"):
+                with self.subTest(model=model, fw=fw):
+                    self.snapshot.write_bytes(original)
+                    repaired.unlink(missing_ok=True)
+                    result = self.shell(script, "y\n", K2_PRINTER_MODEL=model, FW=fw)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertTrue(repaired.exists())
+                    self.assertIn("firmware=" + fw + "\n", self.snapshot.read_text())
+        for model, answer in (("F008", "n"), ("F012", ""), ("F021", "n"), ("", "y"), ("F099", "y")):
+            with self.subTest(model=model, answer=answer):
                 self.snapshot.write_bytes(original)
                 repaired.unlink(missing_ok=True)
-                result = self.shell(script, "y\n", K2_PRINTER_MODEL=model, FW=fw)
-                self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
-                self.assertEqual(repaired.exists(), allowed)
-                if not allowed:
-                    self.assertEqual(self.snapshot.read_bytes(), original)
+                result = self.shell(script, answer + "\n", K2_PRINTER_MODEL=model, FW="1.1.9.0")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(repaired.exists())
+                self.assertEqual(self.snapshot.read_bytes(), original)
 
     def test_new_profiles_checked_before_settings_repair_or_restart(self):
         original = self.snapshot.read_bytes()
@@ -171,7 +180,7 @@ ota_review
                         self.assertEqual(self.snapshot.read_bytes(), original)
                         self.assertTrue(marker.exists())
                         self.assertEqual(archive.read_bytes(), b"saved")
-            pro = self.shell('ota_firmware_repair_supported F012 "$FW"', FW=fw, STRUCTURE_STATUS="1")
+            pro = self.shell('check_firmware_profile F012 "$FW"', FW=fw, STRUCTURE_STATUS="1")
             self.assertEqual(pro.returncode, 0, pro.stderr)
 
     def test_standard_cartographer_ota_retry_with_completed_migrations(self):
@@ -213,7 +222,7 @@ sh() {
 }
 ota_review
 """
-        env = dict(FW="1.1.8.16", K2_PRINTER_MODEL="F021")
+        env = dict(FW="1.1.9.0", K2_PRINTER_MODEL="F021")
         failed = self.shell(script, RESTART="failed", **env)
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("final protected restart failed", failed.stderr)
@@ -226,7 +235,7 @@ ota_review
         self.assertEqual(result.stdout.count("restart klippy_code_restart.sh"), 1)
         self.assertFalse(marker.exists())
         self.assertEqual(self.snapshot.read_text().splitlines(), [
-            "firmware=1.1.8.16", "model=K2 Standard", "setup=cartographer",
+            "firmware=1.1.9.0", "model=K2 Standard", "setup=cartographer",
             "state=verified", "option=kamp-adaptive-purge"])
         again = self.shell(script, RESTART="failed", **env)
         self.assertEqual(again.returncode, 0, again.stderr)

@@ -5,17 +5,6 @@ OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-to
 
 ota_baseline_firmware() { sed -n 's/^firmware=//p' "$OTA_SNAPSHOT" 2>/dev/null; }
 
-ota_firmware_repair_supported() {
-    case "$1:$2" in
-        F008:*.*.*.*.*) return 1 ;;
-        F008:1.1.*.*) printer_fw_at_least "$2" 1.1.3.13 && printer_fw_at_least 1.1.8.0 "$2" ;;
-        F012:1.1.5.5|F012:1.1.8.3|F021:1.1.5.5|F021:1.1.8.3) return 0 ;;
-        F012:1.1.8.9|F012:1.1.8.16|F021:1.1.8.9|F021:1.1.8.16)
-            check_firmware_profile "$1" "$2" ;;
-        *) return 1 ;;
-    esac
-}
-
 ota_settings() {
     local action="$1" setup="$2"
     shift 2
@@ -343,10 +332,8 @@ ota_review() (
             esac
         done
         if [ -s "$tmp" ]; then
-            if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp" &&
-               ! ota_firmware_repair_supported "${K2_PRINTER_MODEL:-}" "$fw"; then
-                warn "The plan replaces firmware files. Check compatibility with printer model ${K2_PRINTER_MODEL:-unknown} on firmware ${fw:-unknown} before applying it."
-                return 1
+            if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp"; then
+                info "These repairs modify files supplied by Creality. Firmware ${fw:-unknown} may have untested changes."
             fi
             if [ "$offsets_after_restart" = 1 ]; then
                 info 'Global No-Carto Z Offsets will be repaired after the first restart, then activated with a second restart.'

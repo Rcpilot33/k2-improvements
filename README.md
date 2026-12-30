@@ -57,6 +57,10 @@ insert a separate Creality-controlled bed-stabilization delay before
 
 ## Validated firmware
 
+The versions below describe test coverage. You can install or approve OTA
+repairs on other versions if the printer and hardware profile checks pass.
+Keep a backup before trying an untested release.
+
 | Printer | Firmware compatibility |
 |---|---|
 | K2 Plus (F008) | Expected to work from `1.1.3.13` through `1.1.8.0` based on tests across multiple releases. For a new installation, choose `1.1.5.2` or later within that range for Creality's firmware fixes. |
