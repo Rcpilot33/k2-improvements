@@ -8,7 +8,7 @@ set -e
 REPO="Rcpilot33/k2-improvements"
 MODEL=$(get_sn_mac.sh model 2>/dev/null) || MODEL=
 case "$MODEL" in
-    F021) BRANCH="${K2_BRANCH:-K2-standard-support}" ;;
+    F021) BRANCH="${K2_BRANCH:-integration-testing}" ;;
     F008|F012) BRANCH="${K2_BRANCH:-main}" ;;
     *) echo "Unsupported printer model: ${MODEL:-unknown}" >&2; exit 1 ;;
 esac
@@ -45,10 +45,12 @@ esac
 
 BASE_URL="https://raw.githubusercontent.com/$REPO/$BRANCH"
 
-# Older Plus-only branches do not have the Pro setup menu.
-if [ "$MODEL" = F021 ] && [ "$BRANCH" != K2-standard-support ]; then
-    echo "K2 Standard (F021) requires --branch K2-standard-support" >&2
-    exit 1
+# Only route each printer to branches with its setup menu.
+if [ "$MODEL" = F021 ]; then
+    case "$BRANCH" in
+        integration-testing|K2-standard-support) ;;
+        *) echo "Unsupported K2 Standard installer branch: $BRANCH. Use integration-testing." >&2; exit 1 ;;
+    esac
 fi
 if [ "$MODEL" = F012 ]; then
     case "$BRANCH" in

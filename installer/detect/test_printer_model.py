@@ -50,7 +50,7 @@ class ModelRoutingTests(unittest.TestCase):
                     with self.subTest(entry=entry, model=model):
                         result = self.run_entry(entry, model, tools)
                         if model in ("F008", "F012", "F021"):
-                            default = "K2-standard-support" if model == "F021" else "main"
+                            default = "integration-testing" if model == "F021" else "main"
                             expected = "reached-install" if entry == "menu.sh" else f"reached-install {default}"
                             self.assertIn(expected, result.stderr)
                             self.assertEqual(result.returncode, 73, result.stderr)
@@ -229,14 +229,21 @@ class ModelRoutingTests(unittest.TestCase):
                 if upgrade:
                     self.assertIn("variable_offset_PLA: -0.12", overrides)
 
-    def test_standard_bootstrap_is_pinned(self):
+    def test_standard_bootstrap_branch_selection(self):
+        supported = ("integration-testing", "K2-standard-support")
         with tempfile.TemporaryDirectory() as tmp:
             for entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
-                for branch in ("K2-standard-support", "main", "integration-testing", "k2-pro-support"):
-                    result = self.run_entry(entry, "F021", Path(tmp), "--branch", branch, branch="main")
-                    with self.subTest(entry=entry, branch=branch):
-                        self.assertEqual(result.returncode, 73 if branch == "K2-standard-support" else 1)
-                        self.assertEqual("reached-install" in result.stderr, branch == "K2-standard-support")
+                for branch in (*supported, "main", "k2-pro-support", "plus-only"):
+                    for args, env in ((("--branch", branch), "main"), (("--branch=" + branch,), "main"),
+                                      ((), branch)):
+                        with self.subTest(entry=entry, args=args, env=env):
+                            result = self.run_entry(entry, "F021", Path(tmp), *args, branch=env)
+                            if branch in supported:
+                                self.assertEqual(result.returncode, 73, result.stderr)
+                                self.assertIn(f"reached-install {branch}", result.stderr)
+                            else:
+                                self.assertEqual(result.returncode, 1)
+                                self.assertNotIn("reached-install", result.stderr)
 
     def test_pro_bootstrap_branch_selection(self):
         with tempfile.TemporaryDirectory() as tmp:

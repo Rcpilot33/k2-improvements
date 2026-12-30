@@ -1,7 +1,7 @@
-# K2 Improvements — K2 Standard hardware testing
+# K2 Improvements — Integration testing
 
 > [!IMPORTANT]
-> **K2 Standard (F021) hardware test branch.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
+> **K2 Standard (F021) is in integration testing.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
 > The main-branch bootstrap below is for the Plus and Pro.
 
 > [!TIP]
@@ -66,7 +66,12 @@ Keep a backup before trying an untested release.
 | K2 Plus (F008) | Expected to work from `1.1.3.13` through `1.1.8.0` based on tests across multiple releases. For a new installation, choose `1.1.5.2` or later within that range for Creality's firmware fixes. |
 | K2 Pro (F012) | `1.1.8.3` with stock PR Touch or Cartographer. Cartographer also completed a print on `1.1.5.5` after firmware recovery. |
 
-Use the firmware image for your printer model. Both models have a release numbered `1.1.5.5`.
+Use the firmware image for your printer model. Both released models have a release numbered `1.1.5.5`.
+
+On `integration-testing` the stock and Cartographer setup screens and OTA review
+show a warning for untested firmware. The existing confirmation lets you proceed.
+Hardware checks still apply. For example, START_PRINT Fast Stop requires firmware
+`1.1.5.5` or newer. A failed verification leaves the previous setup baseline in place.
 
 This branch also includes [OTA recovery testing](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816)
 for `1.1.8.9` and `1.1.8.16` on board `CR0CN200400C10` with the K2 Standard

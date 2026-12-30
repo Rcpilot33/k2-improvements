@@ -54,6 +54,7 @@ menu_install_all() {
     printf '\n'
     printf '%s\n' "$(c_yellow 'WARNING: this can take 5-15 minutes and will modify Klipper.')"
     printf '         Make sure no print is active.\n\n'
+    firmware_advisory "$K2_PRINTER_MODEL" "$(detect_installed_firmware)"
 
     if ! confirm "Proceed with Cartographer setup installation?"; then return 0; fi
     migration_require_idle || return 1

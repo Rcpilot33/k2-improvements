@@ -108,6 +108,44 @@ python3() { return "$RUNTIME_STATUS"; }
         self.assertIn("firmware=1.1.8.0", self.snapshot.read_text())
         self.assertIn("option=kamp-adaptive-purge", self.snapshot.read_text())
 
+    def test_firmware_advisory_is_informational_and_model_specific(self):
+        for model, version, expected in (
+            ("F008", "1.1.3.13", ""), ("F008", "1.1.8.0", ""),
+            ("F008", "1.1.8.0.1", "untested"), ("F008", "1.1.8.9", "untested"),
+            ("F012", "1.1.8.3", ""), ("F012", "1.1.5.5", ""),
+            ("F012", "1.1.8.16", "reviewed offline"), ("F021", "1.1.8.9", "reviewed offline"),
+            ("F021", "1.1.8.3", "untested"), ("F021", "", "unknown"),
+        ):
+            with self.subTest(model=model, version=version):
+                result = self.shell('firmware_advisory "$K2_PRINTER_MODEL" "$FW"',
+                                    K2_PRINTER_MODEL=model, FW=version)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if expected:
+                    self.assertIn(expected, result.stderr)
+                else:
+                    self.assertEqual(result.stderr, "")
+
+    def test_fresh_setup_warns_before_the_existing_confirmation(self):
+        script = """
+. installer/menus/install_all.sh
+. installer/menus/install_no_carto.sh
+clear() { :; }
+_INSTALL_ALL_ORDER=
+_INSTALL_NO_CARTO_ORDER=
+migration_require_idle() { echo reached-idle-check; return 1; }
+"$ACTION" 2>&1
+"""
+        for model in ("F008", "F012", "F021"):
+            for action in ("menu_install_no_carto", "menu_install_all"):
+                for answer in ("n", "y"):
+                    with self.subTest(model=model, action=action, answer=answer):
+                        result = self.shell(script, answer + "\n", K2_PRINTER_MODEL=model,
+                                            ACTION=action, FW="1.1.9.0")
+                        self.assertIn(f"Firmware 1.1.9.0 is untested on {model}", result.stdout)
+                        self.assertLess(result.stdout.index("untested"), result.stdout.index("Proceed with"))
+                        self.assertEqual(result.stdout.count("[y/N]"), 1)
+                        self.assertEqual("reached-idle-check" in result.stdout, answer == "y")
+
     def test_fresh_setup_on_unlisted_firmware_records_only_selected_setup(self):
         for model in ("F008", "F012", "F021"):
             for setup in ("stock-probe", "cartographer"):
@@ -144,6 +182,10 @@ ota_review
                     result = self.shell(script, "y\n", K2_PRINTER_MODEL=model, FW=fw)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertTrue(repaired.exists())
+                    if fw.startswith("1.1.9.0"):
+                        self.assertIn(f"Firmware {fw} is untested on {model}", result.stderr)
+                    if fw == "1.1.3.12":
+                        self.assertIn("Skipping START_PRINT Fast Stop", result.stdout)
                     self.assertIn("firmware=" + fw + "\n", self.snapshot.read_text())
         for model, answer in (("F008", "n"), ("F012", ""), ("F021", "n"), ("", "y"), ("F099", "y")):
             with self.subTest(model=model, answer=answer):
@@ -232,6 +274,9 @@ ota_review
         result = self.shell(script, RESTART="ok", **env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("repair cartographer", result.stdout)
+        self.assertIn("Skipping nozzle-camera.", result.stderr)
+        self.assertIn("Skipping global-prtouch-offsets.", result.stderr)
+        self.assertNotIn("Skipping kamp-adaptive-purge", result.stderr)
         self.assertEqual(result.stdout.count("restart klippy_code_restart.sh"), 1)
         self.assertFalse(marker.exists())
         self.assertEqual(self.snapshot.read_text().splitlines(), [

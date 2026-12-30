@@ -1,6 +1,6 @@
 # Creality K2 Standard hardware test
 
-This branch targets the 260 mm **K2 Standard (F021)**. The first physical test is pending.
+These steps cover the 260 mm **K2 Standard (F021)** on `integration-testing`. Physical validation is pending.
 Keep a working backup of the printer configuration and the original K2 slicer profile.
 Use firmware intended for the exact printer. The K2 SE is outside this test.
 
@@ -11,13 +11,19 @@ On releases other than `1.1.5.5` and `1.1.8.3`, also check that `get_sn_mac.sh b
 `CR0CN200400C10` and `get_sn_mac.sh structure_version` prints `0`.
 Structures 1 and 2 use different factory profiles. The installer blocks setup
 and repairs if it cannot verify the base profile on these releases.
-Run the following as root.
+
+For a fresh installation or to switch from `K2-standard-support`, run the
+following as root. The updater follows your current branch, so switching
+requires this one-time bootstrap. If already installed, back up first and
+exit the old menu. If an OTA already ran, keep your pre-OTA backup.
+The bootstrap refreshes the installer checkout and opens the menu. Existing
+users can go directly to **6. Update installer / apply updates**.
 
 ```sh
-python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/K2-standard-support/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --branch K2-standard-support --menu
+python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/integration-testing/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --branch integration-testing --menu
 ```
 
-Confirm **K2 STANDARD INSTALLER (F021)** and **K2-standard-support** at the top.
+Confirm **K2 STANDARD INSTALLER (F021)** and **integration-testing** at the top.
 Record the firmware, branch, commit and Status and diagnostics screen. If the menu
 does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements && sh menu.sh`.
 
@@ -70,7 +76,7 @@ Z homing, then calibrate Touch and mesh. Repeat the cold-start check.
 
 ## Updates
 
-Stay on this branch. Use **Update installer / apply updates** for later revisions.
+Stay on `integration-testing`. Use **Update installer / apply updates** for later revisions.
 For the fixed purge, apply the **Macros** update before using the new
 [Standard start templates](installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-standard-f021).
 Replace the machine start block in saved slicer presets and reslice. Earlier
@@ -85,7 +91,7 @@ OTA review lets you decide whether to proceed on an untested release.
 1. Before the OTA, use **6 → 5** to save the setup. If the OTA already ran,
    keep your existing backups and skip this step.
 2. With the printer idle, choose **6 → 3, Update installer files only**.
-   Confirm the update and let the menu reload on `K2-standard-support`.
+   Confirm the update and let the menu reload on `integration-testing`.
 3. Choose **6 → 1, Review installed setup and firmware change**. Check the
    probe setup, settings differences and proposed repairs. If you already
    restored settings, continue the same review. Let the installer handle

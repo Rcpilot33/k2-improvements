@@ -58,6 +58,9 @@ run_logged_install ota-review confirm 'Apply repair?'
 
     def test_busy_printer_stops_install_paths_before_changes(self):
         common = """
+. installer/detect/printer_fw.sh
+K2_PRINTER_MODEL=F008
+detect_installed_firmware() { echo 1.1.8.0; }
 . installer/menus/update.sh
 . installer/menus/install_all.sh
 . installer/menus/install_no_carto.sh

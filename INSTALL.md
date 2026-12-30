@@ -1,7 +1,7 @@
 # Complete Installation and Recovery Guide
 
 > [!IMPORTANT]
-> **K2 Standard (F021) hardware test branch.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
+> **K2 Standard (F021) is in integration testing.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
 > The main-branch bootstrap below is for the Plus and Pro.
 
 For a first installation, [back up the printer](#before-installation),
@@ -50,9 +50,11 @@ On the K2 Plus, the installer is expected to work from `1.1.3.13` through
 `1.1.8.0`, inclusive. For a new Plus installation, choose `1.1.5.2` or later
 within the range for the stock firmware fixes introduced in `1.1.5.2`.
 
-Fresh setup and OTA recovery can proceed on firmware outside the
-[tested versions](./README.md#validated-firmware). Check your backup and
-review the proposed repairs before confirming. Model, hardware profile and
+On this integration branch, both setup paths and OTA review warn about
+firmware outside the [documented coverage](./README.md#validated-firmware).
+You can proceed with the usual confirmation. An offline review means physical
+testing is pending. If the installed version is unknown, verification cannot
+save a new baseline. Keep the previous backup until verification succeeds. Model, hardware profile and
 component checks still apply. See the
 [Standard recovery steps](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816).
 

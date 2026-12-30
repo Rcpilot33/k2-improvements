@@ -129,6 +129,26 @@ class RepositoryRefreshTests(unittest.TestCase):
             self.assertEqual((checkout / "settings").read_text(), "keep")
             self.assertEqual((backup / "settings").read_text(), "prior backup")
 
+    def test_standard_tester_can_switch_and_follow_integration_updates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            remote, seed = self.make_remote(root)
+            checkout, recovery = root / "checkout", root / "recovery"
+            self.git_run("checkout", "-b", "K2-standard-support", cwd=seed)
+            self.git_run("push", "origin", "K2-standard-support", cwd=seed)
+            self.git_run("clone", "--single-branch", "-b", "K2-standard-support", str(remote), str(checkout))
+            (checkout / "settings").write_text("keep")
+            self.git_run("checkout", "-b", "integration-testing", cwd=seed)
+            for value in ("merged", "updated"):
+                self.commit_file(seed, value, value)
+                self.git_run("push", "origin", "integration-testing", cwd=seed)
+                self.run_refresh(remote, checkout, recovery, branch="integration-testing")
+                self.assertEqual(self.git_run("rev-parse", "--abbrev-ref", "@{upstream}", cwd=checkout),
+                                 "origin/integration-testing")
+                self.assertEqual((checkout / "tracked.txt").read_text(), value)
+                self.assertEqual((checkout / "settings").read_text(), "keep")
+                self.assertFalse(recovery.exists())
+
     def test_missing_checkout_metadata_preserves_surviving_files(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
