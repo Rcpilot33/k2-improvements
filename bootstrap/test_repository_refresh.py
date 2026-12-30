@@ -129,7 +129,7 @@ class RepositoryRefreshTests(unittest.TestCase):
             self.assertEqual((checkout / "settings").read_text(), "keep")
             self.assertEqual((backup / "settings").read_text(), "prior backup")
 
-    def test_standard_tester_can_switch_and_follow_integration_updates(self):
+    def test_standard_tester_can_switch_to_integration_then_follow_main(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = pathlib.Path(temporary)
             remote, seed = self.make_remote(root)
@@ -145,6 +145,19 @@ class RepositoryRefreshTests(unittest.TestCase):
                 self.run_refresh(remote, checkout, recovery, branch="integration-testing")
                 self.assertEqual(self.git_run("rev-parse", "--abbrev-ref", "@{upstream}", cwd=checkout),
                                  "origin/integration-testing")
+                self.assertEqual((checkout / "tracked.txt").read_text(), value)
+                self.assertEqual((checkout / "settings").read_text(), "keep")
+                self.assertFalse(recovery.exists())
+
+            self.git_run("checkout", "main", cwd=seed)
+            self.git_run("merge", "--ff-only", "integration-testing", cwd=seed)
+            for value in ("release", "release update"):
+                self.commit_file(seed, value, value)
+                self.git_run("push", "origin", "main", cwd=seed)
+                self.run_refresh(remote, checkout, recovery)
+                self.assertEqual(self.git_run("branch", "--show-current", cwd=checkout), "main")
+                self.assertEqual(self.git_run("rev-parse", "--abbrev-ref", "@{upstream}", cwd=checkout),
+                                 "origin/main")
                 self.assertEqual((checkout / "tracked.txt").read_text(), value)
                 self.assertEqual((checkout / "settings").read_text(), "keep")
                 self.assertFalse(recovery.exists())

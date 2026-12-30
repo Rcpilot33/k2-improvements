@@ -1,8 +1,9 @@
-# Creality K2 Standard hardware test
+# Creality K2 Standard setup
 
-These steps cover the 260 mm **K2 Standard (F021)** on `integration-testing`. Physical validation is pending.
+The 260 mm **Creality K2 (F021)** uses the same SSH command as the K2 Pro and K2 Plus.
+The installer detects the model and opens **K2 INSTALLER** for the Standard.
 Keep a working backup of the printer configuration and the original K2 slicer profile.
-Use firmware intended for the exact printer. The K2 SE is outside this test.
+Use firmware intended for the exact printer. This guide does not cover the K2 SE.
 
 ## Install over SSH
 
@@ -12,22 +13,23 @@ On releases other than `1.1.5.5` and `1.1.8.3`, also check that `get_sn_mac.sh b
 Structures 1 and 2 use different factory profiles. The installer blocks setup
 and repairs if it cannot verify the base profile on these releases.
 
-For a fresh installation or to switch from `K2-standard-support`, run the
-following as root. The updater follows your current branch, so switching
-requires this one-time bootstrap. If already installed, back up first and
+For a fresh install or to switch from `integration-testing` or `K2-standard-support`
+to `main`, run the following as root. If already installed, back up first and
 exit the old menu. If an OTA already ran, keep your pre-OTA backup.
-The bootstrap refreshes the installer checkout and opens the menu. Existing
-users can go directly to **6. Update installer / apply updates**.
 
 ```sh
-python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/integration-testing/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --branch integration-testing --menu
+python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/main/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --menu
 ```
 
-Confirm **K2 INSTALLER** and **integration-testing** at the top.
+Enter `y` to open the menu. Confirm **K2 INSTALLER** and **main** at the top.
+If you already have K2 Improvements, go directly to **6. Update installer / apply updates**.
+The command switches the installer branch without repeating printer setup.
+Later updates follow the branch shown in the menu.
+
 Record the firmware, branch, commit and Status and diagnostics screen. If the menu
 does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements && sh menu.sh`.
 
-## First test with the original probe
+## Stock probe setup
 
 1. Select **2. Install or change setup → 1. Install stock probe / no-Cartographer setup**.
    Leave optional extras off. Wait until the protected restart succeeds and the motor
@@ -52,7 +54,7 @@ does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements &&
    the probe and saved setup survive a reboot. Save the installer log and klippy.log
    from `/mnt/UDISK/printer_data/logs/` if anything fails. Include which step failed.
 
-## Cartographer testing
+## Cartographer setup
 
 Use **2 → 2** only with Cartographer fitted. Use a powered USB connection.
 The K2 Standard has no factory nozzle camera. The camera rail modification and
@@ -76,7 +78,7 @@ Z homing, then calibrate Touch and mesh. Repeat the cold-start check.
 
 ## Updates
 
-Stay on `integration-testing`. Use **Update installer / apply updates** for later revisions.
+Use **Update installer / apply updates** for later revisions on `main`.
 For the fixed purge, apply the **Macros** update before using the new
 [Standard start templates](installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-standard-f021).
 Replace the machine start block in saved slicer presets and reslice. Earlier
@@ -91,7 +93,7 @@ OTA review lets you decide whether to proceed on an untested release.
 1. Before the OTA, use **6 → 5** to save the setup. If the OTA already ran,
    keep your existing backups and skip this step.
 2. With the printer idle, choose **6 → 3, Update installer files only**.
-   Confirm the update and let the menu reload on `integration-testing`.
+   Confirm the update and let the menu reload on `main`.
 3. Choose **6 → 1, Review installed setup and firmware change**. Check the
    probe setup, settings differences and proposed repairs. If you already
    restored settings, continue the same review. Let the installer handle

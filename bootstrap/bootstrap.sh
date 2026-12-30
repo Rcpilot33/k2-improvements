@@ -6,8 +6,7 @@ CURDIR=$(pwd)
 REPO_URL="https://github.com/Rcpilot33/k2-improvements.git"
 MODEL=$(get_sn_mac.sh model 2>/dev/null) || MODEL=
 case "$MODEL" in
-    F021) BRANCH="${K2_BRANCH:-integration-testing}" ;;
-    F008|F012) BRANCH="${K2_BRANCH:-main}" ;;
+    F008|F012|F021) BRANCH="${K2_BRANCH:-main}" ;;
     *) echo "Unsupported printer model: ${MODEL:-unknown}" >&2; exit 1 ;;
 esac
 
@@ -44,8 +43,8 @@ esac
 # Only route each printer to branches with its setup menu.
 if [ "$MODEL" = F021 ]; then
     case "$BRANCH" in
-        integration-testing|K2-standard-support) ;;
-        *) echo "Unsupported K2 Standard installer branch: $BRANCH. Use integration-testing." >&2; exit 1 ;;
+        main|integration-testing|K2-standard-support) ;;
+        *) echo "Unsupported K2 Standard installer branch: $BRANCH. Use main for installation." >&2; exit 1 ;;
     esac
 fi
 if [ "$MODEL" = F012 ]; then

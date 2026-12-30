@@ -1,9 +1,5 @@
 # Complete Installation and Recovery Guide
 
-> [!IMPORTANT]
-> **K2 Standard (F021) is in integration testing.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
-> The main-branch bootstrap below is for the Plus and Pro.
-
 For a first installation, [back up the printer](#before-installation),
 [run the bootstrap for your model](#bootstrap), then [choose your probe setup](#choose-the-setup-path).
 Before printing, [update your slicer's machine start G-code](#update-your-slicers-machine-start-g-code),
@@ -14,8 +10,9 @@ Already running K2 Improvements? Go directly to [optional extras](#optional-extr
 [installer updates](#updating), or [firmware OTA backup and recovery](#recover-after-a-firmware-ota).
 
 > [!IMPORTANT]
-> **The main-branch menu supports the Creality K2 Plus (F008) and K2 Pro (F012).**
-> Both printers use the same install command. The installer detects the model.
+> **Creality K2 (F021), K2 Pro (F012), and K2 Plus (F008)** use the same install command.
+> The installer detects the model. For the 260 mm K2, review the
+> [K2 Standard hardware checks and setup steps](./K2-STANDARD.md).
 
 ## Safety and compatibility
 
@@ -44,13 +41,13 @@ bed-mesh, and tuning workflows.
 Use firmware built for your printer model. The Plus and Pro both have a
 `1.1.5.5` release. In the OTA image, `sw-description` gives the firmware version.
 Inside `rootfs`, `DISTRIB_TARGET` in `/etc/openwrt_release` identifies the board as
-`CR0CN240110C10` for the Plus or `CR0CN200400C10` for the Pro.
+`CR0CN240110C10` for the Plus or `CR0CN200400C10` for the K2 Standard and Pro.
 
 On the K2 Plus, the installer is expected to work from `1.1.3.13` through
 `1.1.8.0`, inclusive. For a new Plus installation, choose `1.1.5.2` or later
 within the range for the stock firmware fixes introduced in `1.1.5.2`.
 
-On this integration branch, both setup paths and OTA review warn about
+Both setup paths and OTA review warn about
 firmware outside the [documented coverage](./README.md#validated-firmware).
 You can proceed with the usual confirmation. An offline review means physical
 testing is pending. If the installed version is unknown, verification cannot
@@ -136,7 +133,7 @@ home, and installs the repository under:
 
 ### Install from main
 
-Run this command over SSH on the K2 Plus or K2 Pro.
+Run this command over SSH on the K2, K2 Pro, or K2 Plus.
 
 ```sh
 python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/main/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --menu
@@ -146,7 +143,11 @@ The `--menu` path asks whether to open the installer after bootstrap. Enter
 `y` to continue. A blank answer, `n`, or input failure finishes bootstrap
 without opening the menu.
 
+Check that the branch is **main**. The K2 Standard heading is **K2 INSTALLER**.
 Choose **1. Status and diagnostics** to see which components are installed.
+If you previously used a testing branch, running the command above once
+switches the installer to `main`. Choose **6. Update installer / apply updates**
+to review pending changes without repeating setup.
 
 ### Bootstrap without the menu prompt
 
@@ -276,7 +277,11 @@ excluded from the guided core installation paths.
 > preset you use in **OrcaSlicer or Creality Print**, even without KAMP.
 > The printer installer can't edit the presets on your computer.
 
-The `START_PRINT` macro uses the chamber target for print preparation and the
+On the **K2 Standard**, use the [K2 Standard templates](./installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-standard-f021)
+for both fixed and adaptive purge. Follow the [K2 first print steps](./K2-STANDARD.md#stock-probe-setup)
+for the stock probe or [Cartographer setup](./K2-STANDARD.md#cartographer-setup) for a fitted probe.
+
+On the **K2 Pro and Plus**, the `START_PRINT` macro uses the chamber target for print preparation and the
 filament type to select the material's Z offset. A separate `M191` command
 doesn't pass the chamber target to `START_PRINT`.
 
@@ -315,6 +320,7 @@ Before the first print, create and save a bed mesh named `default` using the
 same `[bed_mesh] probe_count` that will be active during printing. The stock
 temperature-specific mesh workflow expects a compatible saved default mesh.
 
+On the single-Z **K2 Standard**, follow the [K2 stock probe steps](./K2-STANDARD.md#stock-probe-setup).
 On the single-Z **K2 Pro**, follow the [Pro bed-mesh steps](./features/macros/bed_mesh/README.md).
 On the dual-Z **K2 Plus**, run the following commands in the Fluidd console.
 

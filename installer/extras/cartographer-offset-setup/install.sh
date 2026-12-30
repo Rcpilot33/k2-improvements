@@ -87,7 +87,7 @@ echo "  position_endstop: $STOCK_ENDSTOP"
 echo "  position_min:     $STOCK_MIN"
 echo
 if [ "$CARTO_MODEL" = F021 ]; then
-    echo 'K2 Standard test profile. Verify the physical mount and clearance before homing.'
+    echo 'K2 Standard profile. Verify the physical mount and clearance before homing.'
     echo 'Stranula assumes 5.8 mm spacers and nozzle Y >= 2.8. JimmyV uses stock Y travel.'
 fi
 echo "Pick your mount:"

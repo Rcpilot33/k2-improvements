@@ -51,14 +51,30 @@ class ModelRoutingTests(unittest.TestCase):
                     with self.subTest(entry=entry, model=model):
                         result = self.run_entry(entry, model, tools)
                         if model in ("F008", "F012", "F021"):
-                            default = "integration-testing" if model == "F021" else "main"
-                            expected = "reached-install" if entry == "menu.sh" else f"reached-install {default}"
+                            expected = "reached-install" if entry == "menu.sh" else "reached-install main"
                             self.assertIn(expected, result.stderr)
                             self.assertEqual(result.returncode, 73, result.stderr)
                         else:
                             self.assertEqual(result.returncode, 1, result.stderr)
                             self.assertNotIn("reached-install", result.stderr)
                             self.assertIn(model or "unknown", result.stdout + result.stderr)
+
+    def test_shared_release_command_selects_main_for_all_models(self):
+        command = (
+            "python3 -c 'import urllib.request; urllib.request.urlretrieve("
+            '"https://raw.githubusercontent.com/Rcpilot33/k2-improvements/main/bootstrap.sh", '
+            '"/tmp/bootstrap.sh")\' && sh /tmp/bootstrap.sh --menu'
+        )
+        for guide in ("README.md", "INSTALL.md", "K2-STANDARD.md"):
+            with self.subTest(guide=guide):
+                self.assertIn(command, (ROOT / guide).read_text(encoding="utf-8").splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            for entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
+                for model in ("F021", "F012", "F008"):
+                    with self.subTest(entry=entry, model=model):
+                        result = self.run_entry(entry, model, Path(tmp), "--menu")
+                        self.assertEqual(result.returncode, 73, result.stderr)
+                        self.assertIn("reached-install main", result.stderr)
 
     def test_standard_bootstrap_blocks_unverified_profiles_before_entware(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -235,10 +251,10 @@ class ModelRoutingTests(unittest.TestCase):
                     self.assertIn("variable_offset_PLA: -0.12", overrides)
 
     def test_standard_bootstrap_branch_selection(self):
-        supported = ("integration-testing", "K2-standard-support")
+        supported = ("main", "integration-testing", "K2-standard-support")
         with tempfile.TemporaryDirectory() as tmp:
             for entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
-                for branch in (*supported, "main", "k2-pro-support", "plus-only"):
+                for branch in (*supported, "k2-pro-support", "plus-only"):
                     for args, env in ((("--branch", branch), "main"), (("--branch=" + branch,), "main"),
                                       ((), branch)):
                         with self.subTest(entry=entry, args=args, env=env):
