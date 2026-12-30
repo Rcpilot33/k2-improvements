@@ -39,6 +39,8 @@ class SourceTests(unittest.TestCase):
         self.write_commit(self.remote, self.common, META)
         self.module = Path("moonraker/components/klippy_connection.py")
         self.write_commit(self.remote, self.module, "K2_SUBSCRIPTION_VERSION = 1\n")
+        self.queue = Path("moonraker/components/file_manager/file_manager.py")
+        self.write_commit(self.remote, self.queue, "K2_METADATA_QUEUE_VERSION = 1\n")
         source.git(self.repo, "remote", "add", "origin", "https://github.com/Jacob10383/moonraker.git")
         original_git = source.git
 
@@ -63,7 +65,7 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(source.git(self.repo, "rev-parse", "HEAD"), self.original)
         self.assertIn("Jacob10383", source.git(self.repo, "remote", "get-url", "origin"))
 
-    def test_fresh_clone_verifies_subscription_build_without_backup(self):
+    def fresh_clone(self):
         fresh = self.base / "fresh"
         run = subprocess.run
 
@@ -76,11 +78,31 @@ class SourceTests(unittest.TestCase):
 
         with patch.object(subprocess, "run", side_effect=local_clone):
             source.select_source(fresh, self.backups)
+        return fresh
+
+    def test_fresh_clone_verifies_both_updates_without_backup(self):
+        fresh = self.fresh_clone()
         self.assertTrue(source.current(fresh))
         self.assertFalse(self.backups.exists())
 
+    def test_fresh_clone_rejects_old_queue_and_can_retry(self):
+        self.write_commit(self.remote, self.queue, "# K2_METADATA_QUEUE_VERSION = 1\n")
+        with self.assertRaisesRegex(RuntimeError, "metadata queue update"):
+            self.fresh_clone()
+        fresh = self.base / "fresh"
+        self.assertFalse(source.current(fresh))
+        self.write_commit(self.remote, self.queue, "K2_METADATA_QUEUE_VERSION = 1\n")
+        source.select_source(fresh, self.backups)
+        self.assertTrue(source.current(fresh))
+
     def test_existing_fork_needs_subscription_build_and_retry_is_safe(self):
-        self.write_commit(self.remote, self.module, "# original handler\n")
+        self.check_update_retry(self.module, "K2_SUBSCRIPTION_VERSION", "subscription update")
+
+    def test_subscription_build_needs_queue_fix_and_retry_is_safe(self):
+        self.check_update_retry(self.queue, "K2_METADATA_QUEUE_VERSION", "metadata queue update")
+
+    def check_update_retry(self, module, marker, message):
+        self.write_commit(self.remote, module, "# original handler\n")
         source.git(self.repo, "fetch", str(self.remote), "k2")
         source.git(self.repo, "merge", "--ff-only", "FETCH_HEAD")
         source.git(self.repo, "remote", "set-url", "origin", source.ORIGIN)
@@ -88,11 +110,12 @@ class SourceTests(unittest.TestCase):
         source.git(self.repo, "branch", "--set-upstream-to=origin/k2", "k2")
         old_head = source.git(self.repo, "rev-parse", "HEAD")
         self.assertFalse(source.current(self.repo))
-        with self.assertRaisesRegex(RuntimeError, "subscription update"):
+        self.write_commit(self.remote, module, f"{marker} = True\n")
+        with self.assertRaisesRegex(RuntimeError, message):
             self.migrate()
         self.assertEqual(source.git(self.repo, "rev-parse", "HEAD"), old_head)
         self.assertFalse(self.backups.exists())
-        self.write_commit(self.remote, self.module, "K2_SUBSCRIPTION_VERSION = 1\n")
+        self.write_commit(self.remote, module, f"{marker} = 1\n")
         self.migrate()
         self.assertTrue(source.current(self.repo))
         self.migrate()

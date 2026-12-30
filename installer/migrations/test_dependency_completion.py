@@ -43,8 +43,55 @@ cat "$MIGRATION_COMPLETED"
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), [
                 "moonraker-source", "moonraker-maintained-fork-v1",
-                "moonraker-dashboard-subscriptions-v1"
+                "moonraker-dashboard-subscriptions-v1", "moonraker-metadata-queue-v1"
             ])
+
+    def test_queue_upgrade_requires_successful_restart_and_verified_source(self):
+        script = r'''
+. "$INSTALLER_DIR/installer/menus/update.sh"
+. "$INSTALLER_DIR/installer/migrations/catalog.sh"
+warn() { echo "$*" >&2; }
+c_green() { echo "$*"; }
+migration_require_idle() { return 0; }
+migration_component_present() { [ "$1" = moonraker-source ] && [ "$managed" = yes ]; }
+python3() {
+    [ "$1" = "$INSTALLER_DIR/features/moonraker/source.py" ] || return 1
+    case "$3" in
+        --migrate) echo migrate >> "$calls"; return 0 ;;
+        --check) [ "$verified" = yes ] ;;
+        *) return 1 ;;
+    esac
+}
+restart_moonraker_and_wait() { echo restart >> "$calls"; [ "$restart" = yes ]; }
+calls="$MIGRATION_STATE_DIR/calls"
+plan="$MIGRATION_STATE_DIR/plan"
+id=moonraker-metadata-queue-v1
+migration_catalog | awk -F'|' -v id="$id" '$1 != id {print $1}' > "$MIGRATION_COMPLETED"
+managed=no verified=no restart=no
+[ -z "$(migration_pending_components)" ] || exit 1
+managed=yes
+migration_pending_components > "$plan"
+[ "$(cat "$plan")" = moonraker-source ] || exit 2
+migration_apply_components "$plan" && exit 3
+migration_is_complete "$id" && exit 4
+restart=yes
+migration_apply_components "$plan" && exit 5
+migration_is_complete "$id" && exit 6
+verified=yes
+[ "$(migration_pending_components)" = moonraker-source ] || exit 7
+migration_apply_components "$plan" || exit 8
+migration_is_complete "$id" || exit 9
+[ -z "$(migration_pending_components)" ] || exit 10
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(
+                [BASH, "-c", script], capture_output=True, text=True, timeout=30,
+                env=dict(os.environ, INSTALLER_DIR=ROOT.as_posix(),
+                         MIGRATION_STATE_DIR=Path(directory).as_posix()),
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual((Path(directory) / "calls").read_text().splitlines(),
+                             ["migrate", "restart"] * 3)
 
     def test_verified_moonraker_fork_needs_no_receipt_but_future_updates_remain(self):
         for verified in (0, 1):
