@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -71,11 +72,14 @@ class ModelRoutingTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("CR0CN200400C10", result.stderr)
 
+    def test_plus_menu_browse_diagnostics_and_exit(self):
+        self.check_menu("F008", "K2 PLUS INSTALLER")
+
     def test_pro_menu_browse_diagnostics_and_exit(self):
         self.check_menu("F012", "K2 PRO INSTALLER")
 
     def test_standard_menu_browse_diagnostics_and_exit(self):
-        self.check_menu("F021", "K2 STANDARD INSTALLER")
+        self.check_menu("F021", "K2 INSTALLER")
 
     def test_unverified_standard_menu_only_offers_installer_refresh(self):
         result = self.run_menu("F021", structure="2")
@@ -122,7 +126,8 @@ class ModelRoutingTests(unittest.TestCase):
     def check_menu(self, model, title):
         result = self.run_menu(model)
         self.assertEqual(result.returncode, 0, result.stderr.decode())
-        output = result.stdout.decode()
+        output = re.sub(r"\x1b\[[0-9;]*m", "", result.stdout.decode())
+        self.assertIn(title, [line.strip() for line in output.splitlines()])
         self.assertLess(output.index(title), output.index("INSTALL OR CHANGE SETUP"))
         status = output.split("SYSTEM STATUS AND DIAGNOSTICS", 1)[1]
         self.assertNotIn("baseline-report", status)

@@ -23,7 +23,7 @@ users can go directly to **6. Update installer / apply updates**.
 python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/integration-testing/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --branch integration-testing --menu
 ```
 
-Confirm **K2 STANDARD INSTALLER (F021)** and **integration-testing** at the top.
+Confirm **K2 INSTALLER** and **integration-testing** at the top.
 Record the firmware, branch, commit and Status and diagnostics screen. If the menu
 does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements && sh menu.sh`.
 
