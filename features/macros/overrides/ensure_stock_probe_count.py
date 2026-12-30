@@ -1,4 +1,4 @@
-"""Backfill the stock probe count from the installer seed on existing K2 Pros."""
+"""Backfill the stock probe count from the installer seed on existing single-Z printers."""
 
 from pathlib import Path
 import re

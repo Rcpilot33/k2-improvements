@@ -1,5 +1,9 @@
 # Complete Installation and Recovery Guide
 
+> [!IMPORTANT]
+> **K2 Standard (F021) hardware test branch.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
+> The main-branch bootstrap below is for the Plus and Pro.
+
 For a first installation, [back up the printer](#before-installation),
 [run the bootstrap for your model](#bootstrap), then [choose your probe setup](#choose-the-setup-path).
 Before printing, [update your slicer's machine start G-code](#update-your-slicers-machine-start-g-code),
@@ -10,7 +14,7 @@ Already running K2 Improvements? Go directly to [optional extras](#optional-extr
 [installer updates](#updating), or [firmware OTA backup and recovery](#recover-after-a-firmware-ota).
 
 > [!IMPORTANT]
-> **The menu installer supports the Creality K2 Plus (F008) and K2 Pro (F012).**
+> **The main-branch menu supports the Creality K2 Plus (F008) and K2 Pro (F012).**
 > Both printers use the same install command. The installer detects the model.
 
 ## Safety and compatibility
@@ -43,11 +47,14 @@ Inside `rootfs`, `DISTRIB_TARGET` in `/etc/openwrt_release` identifies the board
 `CR0CN240110C10` for the Plus or `CR0CN200400C10` for the Pro.
 
 On the K2 Plus, the installer is expected to work from `1.1.3.13` through
-`1.1.8.0`, inclusive. OTA review offers repairs that replace firmware files
-throughout that range. For a new Plus installation, choose `1.1.5.2` or later
+`1.1.8.0`, inclusive. For a new Plus installation, choose `1.1.5.2` or later
 within the range for the stock firmware fixes introduced in `1.1.5.2`.
-On the Pro, OTA review offers these repairs on `1.1.5.5` and `1.1.8.3`.
-See [firmware compatibility by model](./README.md#validated-firmware).
+
+Fresh setup and OTA recovery can proceed on firmware outside the
+[tested versions](./README.md#validated-firmware). Check your backup and
+review the proposed repairs before confirming. Model, hardware profile and
+component checks still apply. See the
+[Standard recovery steps](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816).
 
 ## Before installation
 
@@ -510,7 +517,9 @@ installation does not inherit the previous installation's migration state.
 
 ### Recover after a firmware OTA
 
-After a firmware OTA on a configured K2 Plus or Pro, open the existing installer.
+After a firmware OTA, open the existing installer. If the menu already flags
+a firmware change and needs a newer installer, use **6 → 3, Update installer
+files only**, then **6 → 1** after the menu reloads.
 Before the menus open, it checks the Entware packages and tools, SFTP, PATH,
 boot links, root home, printer directories and installer checkout. It offers
 to repair missing prerequisites. If the checkout itself cannot launch, rerun

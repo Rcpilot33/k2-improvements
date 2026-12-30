@@ -1,4 +1,8 @@
-# K2 Improvements — K2 Plus and K2 Pro Menu Installer
+# K2 Improvements — K2 Standard hardware testing
+
+> [!IMPORTANT]
+> **K2 Standard (F021) hardware test branch.** Follow the [Standard bootstrap and test checklist](./K2-STANDARD.md).
+> The main-branch bootstrap below is for the Plus and Pro.
 
 > [!TIP]
 > **Community and video guides**
@@ -7,7 +11,7 @@
 > - ▶️ [Watch Rcpilot33 K2 Improvements on YouTube](https://www.youtube.com/@Rcpilot33)
 
 > [!IMPORTANT]
-> **K2 Improvements supports the Creality K2 Plus (F008) and K2 Pro (F012).**
+> **Released models are Creality K2 Plus (F008) and K2 Pro (F012).**
 > Both models can use the stock PR Touch probe or Cartographer.
 
 This fork is built on the primary technical work maintained by
@@ -53,12 +57,20 @@ insert a separate Creality-controlled bed-stabilization delay before
 
 ## Validated firmware
 
+The versions below describe test coverage. You can install or approve OTA
+repairs on other versions if the printer and hardware profile checks pass.
+Keep a backup before trying an untested release.
+
 | Printer | Firmware compatibility |
 |---|---|
 | K2 Plus (F008) | Expected to work from `1.1.3.13` through `1.1.8.0` based on tests across multiple releases. For a new installation, choose `1.1.5.2` or later within that range for Creality's firmware fixes. |
 | K2 Pro (F012) | `1.1.8.3` with stock PR Touch or Cartographer. Cartographer also completed a print on `1.1.5.5` after firmware recovery. |
 
 Use the firmware image for your printer model. Both models have a release numbered `1.1.5.5`.
+
+This branch also includes [OTA recovery testing](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816)
+for `1.1.8.9` and `1.1.8.16` on board `CR0CN200400C10` with the K2 Standard
+(F021, structure 0) or K2 Pro (F012). Physical validation is pending.
 
 ## Quick start
 

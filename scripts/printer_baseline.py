@@ -18,7 +18,7 @@ def hardware_field(name):
 
 
 def printer_model(model_id):
-    return {"F008": "K2 Plus", "F012": "K2 Pro"}.get(model_id, "unknown")
+    return {"F008": "K2 Plus", "F012": "K2 Pro", "F021": "K2 Standard"}.get(model_id, "unknown")
 
 
 def saved_axis_limits(path):

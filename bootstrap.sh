@@ -8,6 +8,7 @@ set -e
 REPO="Rcpilot33/k2-improvements"
 MODEL=$(get_sn_mac.sh model 2>/dev/null) || MODEL=
 case "$MODEL" in
+    F021) BRANCH="${K2_BRANCH:-K2-standard-support}" ;;
     F008|F012) BRANCH="${K2_BRANCH:-main}" ;;
     *) echo "Unsupported printer model: ${MODEL:-unknown}" >&2; exit 1 ;;
 esac
@@ -45,6 +46,10 @@ esac
 BASE_URL="https://raw.githubusercontent.com/$REPO/$BRANCH"
 
 # Older Plus-only branches do not have the Pro setup menu.
+if [ "$MODEL" = F021 ] && [ "$BRANCH" != K2-standard-support ]; then
+    echo "K2 Standard (F021) requires --branch K2-standard-support" >&2
+    exit 1
+fi
 if [ "$MODEL" = F012 ]; then
     case "$BRANCH" in
         main|integration-testing|k2-pro-support) ;;
@@ -74,6 +79,9 @@ PY
 }
 
 download "$BASE_URL/bootstrap/bootstrap.sh" "$BOOTSTRAP_DIR/bootstrap.sh"
+if [ "$MODEL" = F021 ]; then
+    download "$BASE_URL/installer/detect/printer_fw.sh" "$BOOTSTRAP_DIR/printer_fw.sh"
+fi
 download "$BASE_URL/bootstrap/prerequisites.sh" "$BOOTSTRAP_DIR/prerequisites.sh"
 download "$BASE_URL/bootstrap/repository-refresh.sh" "$BOOTSTRAP_DIR/repository-refresh.sh"
 download "$BASE_URL/bootstrap/entware/install.sh" "$BOOTSTRAP_DIR/entware/install.sh"

@@ -92,6 +92,73 @@ migration_is_complete() {
                 self.assertEqual(output, ["a|macros|first", "b|macros|second|detail"])
                 self.assertEqual(calls, ["installed:macros"])
 
+    def test_standard_cancel_upgrade_retry_and_fresh_install(self):
+        component = "start-print-fast-stop"
+        for model, eligible in (("F021", True), ("F021", False),
+                                ("F008", True), ("F012", True)):
+            with self.subTest(model=model, eligible=eligible):
+                script = f'''
+K2_PRINTER_MODEL={model}
+. "${{UPDATE_SCRIPT%/menus/update.sh}}/migrations/catalog.sh"
+migration_catalog | awk -F '|' '$1 != "k2-standard-cancel-front-limit-v1" {{ print $1 }}' > "$MIGRATION_COMPLETED"
+migration_pending_components
+warn() {{ :; }}
+migration_mark_component_current {component} || true
+migration_pending_components
+'''
+                expected = [component] if model == "F021" and eligible else []
+                # A stale snapshot cannot bypass the firmware or macros gate.
+                result, _ = self.run_scan([], eligible=eligible, snapshot=(component,),
+                                          script=script)
+                self.assertEqual(result, expected * 2)
+                result, _ = self.run_scan([], eligible=eligible, installed=(component,),
+                                          script=script)
+                self.assertEqual(result, expected)
+
+        # Fresh macros install includes Fast Stop. No separate repair remains.
+        result, _ = self.run_scan([], eligible=True, installed=("macros", component),
+                                  script='''
+K2_PRINTER_MODEL=F021
+. "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"
+migration_mark_component_current macros
+migration_mark_component_current macros
+grep -xc k2-standard-cancel-front-limit-v1 "$MIGRATION_COMPLETED"
+migration_pending_components
+''')
+        self.assertEqual(result, ["1"])
+
+    def test_standard_only_updates_existing_components_and_retries(self):
+        entries = (("k2-standard-single-z-fan-v1", "macros"),
+                   ("k2-standard-fixed-purge-v1", "macros"),
+                   ("k2-standard-carto-center-v1", "cartographer"),
+                   ("k2-standard-screw-points-v1", "screws_tilt_adjust"),
+                   ("k2-standard-screw-points-v2", "screws_tilt_adjust"))
+        for entry, component in entries:
+            for model in ("F021", "F012", "F008"):
+                with self.subTest(model=model, component=component):
+                    script = f'''
+K2_PRINTER_MODEL={model}
+. "${{UPDATE_SCRIPT%/menus/update.sh}}/migrations/catalog.sh"
+migration_catalog | awk -F '|' '$1 != "{entry}" {{ print $1 }}' > "$MIGRATION_COMPLETED"
+migration_pending_components
+migration_mark_component_current {component} >/dev/null || true
+migration_pending_components
+'''
+                    result, _ = self.run_scan([], installed=(component,), script=script)
+                    self.assertEqual(result, [component] if model == "F021" else [])
+                    result, _ = self.run_scan([], script=script)
+                    self.assertEqual(result, [])
+                    result, _ = self.run_scan([], present=(component,), script=script)
+                    self.assertEqual(result, [component, component] if model == "F021" else [])
+
+    def test_standard_excludes_unsupported_hardware_even_in_old_snapshot(self):
+        names = ("r3men-bed", "nozzle-camera", "nozzle-usb-cartographer",
+                 "nozzle-camera-mount-compatibility")
+        output, _ = self.run_scan([f"{n}-v1|{n}|check|refresh" for n in names],
+                                  installed=names, snapshot=names,
+                                  script="K2_PRINTER_MODEL=F021; migration_pending_components")
+        self.assertEqual(output, [])
+
     def test_pro_updates_are_offered_once_to_existing_installs(self):
         script = '''
 . "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"

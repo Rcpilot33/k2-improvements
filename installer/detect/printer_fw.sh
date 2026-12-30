@@ -8,6 +8,30 @@ detect_installed_firmware() {
     fi
 }
 
+# Newer Standard images select different homing and heater profiles by
+# structure_version. Our managed Klipper startup uses the base profile only.
+check_firmware_profile() {
+    local board structure
+    case "$1:$2" in
+        F021:1.1.5.5|F021:1.1.8.3) return 0 ;;
+        F021:*|F012:1.1.8.9|F012:1.1.8.16) ;;
+        F008:*|F012:*) return 0 ;;
+        *) echo "Unsupported printer model: ${1:-unknown}" >&2; return 1 ;;
+    esac
+    board=$(get_sn_mac.sh board 2>/dev/null) || board=
+    if [ "$board" != CR0CN200400C10 ]; then
+        echo "Cannot verify the $1 profile on firmware ${2:-unknown}. Expected board CR0CN200400C10, found ${board:-unknown}." >&2
+        return 1
+    fi
+    if [ "$1" = F021 ]; then
+        structure=$(get_sn_mac.sh structure_version 2>/dev/null) || structure=
+        if [ "$structure" != 0 ]; then
+            echo "K2 Standard requires structure_version 0 for the base profile. Found ${structure:-unknown}. Setup and repairs are blocked." >&2
+            return 1
+        fi
+    fi
+}
+
 detect_printer_fw() {
     local v model
     v=$(detect_installed_firmware)
