@@ -2,8 +2,8 @@
 
 On a K2 Plus running the verified 1.1.8.0 firmware, choose **Optional extras →
 Camera → Automatic reporting photos** while idle. Confirm blocking and check
-that the menu shows **Guard installed**. Choose the same item again to restore
-the **Factory helper**. No restart is needed.
+that the menu shows **BLOCKED**. To allow reporting photos again, select
+the same item and confirm. The menu will show **ALLOWED**. No restart is needed.
 
 The extra is off by default on both Cartographer and stock-probe printers.
 Existing users get the menu through **Update installer / apply updates**.

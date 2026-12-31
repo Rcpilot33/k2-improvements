@@ -418,7 +418,7 @@ menu_reporting_photos() {
     printf '  Cloud settings, live video, timelapses and camera calibration stay unchanged.\n'
     printf '  Existing photos can still upload. Other telemetry is unaffected.\n\n'
     if [ "$state" = BLOCKED ]; then
-        confirm 'Restore factory reporting photos?' || return 0
+        confirm 'Allow automatic reporting photos again?' || return 0
         action=remove
     else
         confirm 'Block automatic reporting photos?' || return 0
@@ -430,7 +430,7 @@ menu_reporting_photos() {
     elif [ "$action" = install ]; then
         migration_mark_component_current reporting-photos || warn 'Photo blocking update remains pending.'
     else
-        info 'Factory capture helper restored.'
+        info 'Automatic reporting photos are allowed again.'
     fi
     press_enter
 }
@@ -458,8 +458,8 @@ reporting_photos_menu_state() {
        digest=$(sha256sum "$helper" 2>/dev/null); then
         # Exact GUARD and CAPTURE digests from reporting-photos/manage.py.
         case "${digest%% *}" in
-            f9b1f321ab83222984f6bf5c558d49011829a5e3b472ac2e4e63a43f3fbf39ca) printf 'Guard installed'; return ;;
-            96b0e8f2baca82442ec5ba207c9e4ccb1052fb677a7d37e45b37e29b92134bfd) printf 'Factory helper'; return ;;
+            f9b1f321ab83222984f6bf5c558d49011829a5e3b472ac2e4e63a43f3fbf39ca) printf 'BLOCKED'; return ;;
+            96b0e8f2baca82442ec5ba207c9e4ccb1052fb677a7d37e45b37e29b92134bfd) printf 'ALLOWED'; return ;;
         esac
     fi
     printf 'UNVERIFIED'

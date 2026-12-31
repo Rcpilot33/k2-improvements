@@ -93,7 +93,7 @@ reporting_photos_action() { echo "$1" >> calls; return 1; }
 press_enter() { :; }
 confirm() { echo unexpected >> calls; return 1; }
 test "$(chamber_camera_menu_state)" = Stock
-test "$(reporting_photos_menu_state)" = 'Guard installed'
+test "$(reporting_photos_menu_state)" = BLOCKED
 test ! -e calls
 if menu_reporting_photos; then exit 5; fi
 test "$(cat calls)" = state
@@ -104,7 +104,7 @@ test "$(chamber_camera_menu_state)" = UNVERIFIED
 printf 'edited\n' >> ai_capture
 test "$(reporting_photos_menu_state)" = UNVERIFIED
 sha256sum() { printf '%s  %s\n' "$FACTORY_HASH" "$1"; }
-test "$(reporting_photos_menu_state)" = 'Factory helper'
+test "$(reporting_photos_menu_state)" = ALLOWED
 sha256sum() { return 1; }
 test "$(reporting_photos_menu_state)" = UNVERIFIED
 """
