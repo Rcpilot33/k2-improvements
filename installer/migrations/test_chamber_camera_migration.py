@@ -62,8 +62,14 @@ migration_require_idle() { return 0; }
 warn() { echo "$*" >&2; }
 info() { echo "$*"; }
 is_cartographer() { test "$CARTO" = 1; }
-chamber_camera_action() {
+# Exercise the real dispatcher with an incompatible python3 first on PATH.
+unset K2_PYTHON
+python3() { echo "unexpected PATH interpreter" >&2; exit 12; }
+function /usr/bin/python3 {
+    test "$1" = -B && test "$2" = "$INSTALLER_DIR/installer/extras/stock-chamber-camera/manage.py" || exit 13
+    shift 2
     case "$1" in
+        install|diagnostics|remove) echo "stock $1" ;;
         eligible) test "$INSTALLED" = 1 && test "$COMPATIBLE" = 1 ;;
         current) test "$CURRENT" = 1 ;;
         update)
@@ -90,6 +96,18 @@ echo stock-chamber-camera > "$MIGRATION_STATE_DIR/plan"
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertNotIn("unexpected restart", run.stdout)
             return run.stdout
+
+    def test_camera_menu_uses_firmware_python_and_respects_explicit_override(self):
+        out = self.run_case(r'''
+chamber_camera_action diagnostics
+chamber_camera_action install
+chamber_camera_action remove
+fixture_python() { echo "override $3"; }
+K2_PYTHON=fixture_python chamber_camera_action diagnostics
+''')
+        self.assertEqual(out.splitlines(), [
+            "stock diagnostics", "stock install", "stock remove", "override diagnostics"
+        ])
 
     def test_fresh_pro_incompatible_and_removed_are_never_auto_installed(self):
         for options in (dict(INSTALLED="0"),dict(COMPATIBLE="0"),

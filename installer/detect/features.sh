@@ -151,7 +151,9 @@ chamber_camera_supported_model() {
 
 chamber_camera_action() {
     chamber_camera_supported_model || return 1
-    "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/installer/extras/stock-chamber-camera/manage.py" "$1"
+    # Match the boot service. Entware's python3 can lack pidfds and use a
+    # different libc from the stock camera adapter.
+    "${K2_PYTHON:-/usr/bin/python3}" -B "$INSTALLER_DIR/installer/extras/stock-chamber-camera/manage.py" "$1"
 }
 
 is_stock_chamber_camera() {
