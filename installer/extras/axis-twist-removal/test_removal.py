@@ -224,18 +224,18 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual((self.extras / "probe.py").read_bytes(), self.helper)
 
     def test_read_only_preflight_does_not_create_backup_or_change_files(self):
-        with mock.patch.object(M.urllib.request, "urlopen", return_value=self.ready()) as url:
+        with mock.patch("urllib.request.urlopen", return_value=self.ready()) as url:
             self.assertEqual(M.main(self.argv("--check-only")), 0)
         self.assertIn("/printer/objects/query?", url.call_args.args[0])
         self.assertFalse((self.cfg / "atc-removal-backups").exists())
         self.assertEqual((self.extras / "probe.py").read_bytes(), self.helper)
 
     def test_apply_requires_two_ready_idle_checks_then_becomes_noop(self):
-        with mock.patch.object(M.urllib.request, "urlopen", side_effect=lambda *a, **k: self.ready()) as url:
+        with mock.patch("urllib.request.urlopen", side_effect=lambda *a, **k: self.ready()) as url:
             self.assertEqual(M.main(self.argv("--apply")), 0)
             self.assertEqual(url.call_count, 2)
         self.assertEqual(M.main(self.argv("--verify-only")), 0)
-        with mock.patch.object(M.urllib.request, "urlopen", return_value=self.ready()):
+        with mock.patch("urllib.request.urlopen", return_value=self.ready()):
             self.assertEqual(M.main(self.argv("--apply")), 3)
         self.assertEqual(len(list((self.cfg / "atc-removal-backups").iterdir())), 1)
 
@@ -244,12 +244,12 @@ class RemovalTests(unittest.TestCase):
                           {"idle_timeout": {"state": "Printing"}}, {"configfile": {"save_config_pending": True}},
                           {"configfile": {}}, {"webhooks": {"state": "shutdown"}}):
             with self.subTest(overrides=overrides):
-                with mock.patch.object(M.urllib.request, "urlopen", return_value=self.ready(**overrides)):
+                with mock.patch("urllib.request.urlopen", return_value=self.ready(**overrides)):
                     self.assertEqual(M.main(self.argv("--apply")), 1)
                 self.assertEqual((self.extras / "probe.py").read_bytes(), self.helper)
 
     def test_disconnected_moonraker_is_refused(self):
-        with mock.patch.object(M.urllib.request, "urlopen", side_effect=OSError("unavailable")):
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("unavailable")):
             self.assertEqual(M.main(self.argv("--apply")), 1)
         self.assertFalse((self.cfg / "atc-removal-backups").exists())
 

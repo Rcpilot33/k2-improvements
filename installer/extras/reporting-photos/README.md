@@ -2,8 +2,8 @@
 
 On a K2 Plus running the verified 1.1.8.0 firmware, choose **Optional extras →
 Camera → Automatic reporting photos** while idle. Confirm blocking and check
-that the menu shows **BLOCKED**. Choose the same item again to restore
-**FACTORY** behavior. No restart is needed.
+that the menu shows **Guard installed**. Choose the same item again to restore
+the **Factory helper**. No restart is needed.
 
 The extra is off by default on both Cartographer and stock-probe printers.
 Existing users get the menu through **Update installer / apply updates**.
@@ -27,9 +27,10 @@ other telemetry. **Previously saved photos may still upload.**
 
 ## Verification and recovery
 
-The installer checks the camera helper and both firmware callers against
-known file hashes. It refuses custom helpers or mismatched firmware. If
-the menu shows **UNVERIFIED**, open the item to see the reason. A firmware
+The menu identifies the active camera helper by its file hash. Opening the
+item also verifies the factory helper and both firmware callers before
+offering a change. The installer refuses custom helpers or mismatched
+firmware. If the menu shows **UNVERIFIED**, open the item for a full check. A firmware
 upgrade can replace the guard. Check again before printing after an upgrade.
 
 The filter has been tested with a substitute camera. Physical printer

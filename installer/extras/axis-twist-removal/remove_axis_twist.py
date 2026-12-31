@@ -8,15 +8,11 @@ The shell entry point performs the protected restart only after this succeeds.
 import argparse
 import glob
 import hashlib
-import json
 import os
 from pathlib import Path
 import re
 import stat
 import sys
-import tempfile
-import time
-import urllib.request
 
 
 HERE = Path(__file__).resolve().parent
@@ -277,6 +273,10 @@ def plan_removal(config_dir, klipper_dir):
 
 
 def safe_idle(url):
+    # Menu detection only reads local files. Load networking for removal only.
+    import json
+    import urllib.request
+
     endpoint = url.rstrip("/") + "/printer/objects/query?webhooks&print_stats&idle_timeout&configfile"
     with urllib.request.urlopen(endpoint, timeout=10) as response:
         status = json.load(response)["result"]["status"]
@@ -300,6 +300,8 @@ def snapshot(path):
 
 
 def atomic_write(path, data, mode=0o644):
+    import tempfile
+
     fd, temp = tempfile.mkstemp(prefix=".atc-restore-", dir=str(path.parent))
     try:
         with os.fdopen(fd, "wb") as output:
@@ -314,6 +316,10 @@ def atomic_write(path, data, mode=0o644):
 
 
 def apply_plan(plan, before_commit=None):
+    import json
+    import tempfile
+    import time
+
     touched = list(plan["replacements"]) + plan["removals"]
     if not touched:
         return None

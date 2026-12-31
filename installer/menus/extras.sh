@@ -42,15 +42,23 @@ _extras_requires_label() {
 }
 
 extra_line() {
-    printf '%s\n' "$_EXTRAS" | grep "^$1|" | head -1
+    local row
+    while IFS= read -r row; do
+        case "$row" in "$1|"*) printf '%s\n' "$row"; return 0 ;; esac
+    done <<EOF
+$_EXTRAS
+EOF
+    return 0
 }
 
 extra_state() {
     local line det req
     line="$(extra_line "$1")"
     [ -n "$line" ] || { c_yellow 'UNAVAILABLE'; return; }
-    det=$(printf '%s' "$line" | cut -d'|' -f2)
-    req=$(printf '%s' "$line" | cut -d'|' -f5)
+    # Avoid starting grep, head and two cuts for every displayed row.
+    det=${line#*|}
+    det=${det%%|*}
+    req=${line##*|}
 
     if [ "$req" = is_stock_nozzle_camera_available ] && ! "$req" 2>/dev/null; then
         c_yellow 'UNAVAILABLE (JIMMYV MOUNT)'
@@ -427,6 +435,36 @@ menu_reporting_photos() {
     press_enter
 }
 
+# An untouched stock camera has no package, launcher or runtime state. Keep
+# the full health and ownership checks for anything installed or recovering.
+chamber_camera_menu_state() {
+    local path
+    for path in /mnt/UDISK/bin/k2-chamber-pacing.pyz /etc/init.d/k2-chamber-pacing \
+                /etc/rc.d/S99k2-chamber-pacing /var/run/k2-chamber-pacing.pending \
+                /var/run/k2-chamber-pacing.json; do
+        if [ -e "$path" ] || [ -L "$path" ]; then
+            chamber_camera_action state || printf 'UNVERIFIED'
+            return
+        fi
+    done
+    printf 'Stock'
+}
+
+# Describe only the active helper here. Selecting this row still verifies
+# the ROM helper and both firmware servers before offering either action.
+reporting_photos_menu_state() {
+    local helper=/usr/bin/ai_capture digest
+    if [ -f "$helper" ] && [ ! -L "$helper" ] && [ -x "$helper" ] &&
+       digest=$(sha256sum "$helper" 2>/dev/null); then
+        # Exact GUARD and CAPTURE digests from reporting-photos/manage.py.
+        case "${digest%% *}" in
+            f9b1f321ab83222984f6bf5c558d49011829a5e3b472ac2e4e63a43f3fbf39ca) printf 'Guard installed'; return ;;
+            96b0e8f2baca82442ec5ba207c9e4ccb1052fb677a7d37e45b37e29b92134bfd) printf 'Factory helper'; return ;;
+        esac
+    fi
+    printf 'UNVERIFIED'
+}
+
 # Register each visible action as it is printed. These local variables belong
 # to menu_extras and are reset on each redraw, including after ATC removal.
 extra_menu_item() {
@@ -437,27 +475,42 @@ extra_menu_item() {
 
 menu_extras() {
     local extra_count extra_actions carto c action index
+    local chamber photos legacy camera_controls
     while :; do
         extra_count=0
         extra_actions=''
-        carto=no
-        if is_cartographer; then carto=yes; fi
         clear
         ui_heading 'OPTIONAL EXTRAS'
+        if [ -t 1 ]; then printf '  Checking installed extras...'; fi
+        # Collect the slow probes before drawing numbered choices. Recheck
+        # on every visit so removals and hot-plugged cameras are reflected.
+        carto=no
+        if is_cartographer; then carto=yes; fi
+        camera_controls=$(extra_state 3do-camera)
+        chamber=''
+        if chamber_camera_supported_model; then
+            chamber=$(chamber_camera_menu_state)
+            chamber=${chamber:-UNVERIFIED}
+        fi
+        photos=''
+        if reporting_photos_supported; then photos=$(reporting_photos_menu_state); fi
+        legacy=no
+        if has_legacy_axis_twist; then legacy=yes; fi
+        if [ -t 1 ]; then printf '\r\033[K'; fi
         printf '\n Hardware\n'
         extra_menu_item r3men-bed 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
         printf '\n Camera\n'
         extra_menu_item nozzle-camera 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
-        extra_menu_item 3do-camera '3DO nozzle camera controls' "$(extra_state 3do-camera)"
-        if chamber_camera_supported_model; then
-            extra_menu_item stock-chamber-camera 'Stock Chamber Camera Optimization' "$(chamber_camera_action state)"
+        extra_menu_item 3do-camera '3DO nozzle camera controls' "$camera_controls"
+        if [ -n "$chamber" ]; then
+            extra_menu_item stock-chamber-camera 'Stock Chamber Camera Optimization' "$chamber"
         fi
-        if reporting_photos_supported; then
-            extra_menu_item reporting-photos 'Automatic reporting photos' "$(reporting_photos_action state 2>/dev/null || echo UNVERIFIED)"
+        if [ -n "$photos" ]; then
+            extra_menu_item reporting-photos 'Automatic reporting photos' "$photos"
         fi
         printf '\n Print workflow\n'
         extra_menu_item kamp-adaptive-purge 'KAMP adaptive purge' "$(extra_state kamp-adaptive-purge)"
-        if has_legacy_axis_twist; then
+        if [ "$legacy" = yes ]; then
             extra_menu_item axis-twist-removal 'Remove legacy Axis Twist' "$(c_yellow 'REMOVAL AVAILABLE')"
         fi
         if [ "$carto" = yes ]; then
