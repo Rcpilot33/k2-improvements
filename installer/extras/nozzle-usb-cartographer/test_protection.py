@@ -280,6 +280,21 @@ class ProtectionTests(unittest.TestCase):
                 else:
                     self.assertFalse(events.exists())
 
+        env['MIGRATION_STATE_DIR'] = self.base.as_posix()
+        baseline = self.base / 'verified-setup'
+        (self.config / 'printer.cfg').write_text('[prtouch_v3]\n')
+        for previous, answer, expected in ((False, b'y\n', 1), (True, b'n\n', 2), (True, b'y\n', 0)):
+            events.unlink(missing_ok=True)
+            baseline.write_text('model=K2 Plus\nsetup=stock-probe\n' +
+                                ('option=nozzle-usb-cartographer\n' if previous else ''))
+            result = subprocess.run([BASH, script.as_posix(), '--restore-stock-ai'], input=answer,
+                                    env=env, capture_output=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            if expected:
+                self.assertFalse(events.exists())
+            else:
+                self.assertEqual(events.read_text().splitlines(), ['configure:ai-only', 'restart'])
+
     @unittest.skipUnless(Path(BASH).exists(), "bash required")
     def test_completed_v1_still_offers_boot_fix_and_old_hook_is_not_current(self):
         self.apply("power")

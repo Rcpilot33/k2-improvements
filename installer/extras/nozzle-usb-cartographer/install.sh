@@ -4,7 +4,22 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../../.." && pwd)
 . "$REPO_ROOT/scripts/stock_nozzle_camera.sh"
 MODE="${1:-}"
+cfg="${PRINTER_CFG_DIR:-/mnt/UDISK/printer_data/config}"
+baseline="${MIGRATION_STATE_DIR:-/mnt/UDISK/root/.k2-improvements/installer-state/updater}/verified-setup"
+stock_ai_only() {
+    grep -Fxq 'setup=stock-probe' "$baseline" &&
+    grep -Fxq 'model=K2 Plus' "$baseline" &&
+    grep -Fxq 'option=nozzle-usb-cartographer' "$baseline" &&
+    [ ! -e "$cfg/custom/cartographer.cfg" ] &&
+    grep -Eq '^\[prtouch_v3\][[:space:]]*$' "$cfg/printer.cfg" &&
+    ! stock_nozzle_camera_present
+}
 case "$MODE" in
+    --restore-stock-ai)
+        stock_ai_only || { echo 'Check the saved PR Touch setup and nozzle camera.' >&2; exit 1; }
+        printf 'Factory nozzle camera still removed? Restore AI protection only [y/N]: '
+        read -r answer
+        case "$answer" in y|Y|yes|YES) MODE=ai-only ;; *) exit 2 ;; esac ;;
     --ai-only) MODE=ai-only ;;
     --power) MODE=power ;;
     --refresh) MODE=refresh ;;
@@ -34,7 +49,12 @@ case "$MODE" in
         ;;
     *) echo 'ERROR: invalid nozzle-camera protection option' >&2; exit 1 ;;
 esac
-if [ "$MODE" != remove ]; then
+if [ "${1:-}" = --restore-stock-ai ]; then
+    : # Confirmed above. Never restore the Cartographer startup dependency.
+elif [ "$MODE" = refresh ] && grep -Fxq '# usb_power_hold: 0' "$cfg/custom/k2_nozzle_camera_guard.cfg" &&
+     stock_ai_only; then
+    MODE=ai-only
+elif [ "$MODE" != remove ]; then
     stock_nozzle_camera_is_jimmyv || {
         echo 'ERROR: select a JimmyV mount first' >&2; exit 1;
     }

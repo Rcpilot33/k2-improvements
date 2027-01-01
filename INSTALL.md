@@ -213,6 +213,7 @@ unavailable.
 | Keep stock PR Touch | **Install or change setup → Stock probe** | Installs the supported core stack without Cartographer. |
 | Install Cartographer | **Install or change setup → Cartographer setup** | Installs Cartographer and offers the required mount-offset picker. |
 | Convert an installed stock setup | **Install or change setup → Convert stock setup to Cartographer** | Retains and skips compatible components already installed by the stock path. |
+| Return to the original probe | [Install or change setup → Return to stock PR Touch](#return-to-stock-pr-touch) | Experimental, K2 Plus stock kernel only. |
 | Install an optional feature | **Optional extras** | Shows its current state and runs only that installer. |
 | Repair a core component | **Maintenance and recovery → Core component installer** | Opens the advanced individual-component menu. |
 
@@ -225,9 +226,50 @@ The guided installers run dependencies in order. Before each step, the menu
 checks the installed state and skips completed components. The final summary
 reports installed, skipped, and failed steps.
 
-The stock installer does not remove an existing Cartographer installation or
-convert a Cartographer printer back to stock PR Touch. It stops when
-Cartographer is detected.
+### Return to stock PR Touch
+
+**Experimental. Hardware testing is pending.** This separate, supervised
+operation is for the K2 Plus (F008) running its matching stock kernel on
+1.1.8.0 or 1.1.8.2 with a verified Cartographer V4 6.2.0 USB bridge setup.
+It leaves both firmware slots and the next boot selection alone. Fresh stock
+installs still use **Stock probe**. Existing users get the menu entry through
+**Update installer**. Updating alone never changes the probe.
+
+1. Complete any pending setup review. Verify the stock PR Touch hardware
+   is intact and connected. Leave Cartographer connected for the initial
+   checks. Keep the printer idle, cold and unhomed with heaters and 3DO
+   video off. Stay at the printer throughout.
+2. Choose **Install or change setup → Return to stock PR Touch**. Review
+   the plan before typing `RETURN PR TOUCH`. Enter cancels. The installer
+   saves a verified backup on UDISK and restores the matching factory
+   probe section and drivers. It removes Cartographer services, the plate
+   selector, touch offsets and obsolete meshes. Material Z offsets start
+   at zero. Compatible extras and unrelated tuning stay in place. If the
+   nozzle camera was removed, AI protection stays enabled and Klipper
+   stops waiting for Cartographer USB at startup.
+3. Wait for **Files staged**. Do not home, print or issue a software
+   restart. Power off completely. Disconnect Cartographer while off and
+   check the stock hardware. Power on and reopen the installer. Choose
+   **1** only after a full power cycle. A changed boot ID alone cannot
+   distinguish a cold boot from a software reboot.
+4. Wait for verification of the running probe, empty mesh, zero offset,
+   homing guard and installed components. The installer refreshes the stock
+   OTA baseline after these checks. Supervise the first homing and a fresh
+   full-bed mesh. Check the result and calibrate the first layer before
+   resuming normal printing. Keep the stock kernel selected for this test.
+
+If interrupted, reopen the installer. **0** leaves recovery pending.
+**2** offers rollback before the new baseline is committed. Confirm cold
+and idle, then type `RESTORE CARTOGRAPHER`. After restoration, power off,
+reconnect the scanner while off, power on and verify through the installer.
+If a check reports conflicting edits or a damaged backup, leave the printer
+stopped and inspect the log. Avoid editing files, updating or switching
+kernels while recovery is pending.
+
+The pending backup is under
+`/mnt/UDISK/root/.k2-improvements/installer-state/stock-probe-pending/`.
+Successful verification retains it as `stock-probe-backup-<timestamp>/`.
+Both stages log to `/mnt/UDISK/printer_data/logs/k2-installer.log`.
 
 ## Main menu reference
 

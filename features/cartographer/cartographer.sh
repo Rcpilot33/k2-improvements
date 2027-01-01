@@ -5,7 +5,7 @@ case "${1:-}" in
         exit 1
         ;;
     disable)
-        echo "Return to stock PR Touch requires a known-good stock backup or factory reset. See Maintenance and recovery." >&2
+        echo "On a compatible K2 Plus stock kernel, use Install or change setup > Return to stock PR Touch. See INSTALL.md." >&2
         exit 1
         ;;
     restart)

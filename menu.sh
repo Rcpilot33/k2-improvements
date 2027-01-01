@@ -50,6 +50,10 @@ done
 
 require_root
 ensure_path
+if [ -e "$MIGRATION_STATE_DIR/../stock-probe-pending" ]; then
+    run_logged_install probe-recovery menu_probe_recovery
+    exit $?
+fi
 ota_bootstrap_preflight
 migration_offer_on_startup
 main_menu

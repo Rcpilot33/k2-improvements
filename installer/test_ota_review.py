@@ -432,6 +432,25 @@ ota_review
         self.assertIn("option=nozzle-usb-cartographer", self.snapshot.read_text())
         self.assertNotIn("wiring prompt", self.shell(script, CHOICE="back").stdout)
 
+    def test_stock_return_repair_only_offers_ai_for_existing_guard(self):
+        self.snapshot.write_text('firmware=1.1.8.0\nmodel=K2 Plus\nsetup=stock-probe\noption=nozzle-usb-cartographer\n')
+        result = self.shell("""
+extra_line() { :; }
+ota_component_ready() {
+    [ "$1" != nozzle-usb-cartographer ] || [ -f "$MIGRATION_STATE_DIR/repaired" ]
+}
+sh() {
+    echo "repair $2"
+    [ "$2" = --restore-stock-ai ] && touch "$MIGRATION_STATE_DIR/repaired"
+}
+migration_mark_component_current() { echo "record $1"; }
+ota_review
+""")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("repair --restore-stock-ai", result.stdout)
+        self.assertIn("record nozzle-usb-cartographer", result.stdout)
+        self.assertNotIn("--ota-repair", result.stdout)
+
     def test_nested_idle_check_during_ota_repair(self):
         harness = """
 . scripts/stock_nozzle_camera.sh

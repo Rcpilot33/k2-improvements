@@ -133,6 +133,7 @@ the [complete installation guide](./INSTALL.md).
 | Keep stock PR Touch | **Install or change setup → Stock probe** |
 | Install Cartographer directly | **Install or change setup → Cartographer setup** |
 | Add Cartographer later | **Install or change setup → Convert stock setup to Cartographer** |
+| Return a managed K2 Plus to its original probe | [Install or change setup → Return to stock PR Touch](./INSTALL.md#return-to-stock-pr-touch) (experimental, stock kernel only) |
 | Add one optional feature | **Optional extras** |
 | Repair one core component | **Maintenance and recovery → Core component installer** |
 | Check or switch K2 Plus boot slots, or install the optional custom kernel | [Maintenance and recovery → Kernel and firmware](./INSTALL.md#k2-plus-kernel-and-firmware) |
@@ -141,9 +142,9 @@ the [complete installation guide](./INSTALL.md).
 | Apply already-installed Klippy feature code | **Maintenance and recovery → Apply Klipper feature-code updates** |
 
 The menu detects installed components, skips completed work, and reports what
-was installed, skipped, or failed. The stock-probe installer will stop if it
-detects Cartographer; it does not automatically convert a Cartographer printer
-back to stock PR Touch.
+was installed, skipped, or failed. The stock-probe installer stops if it
+detects Cartographer. Returning to PR Touch requires a separate confirmation
+and a full power cycle.
 
 Installer updates are tracked separately from installed printer components.
 After pulling newer installer files, the menu recommends only migrations that

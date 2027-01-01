@@ -221,7 +221,8 @@ ota_write_snapshot() {
         fi
         for option in $options; do printf 'option=%s\n' "$option"; done
     } > "$tmp" || return 1
-    if [ "$state" = captured ] || [ ! -f "$MIGRATION_STATE_DIR/settings-$setup.zip" ]; then
+    if [ "$state" = captured ] || [ "${PROBE_CONVERSION:-0}" = 1 ] ||
+       [ ! -f "$MIGRATION_STATE_DIR/settings-$setup.zip" ]; then
         ota_settings save "$setup" "$tmp" || { rm -f "$tmp"; return 1; }
     fi
     mv "$tmp" "$OTA_SNAPSHOT"
@@ -298,7 +299,7 @@ ota_bootstrap_preflight() {
 
 ota_review() (
     local setup options available fw name missing manual extra tmp choice requirement repair_nozzle_usb=0
-    local offsets_after_restart=0
+    local offsets_after_restart=0 nozzle_mode=--ota-repair
     OTA_REVIEW_ACTIVE=1
     fw=$(detect_installed_firmware)
     printf 'Reviewing local setup. Installed firmware: %s, saved baseline: %s\n' \
@@ -373,7 +374,13 @@ ota_review() (
             fi
             case "$name" in
                 nozzle-usb-cartographer)
-                    info 'This review will ask how the Cartographer probe is wired before restoring nozzle-camera protection.'
+                    if [ "$setup" = stock-probe ]; then
+                        [ "${K2_PRINTER_MODEL:-}" = F008 ] || { warn 'Review nozzle-camera protection manually.'; return 1; }
+                        info 'Confirm the factory nozzle camera is still absent before restoring AI protection.'
+                        nozzle_mode=--restore-stock-ai
+                    else
+                        info 'This review will ask how the Cartographer probe is wired before restoring nozzle-camera protection.'
+                    fi
                     repair_nozzle_usb=1 ;;
                 secure-auth)
                     warn "Review $name in Optional extras to confirm the current SSH settings."
@@ -396,10 +403,11 @@ ota_review() (
             fi
         fi
         if [ "$repair_nozzle_usb" = 1 ] && ! ota_component_ready nozzle-usb-cartographer; then
-            info 'Checking Cartographer wiring and restoring nozzle USB protection...'
+            info 'Checking hardware and restoring nozzle-camera protection...'
             # The hardware installer checks live print status. Recover Moonraker
             # and Klipper first when they were part of the automatic repairs.
-            K2_DEFER_FIRMWARE_RESTART=0 sh "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/install.sh" --ota-repair || {
+            K2_DEFER_FIRMWARE_RESTART=0 MIGRATION_STATE_DIR="$MIGRATION_STATE_DIR" \
+                sh "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/install.sh" "$nozzle_mode" || {
                 warn 'Nozzle-camera protection is still pending. Retry from this review.'
                 return 1
             }
