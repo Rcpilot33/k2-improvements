@@ -20,6 +20,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))  # Isolated Python (-I).
 import kernel_install as writer
 import kernel_probe as launcher
+import kernel_recovery
 import kernel_sync
 from kernel_progress import MIB, track_blocks
 
@@ -496,7 +497,7 @@ def confirm_selection(info, target, build, quick_switch, prepare):
     return input('  Type %s to continue, or Enter to cancel > ' % phrase) == phrase
 
 
-def offer_reboot(info, target, verified, route):
+def offer_reboot(info, target, verified, route, build):
     active = info[0]
     print('  Saved %s and verified readback. Still running %s.' % (target, active))
     print('  Keep the printer idle. Do not update firmware until the selected slot boots.')
@@ -510,17 +511,25 @@ def offer_reboot(info, target, verified, route):
         print('  No reboot requested. When cool and idle, power off, wait for fans and screen')
         print('  to stop, then power on and verify the slots.')
         return
-    reboot_selected(info, target, verified, route)
+    reboot_selected(info, target, verified, route, build)
 
 
-def reboot_selected(info, target, verified, route):
+def reboot_selected(info, target, verified, route, build):
     active, _, notes = info
+    boxes = kernel_recovery.before_switch() if route is not None else None
     # The existing kernel and live probe still belong to the source slot.
     # The symlink and saved boot settings may already point at the destination.
     require(guard((active, target, notes), route) == verified,
             'Settings changed after selection. Reboot cancelled.')
-    print('  Requesting Linux reboot to %s now.' % target, flush=True)
-    subprocess.run(['/sbin/reboot'], check=True, timeout=10)
+    if boxes is not None:
+        kernel_recovery.arm(target, build, boxes)
+    try:
+        print('  Requesting Linux reboot to %s now.' % target, flush=True)
+        subprocess.run(['/sbin/reboot'], check=True, timeout=10)
+    except BaseException:
+        if boxes is not None:
+            kernel_recovery.disarm()
+        raise
 
 
 def prepared(records, slot='A'):
@@ -783,6 +792,8 @@ def run(action, version, mode='cartographer'):
         require(mode == 'cartographer' or build not in CUSTOM_BUILDS, 'Custom kernel requires Cartographer.')
         if build == DUAL:
             print('  Experimental dual-slot kernel. No automatic rollback.')
+        if route is not None:
+            print('  Linux reboot allows one protected firmware restart for extruder fault CM-2798E.')
         if not confirm_selection(info, target, build, quick, False):
             print('  Cancelled. No boot changes.')
             return
@@ -806,9 +817,9 @@ def run(action, version, mode='cartographer'):
     verified, next_route = commit(info, before, target, False, route, build)
     if quick:
         print('  Saved %s and verified readback.' % target)
-        reboot_selected(info, target, verified, next_route)
+        reboot_selected(info, target, verified, next_route, other_build)
     else:
-        offer_reboot(info, target, verified, next_route)
+        offer_reboot(info, target, verified, next_route, other_build)
 
 
 def locked_run(action, *args):

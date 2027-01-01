@@ -52,6 +52,8 @@ class SlotTests(unittest.TestCase):
         self.stack.enter_context(patch.object(os, 'readlink', side_effect=lambda _: str(self.link)))
         self.prompt = self.stack.enter_context(patch('builtins.input', return_value=''))
         self.reboot = self.stack.enter_context(patch.object(k.subprocess, 'run'))
+        self.recovery = self.mock('kernel_recovery')
+        self.recovery.before_switch.return_value = [1, 2]
 
     def mock(self, name, *args, **kwargs):
         m = patch.object(k, name, *args, **kwargs)
@@ -466,6 +468,16 @@ class SlotTests(unittest.TestCase):
         k.run('switch', '1.1.8.2')
         self.assertEqual(self.calls, [('A', False), ('B', False)])
         self.assertEqual(self.reboot.call_count, 2)
+        self.assertEqual([c.args for c in self.recovery.arm.call_args_list],
+                         [('A', k.DUAL, [1, 2]), ('B', k.STOCK_182, [1, 2])])
+
+    def test_failed_linux_reboot_disarms_one_shot(self):
+        self.prompt.return_value = 'y'
+        self.reboot.side_effect = OSError('reboot failed')
+        with self.assertRaisesRegex(OSError, 'reboot failed'):
+            k.run('switch', '1.1.8.0')
+        self.recovery.arm.assert_called_once_with('B', k.CUSTOM, [1, 2])
+        self.recovery.disarm.assert_called_once_with()
 
     def test_switch_round_trip_and_pending_reboot(self):
         self.prompt.return_value = 'SWITCH B'
@@ -558,6 +570,7 @@ class SlotTests(unittest.TestCase):
         k.run('prepare', '1.1.8.0', 'stock')
         self.assertEqual(self.calls, [('B', False), ('B', True), ('B', True)])
         self.assertEqual(self.reboot.call_count, 1)
+        self.recovery.arm.assert_not_called()
         self.launcher.assert_not_called()
         k.relink.assert_not_called()
 
@@ -585,21 +598,24 @@ class SlotTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, 'readback failed'):
             k.run('switch', '1.1.8.0')
         self.reboot.assert_not_called()
+        self.recovery.arm.assert_not_called()
         self.assertEqual(self.link, k.BRIDGE)
 
     def test_reboot_defaults_to_manual_including_eof_and_wrong_slot(self):
         for answer in ('', EOFError(), 'REBOOT A', 'yes'):
             self.prompt.side_effect = [answer]
-            k.offer_reboot(self.info, 'B', self.data, k.ROUTE)
+            k.offer_reboot(self.info, 'B', self.data, k.ROUTE, k.CUSTOM)
         self.reboot.assert_not_called()
+        self.recovery.arm.assert_not_called()
 
     def test_unsafe_or_changed_after_readback_blocks_reboot(self):
         for result in (RuntimeError('printing'), (b'changed', b'settings')):
             with patch.object(k, 'guard', side_effect=[result]):
                 self.prompt.return_value = 'REBOOT B'
                 with self.assertRaises(RuntimeError):
-                    k.offer_reboot(self.info, 'B', self.data, k.ROUTE)
+                    k.offer_reboot(self.info, 'B', self.data, k.ROUTE, k.CUSTOM)
         self.reboot.assert_not_called()
+        self.recovery.arm.assert_not_called()
 
     def test_partial_preparation_retry_and_repeat(self):
         self.prompt.return_value = 'PREPARE A'

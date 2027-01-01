@@ -658,6 +658,27 @@ A or B. Type `SWITCH A` or `SWITCH B` to save the selection. After verification,
 type `REBOOT A` or `REBOOT B` to reboot Linux, or press **Enter** to power
 cycle manually when ready. A Klipper restart leaves the Linux kernel running.
 
+#### Extruder motor recovery after a Linux slot switch
+
+On a K2 Plus with Cartographer, confirming a Linux reboot after switching
+slots enables one startup check. The installer records the connected CFS
+units and creates a temporary boot script. The script removes itself before
+checking the new boot. If the CFS inventory is unavailable before reboot,
+the switch proceeds without automatic recovery.
+
+For the first three minutes of startup, only a confirmed **CM-2798E**
+shutdown (`key798` for motor `e`) can trigger one protected
+`FIRMWARE_RESTART`. The selected slot and kernel must match. The printer
+must still be in standby, unhomed, with zero heater targets and no active
+or paused job. A previous restart command cancels the attempt. No second
+reset is sent, even if the first request times out.
+
+Wait for motor initialization and verify Cartographer and the original CFS
+units before homing. Read `/tmp/k2-switch-recovery.log` over SSH for the
+result. If recovery fails, leave the printer idle and inspect the fault.
+Normal boots, manual power cycles selected in diagnostics, stock-probe
+switches and firmware updates do not schedule this check.
+
 #### Optional custom kernel installation
 
 Start on the **stock** slot you intend to keep. Confirm it is the saved

@@ -51,7 +51,8 @@ class MoonrakerStub(BaseHTTPRequestHandler):
 
 
 class ProtectedRestartTests(unittest.TestCase):
-    def run_sequence(self, sequence, *, success=False, host_reload=True, motor_timeout=4):
+    def run_sequence(self, sequence, *, success=False, host_reload=True, motor_timeout=4,
+                     switch_recovery=False):
         with tempfile.TemporaryDirectory() as temp, HTTPServer(("127.0.0.1", 0), MoonrakerStub) as server:
             sleep = Path(temp, "sleep")
             sleep.write_bytes(b"#!/bin/sh\nexit 0\n")
@@ -67,7 +68,11 @@ class ProtectedRestartTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, args=(0.02,), daemon=True)
             thread.start()
             try:
-                run = subprocess.run(["sh", "scripts/firmware_restart.sh"], cwd=ROOT,
+                command = ["sh", "scripts/firmware_restart.sh"]
+                if switch_recovery:
+                    command.append("--switch-recovery")
+                    env["K2_FIRMWARE_RESTART_ATTEMPTS"] = "3"
+                run = subprocess.run(command, cwd=ROOT,
                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      text=True, timeout=30)
             finally:
@@ -77,6 +82,14 @@ class ProtectedRestartTests(unittest.TestCase):
         self.assertEqual(server.calls, expected, run.stdout)
         self.assertEqual(run.returncode, 0 if success else 1, run.stdout)
         return run.stdout
+
+    def test_switch_recovery_requires_standby_and_never_replays_post(self):
+        for status in (job("paused"), job("printing"), job("complete"), (JOB, 503, DISCONNECTED)):
+            self.run_sequence([status], switch_recovery=True)
+        for failure in (REJECTED, (RESET, None, None)):
+            self.run_sequence([job("standby"), failure], switch_recovery=True)
+        self.run_sequence([job("standby"), ACCEPTED, READY, motor(False), motor(True), READY],
+                          success=True, switch_recovery=True)
 
     def test_long_waits_show_progress_without_extra_requests_or_resets(self):
         starting = (INFO, 200, {"result": {"state": "startup"}})

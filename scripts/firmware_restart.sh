@@ -16,6 +16,12 @@ API_URL="${MOONRAKER_URL:-http://127.0.0.1:7125}"
 ATTEMPTS="${K2_FIRMWARE_RESTART_ATTEMPTS:-1}"
 WAIT_FOR_STARTUP="${K2_WAIT_FOR_KLIPPY_STARTUP:-0}"
 MOTOR_READY_TIMEOUT="${K2_MOTOR_READY_TIMEOUT:-60}"
+SWITCH_RECOVERY=0
+if [ "${1:-}" = "--switch-recovery" ]; then
+    SWITCH_RECOVERY=1
+    ATTEMPTS=1
+    WAIT_FOR_STARTUP=0
+fi
 
 case "$ATTEMPTS" in
     ''|*[!0-9]*|0)
@@ -162,6 +168,12 @@ sys.exit(1)
 }
 
 request_restart() {
+    if [ "$SWITCH_RECOVERY" = 1 ]; then
+        # A motor shutdown can take over 20 seconds to disconnect. Never
+        # replay a POST, even if the response is lost or Klippy disconnects.
+        "$CURL" -fsS --max-time 45 -X POST "$API_URL/printer/firmware_restart" >/dev/null
+        return
+    fi
     if [ "$WAIT_FOR_STARTUP" != 1 ]; then
         "$CURL" -fsS --max-time 10 -X POST "$API_URL/printer/firmware_restart" >/dev/null
         return
@@ -207,7 +219,14 @@ while [ "$ATTEMPT" -le "$ATTEMPTS" ]; do
         echo "I: requesting FIRMWARE_RESTART through Moonraker"
     fi
 
-    k2_require_no_active_job || exit 1
+    if [ "$SWITCH_RECOVERY" = 1 ]; then
+        [ "$(k2_print_activity_state)" = standby ] || {
+            echo "E: standby no longer confirmed. Skipping motor recovery." >&2
+            exit 1
+        }
+    else
+        k2_require_no_active_job || exit 1
+    fi
     ACCEPTED=0
     if request_restart; then
         ACCEPTED=1
