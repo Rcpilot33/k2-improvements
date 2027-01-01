@@ -1,14 +1,39 @@
 #!/bin/sh
 # No kernel setup runs on installer startup, install or update.
-kernel_action() {
-    local probe_mode
+kernel_action() (
+    local log result=0
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || return 1
+    # Keep automatic menu redraws out of the history. Never pipe a kernel
+    # write through tee or mix log headings with the check result on stdout.
+    if [ "$1" = summary ]; then
+        kernel_invoke "$1"
+        return
+    fi
+    if log=$(installer_log_path) && installer_log_header "kernel-$1" >> "$log"; then
+        export K2_KERNEL_LOG="$log"
+    else
+        warn 'Kernel logging unavailable. Continuing without a transcript.'
+        log=
+    fi
+    kernel_invoke "$1" || result=$?
+    if [ -n "$log" ]; then
+        printf 'Kernel %s finished at %s (exit code %s).\n' "$1" "$(date)" "$result" >> "$log" ||
+            warn 'Could not finish the kernel transcript.'
+    fi
+    return "$result"
+)
+
+kernel_invoke() {
+    local probe_mode
     probe_mode=cartographer
     case "$1" in
         install|switch|A|B|verify|prepare-check|prepare)
             if ! is_cartographer; then
                 if [ "$1" = install ] || has_cartographer_configuration; then
                     warn 'This action requires a complete Cartographer setup.'
+                    if [ -n "${K2_KERNEL_LOG:-}" ]; then
+                        echo 'Stopped. This action requires a complete Cartographer setup.' >> "$K2_KERNEL_LOG" || :
+                    fi
                     return 1
                 fi
                 probe_mode=stock
@@ -61,7 +86,7 @@ menu_kernel_diagnostics() {
             4) kernel_action ota || : ;;
             5) run_logged_install ota-backup ota_save_before_update || : ;;
             6) menu_review_setup || :; continue ;;
-            7) "${K2_PYTHON:-/usr/bin/python3}" -IBS "$INSTALLER_DIR/scripts/chamber_performance.py" ||
+            7) run_logged_install kernel-camera "${K2_PYTHON:-/usr/bin/python3}" -IBS "$INSTALLER_DIR/scripts/chamber_performance.py" ||
                 warn 'Could not verify camera performance.' ;;
             0|b|B|q|Q) return 0 ;;
             *) continue ;;

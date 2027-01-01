@@ -14,6 +14,39 @@ import kernel_slots as k
 
 
 class ProgressTests(unittest.TestCase):
+    def test_transcript_preserves_interactive_progress_and_excludes_input(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / 'k2-installer.log'
+            terminal, errors = io.StringIO(), io.StringIO()
+            errors.isatty = lambda: True
+            with patch.dict(os.environ, K2_KERNEL_LOG=str(path)), \
+                    patch('sys.stdin', io.StringIO('private reply\n')), \
+                    contextlib.redirect_stdout(terminal), contextlib.redirect_stderr(errors), \
+                    progress.transcript():
+                self.assertEqual(input('Confirm switch? '), 'private reply')
+                print('Cancelled. No boot changes.')
+                list(progress.track_blocks('Verify p6', 2, [b'a', b'b']))
+                progress.report('Stopped. Test failure.')
+            self.assertIn('\r', errors.getvalue())
+            self.assertIn('Confirm switch?', terminal.getvalue())
+            history = path.read_bytes()
+            self.assertNotIn(b'private reply', history)
+            self.assertNotIn(b'\r', history)
+            self.assertEqual(history.count(b'Verify p6'), 1)
+            for text in (b'Confirm switch?', b'Cancelled.', b'100%', b'Stopped. Test failure.'):
+                self.assertIn(text, history)
+
+    def test_log_failures_do_not_interrupt_or_repeat_work(self):
+        with tempfile.TemporaryDirectory() as d:
+            for path in (d, '/dev/full'):
+                if not Path(path).exists():
+                    continue
+                out = io.StringIO()
+                with patch.dict(os.environ, K2_KERNEL_LOG=path), contextlib.redirect_stdout(out), \
+                        contextlib.redirect_stderr(io.StringIO()), progress.transcript():
+                    print('Verified.')
+                self.assertEqual(out.getvalue(), 'Verified.\n')
+
     def test_root_hash_and_log_milestones_are_separate_from_menu_output(self):
         data = bytes(range(256)) * 1200
         result, log = io.StringIO(), io.StringIO()

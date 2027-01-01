@@ -1,9 +1,62 @@
-"""Byte progress for slot operations, separate from menu results on stdout."""
+"""Byte progress and optional transcripts for interactive slot operations."""
+import contextlib
+import os
 import sys
 import time
 
 
 MIB = 1024 * 1024
+
+
+class _Mirror:
+    """Leave the terminal interactive and log complete lines, not redraws."""
+    def __init__(self, terminal, log):
+        self.terminal = terminal
+        self.log = log
+        self.pending = ''
+
+    def isatty(self):
+        return self.terminal.isatty()
+
+    def write(self, text):
+        self.pending += text
+        if self.pending.endswith('\r'):
+            self.pending = ''
+        elif self.pending.endswith('\n'):
+            self.record()
+        return self.terminal.write(text)
+
+    def record(self):
+        if self.pending:
+            # Python flushes a prompt before reading stdin. Never echo the reply.
+            with contextlib.suppress(OSError, ValueError):
+                self.log.write(self.pending.rstrip('\n') + '\n')
+            self.pending = ''
+
+    def flush(self):
+        self.record()
+        self.terminal.flush()
+
+
+@contextlib.contextmanager
+def transcript():
+    path = os.environ.get('K2_KERNEL_LOG')
+    if not path:
+        yield
+        return
+    try:
+        log = open(path, 'a', buffering=1, encoding='utf-8')
+    except OSError:
+        report('  Kernel log unavailable. Continuing without a transcript.')
+        yield
+        return
+    try:
+        with contextlib.redirect_stdout(_Mirror(sys.stdout, log)), \
+                contextlib.redirect_stderr(_Mirror(sys.stderr, log)):
+            yield
+    finally:
+        with contextlib.suppress(OSError):
+            log.close()
 
 
 def report(line, end='\n'):

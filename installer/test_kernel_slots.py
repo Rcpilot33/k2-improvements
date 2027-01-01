@@ -845,10 +845,50 @@ class KernelLockTests(unittest.TestCase):
 
 
 class MenuTests(unittest.TestCase):
+    def test_logged_checks_keep_stdout_and_exit_status_separate(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            (base / 'installer').mkdir()
+            # Use the real CLI and lock with a synthetic state and action.
+            source = (ROOT / 'installer/kernel_slots.py').read_text()
+            fixture = """
+def run(action, version, mode):
+    if action == 'check':
+        print('sync_required')
+        return
+    raise RuntimeError('Test verification failed.')
+"""
+            (base / 'installer/kernel_slots.py').write_text(
+                source.replace('def locked_run(', fixture + '\ndef locked_run('))
+            for name in ('kernel_install', 'kernel_progress', 'kernel_sync', 'kernel_probe', 'kernel_recovery'):
+                (base / 'installer' / (name + '.py')).write_bytes((ROOT / 'installer' / (name + '.py')).read_bytes())
+            script = """
+. installer/lib/common.sh
+. installer/menus/kernel.sh
+detect_installed_firmware() { echo 1.1.8.0; }
+detect_printer_fw() { detect_installed_firmware; }
+detect_installer_commit() { echo 123abcd; }
+is_cartographer() { return 0; }
+kernel_action check
+kernel_action verify
+"""
+            result = subprocess.run(['sh', '-c', script], text=True, capture_output=True, cwd=ROOT,
+                                    env=dict(os.environ, INSTALLER_DIR=d, K2_PRINTER_MODEL='F008',
+                                             PRINTER_CFG_DIR=str(base / 'config')))
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertEqual(result.stdout.splitlines()[0], 'sync_required')
+            self.assertNotIn('kernel-check', result.stdout)
+            log = (base / 'logs/k2-installer.log').read_text()
+            for text in ('kernel-check', 'sync_required', 'exit code 0', 'kernel-verify',
+                         'Test verification failed.', 'exit code 1'):
+                self.assertIn(text, log)
+
     def menu(self, path, choices, model='F008', probe='yes', backup='0', check='installed',
              checks=0, header=0):
         script = r'''
 set -eu
+. installer/lib/common.sh
+. installer/detect/printer_fw.sh
 . installer/menus/workflows.sh
 . installer/menus/kernel.sh
 INSTALLER_DIR=$PWD
@@ -886,10 +926,14 @@ run_logged_install() { echo "logged $*"; return "$BACKUP"; }
 menu_review_setup() { echo review-setup; }
 menu_maintenance
 '''
-        result = subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
-                              cwd=ROOT, capture_output=True, env=dict(os.environ,
-                              K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
-                              CHECK=check, HEADER=str(header), MIGRATION_STATE_DIR=str(path)))
+        with tempfile.TemporaryDirectory() as d:
+            result = subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
+                                    cwd=ROOT, capture_output=True, env=dict(os.environ,
+                                    K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
+                                    PRINTER_CFG_DIR=d + '/config', CHECK=check, HEADER=str(header),
+                                    MIGRATION_STATE_DIR=str(path)))
+            log = Path(d) / 'logs/k2-installer.log'
+            self.history = log.read_text() if log.exists() else ''
         self.assertEqual(result.stderr.count('checking'), checks)
         return result.stdout
 
@@ -909,6 +953,9 @@ menu_maintenance
                       if '1. Install or update custom kernel' in line]
             self.assertEqual(labels, ['NOT CHECKED', label, label])
             self.assertIn('3. Check for kernel updates', out)
+            self.assertIn('kernel-check | firmware 1.1.8.0 | revision test123', self.history)
+            self.assertIn('kernel-ota', self.history)
+            self.assertNotIn('kernel-summary', self.history)
             if check == 'installed_offline':
                 self.assertIn('Could not verify', out)
             if check == 'new_installer':
@@ -934,6 +981,7 @@ menu_maintenance
                 self.assertNotIn('logged', out)
                 self.assertEqual(before, {p.name: p.read_bytes() for p in path.iterdir()})
             self.assertNotIn('Kernel and firmware', self.menu(path, '8\n0\n', model='F012'))
+            self.assertEqual(self.history, '')
             stock = self.menu(path, '7\n1\n2\n5\n1\n2\n3\n0\n0\n0\n', probe='no')
             self.assertIn('7. Kernel and firmware', stock)
             for call in ('kernel switch stock', 'kernel A stock', 'kernel B stock', 'kernel verify stock'):
@@ -943,6 +991,7 @@ menu_maintenance
             partial = self.menu(path, '7\n1\n2\n0\n0\n', probe='partial')
             self.assertNotIn('kernel switch', partial)
             self.assertNotIn('kernel install', partial)
+            self.assertIn('requires a complete Cartographer setup', self.history)
 
     def test_setup_actions_and_backup_failure(self):
         out = self.menu(ROOT, '8\n1\n4\n5\n4\n5\n6\n0\n0\n0\n')
@@ -952,6 +1001,8 @@ menu_maintenance
         self.assertIn('kernel ota', out)
         self.assertIn('kernel prepare cartographer', out)
         self.assertIn('review-setup', out)
+        for label in ('install', 'check-local', 'prepare-check', 'prepare', 'status', 'ota'):
+            self.assertIn('kernel-' + label + ' |', self.history)
         out = self.menu(ROOT, '8\n4\n0\n0\n', backup='1')
         self.assertNotIn('kernel prepare cartographer', out)
         out = self.menu(ROOT, '7\n4\n0\n0\n', probe='no')

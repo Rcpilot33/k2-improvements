@@ -23,7 +23,7 @@ import kernel_install as writer
 import kernel_probe as launcher
 import kernel_recovery
 import kernel_sync
-from kernel_progress import MIB, track_blocks
+from kernel_progress import MIB, track_blocks, transcript
 
 
 PRINT = '/usr/sbin/fw_printenv'
@@ -556,6 +556,8 @@ def reboot_selected(info, target, verified, route, build):
     if boxes is not None:
         kernel_recovery.arm(target, build, boxes)
     try:
+        if boxes is not None:
+            print('  Motor recovery check armed for slot %s. Expected CFS: %s' % (target, boxes))
         print('  Requesting Linux reboot to %s now.' % target, flush=True)
         subprocess.run(['/sbin/reboot'], check=True, timeout=10)
     except BaseException:
@@ -874,10 +876,11 @@ def locked_run(action, *args):
 
 
 if __name__ == '__main__':
-    try:
-        sys.exit(locked_run(*sys.argv[1:]))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError,
-            EOFError, subprocess.SubprocessError) as exc:
-        print('  Stopped. %s' % exc)
-        print('  Verify the settings before rebooting or changing firmware.')
-        sys.exit(1)
+    with transcript():
+        try:
+            sys.exit(locked_run(*sys.argv[1:]))
+        except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError,
+                EOFError, subprocess.SubprocessError) as exc:
+            print('  Stopped. %s' % exc)
+            print('  Verify the settings before rebooting or changing firmware.')
+            sys.exit(1)

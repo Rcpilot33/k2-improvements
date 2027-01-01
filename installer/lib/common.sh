@@ -51,30 +51,41 @@ die()  { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "I: $*"; }
 warn() { echo "W: $*" >&2; }
 
-# Only capture setup and core component output. Optional authentication
-# prompts and unrelated menu activity stay outside the install transcript.
-run_logged_install() (
-    local label="$1" directory log status result
-    export K2_LOGGED_INSTALL=1
-    shift
+# Shared by the installer, kernel menu and one-shot switch recovery.
+installer_log_path() {
+    local directory log
     directory="${PRINTER_CFG_DIR%/*}/logs"
     log="$directory/k2-installer.log"
-    if ! mkdir -p "$directory" || ! touch "$log"; then
-        warn "Cannot create installer log at $log"
+    mkdir -p "$directory" && touch "$log" || return 1
+    # Keep the previous transcript when the accumulated log exceeds 1 MiB.
+    if [ "$(wc -c < "$log")" -ge 1048576 ]; then
+        mv -f "$log" "$log.1" || return 1
+    fi
+    printf '%s\n' "$log"
+}
+
+installer_log_header() {
+    printf '\n--- %s | %s | firmware %s | revision %s ---\n' \
+        "$(date)" "$1" "$(detect_printer_fw)" "$(detect_installer_commit)"
+}
+
+# Only capture explicit operations. Authentication prompts and unrelated
+# menu activity stay outside the install transcript.
+run_logged_install() (
+    local label="$1" log status result
+    export K2_LOGGED_INSTALL=1
+    shift
+    if ! log=$(installer_log_path); then
+        warn "Cannot create installer log at ${PRINTER_CFG_DIR%/*}/logs/k2-installer.log"
         "$@"
         exit $?
     fi
     status=$(mktemp) || return 1
     trap 'rm -f "$status"' EXIT
-    # Keep the previous transcript when the accumulated log exceeds 1 MiB.
-    if [ "$(wc -c < "$log")" -ge 1048576 ]; then
-        mv -f "$log" "$log.1" || return 1
-    fi
     printf 'Installer log: %s\n' "$log"
     (
         trap 'printf "%s\n" "$?" > "$status"' EXIT
-        printf '\n--- %s | %s | firmware %s | revision %s ---\n' \
-            "$(date)" "$label" "$(detect_printer_fw)" "$(detect_installer_commit)"
+        installer_log_header "$label"
         "$@"
     ) 2>&1 | tee -a "$log" || warn "Installer output could not be fully saved to $log"
     result=$(cat "$status")

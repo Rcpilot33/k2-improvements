@@ -62,16 +62,39 @@ set -C
     # OpenWrt starts services concurrently. Never hold up the UDISK mount.
     echo 'Waiting for UDISK and the kernel recovery file...'
     worker='{ROOT}/installer/kernel_recovery.py'
+    udisk_ready() {{
+        read -r dev < /sys/class/block/mmcblk0p14/dev &&
+            [ -n "$dev" ] && grep -Fq " $dev / /mnt/UDISK " /proc/self/mountinfo
+    }}
+    result=
     while read -r up _ < /proc/uptime && [ "${{up%%.*}}" -lt {WINDOW} ]; do
-        if read -r dev < /sys/class/block/mmcblk0p14/dev &&
-           [ -n "$dev" ] && grep -Fq " $dev / /mnt/UDISK " /proc/self/mountinfo &&
-           [ -r "$worker" ]; then
+        if udisk_ready && [ -r "$worker" ]; then
             echo "UDISK ready at $up seconds. Starting kernel recovery check."
-            exec /usr/bin/python3 -IBS -u "$worker" {previous} {target} {build} {ids}
+            /usr/bin/python3 -IBS -u "$worker" {previous} {target} {build} {ids}
+            result=$?
+            break
         fi
         sleep 1 || break
     done
-    echo 'Stopped. UDISK or kernel recovery file unavailable during startup. No restart.'
+    if [ -z "$result" ]; then
+        result=1
+        echo 'Stopped. UDISK or kernel recovery file unavailable during startup. No restart.'
+    fi
+    # Archive only after monitoring so logging cannot delay or repeat recovery.
+    # Never write to the unmounted directory on the root filesystem.
+    if udisk_ready && [ -f '{LOG}' ] && [ ! -L '{LOG}' ]; then
+        INSTALLER_DIR='{ROOT}'
+        . "$INSTALLER_DIR/installer/lib/common.sh"
+        . "$INSTALLER_DIR/installer/detect/printer_fw.sh"
+        . "$INSTALLER_DIR/installer/menus/main.sh"
+        log=$(installer_log_path) || exit 1
+        {{
+            installer_log_header 'kernel-switch-recovery'
+            echo 'Selected slot {target}'
+            cat '{LOG}'
+            echo "Recovery check finished (exit code $result)."
+        }} >> "$log"
+    fi
 ) </dev/null >'{LOG}' 2>&1 &
 exit 0
 """

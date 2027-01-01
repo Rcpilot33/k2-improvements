@@ -675,8 +675,11 @@ or paused job. A previous restart command cancels the attempt. No second
 reset is sent, even if the first request times out.
 
 Wait for motor initialization and verify Cartographer and the original CFS
-units before homing. Read `/tmp/k2-switch-recovery.log` over SSH for the
-result. If recovery fails, leave the printer idle and inspect the fault.
+units before homing. Follow `/tmp/k2-switch-recovery.log` over SSH during
+startup. When the check finishes, it appends its output to the installer log
+under `kernel-switch-recovery`. If UDISK or the logging files are unavailable,
+read the temporary log before rebooting. If recovery fails, leave the printer
+idle and inspect the fault.
 Normal boots, manual power cycles selected in diagnostics, stock-probe
 switches and firmware updates do not schedule this check.
 
@@ -787,11 +790,20 @@ Use **6 → 4, Review and restore saved settings**, to run the same review after
 The installer records the new firmware only after the checks pass, including
 Klipper Ready, macro registration, Fluidd macro grouping and the Moonraker updaters.
 
-The stock-probe and Cartographer setup runs, OTA reviews, menu bootstrap
-repairs and individual core component installs write their terminal output to
-`/mnt/UDISK/printer_data/logs/k2-installer.log`. The next run rotates a log
-over 1 MiB to `k2-installer.log.1`. For an error in the separately
-downloaded bootstrap, capture the SSH output.
+Open **Logs** in Fluidd or read `/mnt/UDISK/printer_data/logs/k2-installer.log`
+over SSH. The log covers stock-probe and Cartographer setup, OTA backups and
+reviews, menu bootstrap repairs and individual core component installs.
+Kernel menu entries include the date, firmware, installer revision, action
+output and exit code. Look for `kernel-install` for backup, filesystem sync
+and verification, `kernel-switch` for a switch request, and
+`kernel-switch-recovery` for the subsequent startup check when scheduled.
+Firmware preparation, update checks and advanced diagnostics are logged too.
+The kernel log skips typed replies and automatic main kernel menu redraws.
+Creality's firmware flash runs separately from the installer.
+
+The next logged action rotates a log of at least 1 MiB to
+`k2-installer.log.1`. For an error in the separately downloaded bootstrap,
+capture the SSH output.
 
 ## Factory reset and cleanup
 

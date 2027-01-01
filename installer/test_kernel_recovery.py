@@ -1,9 +1,9 @@
 """Synthetic boot, Moonraker and reset sequences. No device or network access."""
 import contextlib
 import io
+import os
 import subprocess
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -164,6 +164,13 @@ class BootHookTests(unittest.TestCase):
         self.log = self.root / 'log'
         self.worker = self.root / 'installer' / 'kernel_recovery.py'
         self.worker.parent.mkdir()
+        self.history = self.root / 'printer_data/logs/k2-installer.log'
+        for name in ['lib/common.sh', 'menus/main.sh']:
+            fixture = self.worker.parent / name
+            fixture.parent.mkdir()
+            fixture.write_bytes((Path(__file__).parent / name).read_bytes())
+        (self.worker.parent / 'detect').mkdir()
+        (self.worker.parent / 'detect/printer_fw.sh').write_text('detect_printer_fw() { echo 1.1.8.2; }\n')
         boot = self.root / 'boot-id'
         boot.write_text(OLD)
         for key, value in [('BOOT_ID', boot), ('HOOK', self.hook), ('ROOT', self.root), ('LOG', self.log)]:
@@ -179,16 +186,12 @@ class BootHookTests(unittest.TestCase):
         script = script.replace('/proc/self/mountinfo', 'mountinfo')
         script = script.replace('/sys/class/block/mmcblk0p14/dev', 'dev')
         script = script.replace('sleep 1 || break', on_sleep)
-        self.hook.write_text(script)
-        subprocess.run(['sh', str(self.hook), 'boot'], cwd=self.root, check=True, timeout=3)
+        # Wait for the background observer in the test shell only.
+        self.hook.write_text(script.replace('2>&1 &\nexit 0', '2>&1 &\nwait\nexit 0'))
+        subprocess.run(['sh', str(self.hook), 'boot'], cwd=self.root, check=True, timeout=3,
+                       env=dict(os.environ, PRINTER_CFG_DIR=str(self.root / 'printer_data/config')))
         self.assertFalse(self.hook.exists())
-        for _ in range(150):
-            if self.log.exists():
-                log = self.log.read_text()
-                if 'Worker ran' in log or 'No restart.' in log:
-                    return log
-            time.sleep(0.02)
-        self.fail(self.log.read_text() if self.log.exists() else 'Missing boot log')
+        return self.log.read_text()
 
     def test_hook_consumed_once_even_if_worker_missing(self):
         with self.assertRaises(FileExistsError):
@@ -197,6 +200,8 @@ class BootHookTests(unittest.TestCase):
         self.assertTrue(self.hook.exists())
         log = self.boot('179.00 0', '30 25 259:6 / /mnt/UDISK rw')
         self.assertIn('No restart.', log)
+        self.assertIn('kernel recovery file unavailable', self.history.read_text())
+        self.assertIn('exit code 1', self.history.read_text())
         recovery.arm('A', slots.DUAL, [])
         recovery.disarm()
         self.assertFalse(self.hook.exists())
@@ -213,9 +218,27 @@ class BootHookTests(unittest.TestCase):
         esac""")
         self.assertIn('UDISK ready at 12.00', log)
         self.assertIn('Worker ran ' + OLD + ' B ' + slots.STOCK_182 + ' 12', log)
+        history = self.history.read_text()
+        self.assertIn('kernel-switch-recovery | firmware 1.1.8.2', history)
+        self.assertIn('Selected slot B', history)
+        self.assertEqual(history.count('Worker ran'), 1)
+        self.assertIn('exit code 0', history)
+        self.log.unlink()
+        self.assertIn('UDISK ready at 12.00', self.history.read_text())
+
+    def test_worker_failure_archived_once_after_rotation(self):
+        self.worker.write_text("print('Worker ran and stopped')\nraise SystemExit(7)\n")
+        self.history.parent.mkdir(parents=True)
+        self.history.write_bytes(b'x' * 1048576)
+        self.boot('10.0 0', '30 25 259:6 / /mnt/UDISK rw')
+        self.assertEqual(self.history.with_suffix('.log.1').stat().st_size, 1048576)
+        self.assertEqual(self.history.read_text().count('Worker ran and stopped'), 1)
+        self.assertIn('exit code 7', self.history.read_text())
+        self.assertNotIn('file unavailable', self.log.read_text())
 
     def test_wrong_mount_never_launches_worker(self):
         self.worker.write_text("print('Worker ran')\n")
         log = self.boot('179.99 0', '30 25 259:5 / /mnt/UDISK rw')
         self.assertIn('No restart.', log)
         self.assertNotIn('Worker ran', log)
+        self.assertFalse(self.history.exists())
