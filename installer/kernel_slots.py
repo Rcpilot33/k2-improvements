@@ -79,6 +79,8 @@ TRIAL = (b'setenv boot_partition bootB;setenv root_partition rootfsB;'
          b'setenv mmc_root /dev/mmcblk0p7 rootwait k2_compaction_trial=1;'
          b'run setargs_mmc boot_normal')
 BASELINE = 'f674972779407ade7d1e4cdbec240587165d92c5d169a42d9f4a02ccd02c2fae'
+# Verified against BASELINE with only old_version changed from 1.1.6.4 to 1.1.8.2.
+BASELINE_180_FROM_182 = 'b4852224b0aca37a131e9b6fb4a1f6af0ea5c943b1458fb79d5aee56ec4b4981'
 LOCAL_OTA = '33ec092039098dd3e8b3c5dcaf19511a241417dd349a2fa40e1aa567eb21cdf1'
 
 
@@ -218,9 +220,11 @@ def environment(raw, older=False):
     rows = body.split(b'\0')
     values = dict(row.split(b'=', 1) for row in rows)
     require(end and len(values) == len(rows), 'Ambiguous settings record.')
-    # The USB updater left exactly this flag in the preceding generation.
-    # Never accept it in the active record, or on a different baseline.
-    stale = older and values.get(b'swu_next') == b'reboot' and values.get(b'version') == b'1.1.8.2'
+    version = values.get(b'version')
+    downgrade = version == b'1.1.8.0' and values.get(b'old_version') == b'1.1.8.2'
+    # A completed USB upgrade or Cloud downgrade can leave this flag in
+    # the previous generation. inspect_pair requires an otherwise exact match.
+    stale = older and values.get(b'swu_next') == b'reboot' and (version == b'1.1.8.2' or downgrade)
     require(not values.get(b'swu_mode') and (not values.get(b'swu_next') or stale),
             'Firmware operation pending.')
     saved(values[b'boot_partition'], values[b'root_partition'])
@@ -231,7 +235,9 @@ def environment(raw, older=False):
     if stale:
         del canonical[b'swu_next']
     normalized = b'\0'.join(sorted(k + b'=' + v for k, v in canonical.items()))
-    baseline = BASELINE_182 if values.get(b'version') == b'1.1.8.2' else BASELINE
+    baseline = BASELINE_182 if version == b'1.1.8.2' else BASELINE
+    if downgrade:
+        baseline = BASELINE_180_FROM_182
     require(hashlib.sha256(normalized).hexdigest() == baseline, 'Unqualified boot environment.')
     return values
 
@@ -243,7 +249,8 @@ def inspect_pair(pair, selected):
     index = 0 if delta == 1 else 1
     records = [environment(raw, i != index) for i, raw in enumerate(pair)]
     current, previous = records[index], records[1-index]
-    require(previous.get(b'version') == current.get(b'version'), 'Different settings versions.')
+    require(all(previous.get(key) == current.get(key) for key in (b'version', b'old_version')),
+            'Different settings versions.')
     if previous.get(b'swu_next'):
         require(previous == {**current, b'swu_next': b'reboot'} and current[b'boot_fastboot'] == b'fastboot',
                 'Unexpected previous firmware operation.')

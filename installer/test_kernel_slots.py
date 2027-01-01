@@ -332,6 +332,68 @@ class SlotTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             k.inspect_pair((record(181, records[0]), self.data[1]), 'B')
 
+    def setup_downgrade(self):
+        current = k.select({b'version': b'1.1.8.0', b'old_version': b'1.1.8.2',
+                            b'unrelated': b'preserve=this'}, 'B', True)
+        canonical = k.select(current, 'A', True)
+        self.mock('BASELINE_180_FROM_182', hashlib.sha256(b'\0'.join(
+            sorted(a + b'=' + b for a, b in canonical.items()))).hexdigest())
+        previous = {**current, b'swu_next': b'reboot'}
+        self.data = record(195, current), record(194, previous)
+        self.info = 'B', 'B', k.STOCK
+        return current, previous
+
+    def test_downgrade_requires_matching_history_and_completed_update(self):
+        current, previous = self.setup_downgrade()
+        for pair in (self.data, self.data[::-1]):
+            index, records = k.inspect_pair(pair, 'B')
+            self.assertEqual(records[index], current)
+            self.assertFalse(k.prepared(records, 'B'))
+        for bad in (k.select(previous, 'A', True), {**previous, b'swu_next': b'other'},
+                    {**previous, b'swu_mode': b'now_B_next_A'}, {**previous, b'unrelated': b'changed'}):
+            with self.assertRaises(RuntimeError):
+                k.inspect_pair((self.data[0], record(194, bad)), 'B')
+        with self.assertRaisesRegex(RuntimeError, 'pending'):
+            k.inspect_pair((self.data[0], record(196, previous)), 'B')
+        for change in ({b'old_version': b'1.1.9.9'}, {b'unrelated': b'changed'}):
+            with self.assertRaisesRegex(RuntimeError, 'Unqualified'):
+                k.inspect_pair((record(195, {**current, **change}), self.data[1]), 'B')
+        original = {**current, b'old_version': b'1.1.6.4'}
+        self.mock('BASELINE', hashlib.sha256(b'\0'.join(
+            sorted(a + b'=' + b for a, b in k.select(original, 'A', True).items()))).hexdigest())
+        with self.assertRaisesRegex(RuntimeError, 'Different settings versions'):
+            k.inspect_pair((self.data[0], record(194, original)), 'B')
+        self.writer.assert_not_called()
+
+    def test_downgrade_sync_keeps_custom_kernel_and_stock_boot(self):
+        current, _ = self.setup_downgrade()
+        images = {4: writer.DUAL_PADDED, 6: k.STOCK_PAIRS['1.1.8.2'][1]}
+        images[5], images[7] = k.STOCK_PAIRS['1.1.8.0']
+        self.hashes.side_effect = lambda p: next(v for n, v in images.items() if p == k.part(n))
+
+        def sync(source, hashes, data, expected, recheck):
+            self.assertEqual((source, hashes, data, expected), ('B', images, None, writer.DUAL_PADDED))
+            self.assertEqual(k.inspect_pair(self.data, 'B')[1], [current, current])
+            recheck()
+            images[6] = images[7]
+
+        with patch.dict(k.DUAL_ROUTES, {'A': Path(__file__)}), patch.object(writer, 'check_storage'), \
+                patch.object(k, 'launcher_image'), patch.object(writer, 'load_image') as load, \
+                patch.object(writer, 'flash') as flash, patch.object(k.kernel_sync, 'install_pair', side_effect=sync) as copy:
+            k.run('install', '1.1.8.0')
+            self.writer.assert_not_called()
+            copy.assert_not_called()
+            self.prompt.return_value = 'INSTALL A'
+            k.run('install', '1.1.8.0')
+            k.run('install', '1.1.8.0')
+            copy.assert_called_once()
+            load.assert_not_called()
+            flash.assert_not_called()
+        self.assertEqual(self.calls, [('B', True)])
+        self.assertEqual(self.info, ('B', 'B', k.STOCK))
+        self.reboot.assert_not_called()
+        k.relink.assert_not_called()
+
     def test_advanced_overview_previews_both_slots_without_full_root_reads(self):
         images = self.setup_182('B')
         previews = {writer.sha(b'a' * 65536): '1.1.8.0', writer.sha(b'b' * 65536): '1.1.8.2'}
