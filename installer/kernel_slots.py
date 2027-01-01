@@ -95,6 +95,30 @@ def state():
     return active, selected, digest('/sys/kernel/notes')
 
 
+def kernel_label(slot, build):
+    name = {STOCK: 'Stock', CUSTOM: 'Custom'}.get(build, 'Unknown')
+    return '%s (%s)' % (name, slot)
+
+
+def summary(info, version):
+    active, selected, notes = info
+    next_build = notes
+    if selected != active:
+        if selected == 'A':
+            next_build = STOCK if digest(part(4)) == PARTITIONS[4] else None
+        else:
+            next_build = B_IMAGES.get(digest(part(5)))
+    print('  Firmware version      %s' % (version or 'unknown'))
+    print('  Current kernel        %s' % kernel_label(active, notes))
+    print('  Next boot             %s' % kernel_label(selected, next_build))
+    if selected != active:
+        print('\n  Restart pending. Do not update firmware until the selected slot boots.')
+    elif notes not in NOTES or version != '1.1.8.0':
+        print('\n  Unsupported build. Check Advanced diagnostics before proceeding.')
+    elif active == 'B':
+        print('\n  Before updating Creality firmware, use option 4 to return to stock A.')
+
+
 def show(info, version):
     active, selected, notes = info
     print('  Installed firmware    %s' % (version or 'unknown'))
@@ -344,8 +368,30 @@ def commit(info, before, target, prepare, route, custom_b):
         raise
 
 
-def offer_reboot(info, target, verified, route):
+def confirm_selection(info, target, build, quick_switch, prepare):
     active, _, notes = info
+    if quick_switch:
+        if target == 'A':
+            require(digest(part(4)) == PARTITIONS[4], 'Unrecognized kernel on p4. Do not switch slots.')
+        print('  Current kernel        ' + kernel_label(active, notes))
+        print('  Switch to             ' + kernel_label(target, STOCK if target == 'A' else build))
+        print('\n  This changes the default for future boots. SSH will disconnect.')
+        print('  Stay at the printer with UART and FEL recovery available. No automatic rollback.')
+        return input('  Switch kernels and reboot? [y/N] ').strip().lower() in ('y', 'yes')
+    if prepare:
+        print('  Restore factory fastboot and select A in both settings copies.')
+        print('  A later Creality update can overwrite B.')
+        phrase = 'PREPARE A'
+    else:
+        print('  Save %s for the next boot. No automatic rollback.' % target)
+        print('  After verification you can choose a Linux reboot or a manual power cycle.')
+        print('  Stay at the printer with UART connected and FEL recovery available.')
+        phrase = 'SWITCH ' + target
+    return input('  Type %s to continue, or Enter to cancel > ' % phrase) == phrase
+
+
+def offer_reboot(info, target, verified, route):
+    active = info[0]
     print('  Saved %s and verified readback. Still running %s.' % (target, active))
     print('  Keep the printer idle. Do not update firmware until the selected slot boots.')
     print('  A Linux reboot disconnects SSH. Stay with the printer and verify it after startup.')
@@ -358,6 +404,11 @@ def offer_reboot(info, target, verified, route):
         print('  No reboot requested. When cool and idle, power off, wait for fans and screen')
         print('  to stop, then power on and verify the slots.')
         return
+    reboot_selected(info, target, verified, route)
+
+
+def reboot_selected(info, target, verified, route):
+    active, _, notes = info
     # The existing kernel and live probe still belong to the source slot.
     # The symlink and saved boot settings may already point at the destination.
     require(guard((active, target, notes), route) == verified,
@@ -492,11 +543,25 @@ def run(action, version, mode='cartographer'):
         print(kernel_update_status(version, action == 'check'))
         return
     active, selected, notes = info
-    show(info, version)
+    if action == 'summary':
+        return summary(info, version)
+    if action == 'preparation-slot':
+        require(active == selected, 'Finish the pending boot before continuing.')
+        print(active)
+        return
+    quick_switch = action in ('switch', 'return-for-ota')
+    if not quick_switch:
+        show(info, version)
     if action == 'status':
         return
     if action == 'ota':
         return ota_report(info)
+    if quick_switch:
+        if action == 'return-for-ota':
+            require(active == 'B', 'Boot state changed. Start preparation again.')
+            print('  Preparation starts on stock A. After reboot, run option 4 again to finish.')
+            print('  Do not install firmware until preparation is complete.')
+        action = 'B' if active == 'A' else 'A'
     require(action in ('install', 'verify', 'A', 'B', 'prepare-check', 'prepare'), 'Unknown action.')
     require(mode in ('cartographer', 'stock'), 'Unknown probe setup.')
     require(active == selected, 'Finish the pending boot before continuing.')
@@ -521,7 +586,8 @@ def run(action, version, mode='cartographer'):
     image = digest(part(5))
     build = B_IMAGES.get(image)
     require(build, 'Unrecognized kernel on p5. Do not switch slots.')
-    print('  p5 verified as ' + NOTES[build])
+    if not quick_switch:
+        print('  p5 verified as ' + NOTES[build])
     require(active != 'B' or notes == build, 'The running kernel does not match B.')
     if build == CUSTOM:
         require(mode == 'cartographer', 'Custom B requires Cartographer.')
@@ -545,16 +611,7 @@ def run(action, version, mode='cartographer'):
             print('  Stock A already prepared. No settings written.')
             return
     target = 'A' if prepare else action
-    if prepare:
-        print('  Restore factory fastboot and select A in both settings copies.')
-        print('  A later Creality update can overwrite B.')
-        phrase = 'PREPARE A'
-    else:
-        print('  Save %s for the next boot. No automatic rollback.' % target)
-        print('  After verification you can choose a Linux reboot or a manual power cycle.')
-        print('  Stay at the printer with UART connected and FEL recovery available.')
-        phrase = 'SWITCH ' + target
-    if input('  Type %s to continue, or Enter to cancel > ' % phrase) != phrase:
+    if not confirm_selection(info, target, build, quick_switch, prepare):
         print('  Cancelled. No boot changes.')
         return
     verify_base()
@@ -563,6 +620,9 @@ def run(action, version, mode='cartographer'):
     if prepare:
         print('  Both settings copies verified on A. No firmware was installed.')
         print('  Check the intended package and recovery plan before using the screen or USB.')
+    elif quick_switch:
+        print('  Saved %s and verified readback.' % target)
+        reboot_selected(info, target, verified, next_route)
     else:
         offer_reboot(info, target, verified, next_route)
 

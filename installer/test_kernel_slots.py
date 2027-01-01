@@ -295,6 +295,93 @@ class SlotTests(unittest.TestCase):
                 self.assertEqual(sum(c.args == (k.part(n),) for c in self.hashes.call_args_list), 1)
             self.info = target, target, k.CUSTOM if target == 'B' else k.STOCK
 
+    def test_summary_shows_current_and_pending_boot_without_guessing_by_letter(self):
+        k.run('summary', '1.1.8.0')
+        self.hashes.assert_not_called()
+        self.assertIn('Current kernel        Stock (A)', self.console.getvalue())
+        self.assertIn('Next boot             Stock (A)', self.console.getvalue())
+        self.info = 'A', 'B', k.STOCK
+        for image, label in [(k.PARTITIONS[4], 'Stock'), (k.PARTITIONS[5], 'Custom'), ('other', 'Unknown')]:
+            self.console.truncate(0)
+            self.console.seek(0)
+            self.hashes.side_effect = lambda p: image
+            k.run('summary', '1.1.8.0')
+            self.assertIn('Next boot             %s (B)' % label, self.console.getvalue())
+            self.assertIn('Restart pending', self.console.getvalue())
+        self.writer.assert_not_called()
+        self.reboot.assert_not_called()
+
+    def test_switch_kernels_one_confirmation_each_way(self):
+        for source, target, name in [('A', 'B', 'Custom (B)'), ('B', 'A', 'Stock (A)')]:
+            self.prompt.reset_mock()
+            self.prompt.return_value = 'Y'
+            self.reboot.reset_mock()
+            k.run('switch', '1.1.8.0')
+            self.assertEqual(self.info[:2], (source, target))
+            self.assertIn('Switch to             ' + name, self.console.getvalue())
+            self.prompt.assert_called_once_with('  Switch kernels and reboot? [y/N] ')
+            self.reboot.assert_called_once_with(['/sbin/reboot'], check=True, timeout=10)
+            self.assertEqual(k.guard.call_args.args, (self.info, k.ROUTE))
+            self.info = target, target, k.CUSTOM if target == 'B' else k.STOCK
+        self.assertEqual(self.calls, [('B', False), ('A', False)])
+
+    def test_custom_b_preparation_only_switches_to_stock_a(self):
+        self.data = self.data[0], record(166, self.b)
+        self.info = 'B', 'B', k.CUSTOM
+        self.link = k.ROUTE
+        k.run('summary', '1.1.8.0')
+        self.assertIn('use option 4 to return to stock A', self.console.getvalue())
+        self.prompt.return_value = ''
+        k.run('return-for-ota', '1.1.8.0')
+        self.writer.assert_not_called()
+        self.reboot.assert_not_called()
+        self.prompt.return_value = 'y'
+        k.run('return-for-ota', '1.1.8.0')
+        self.assertEqual(self.calls, [('A', False)])
+        self.reboot.assert_called_once_with(['/sbin/reboot'], check=True, timeout=10)
+
+    def test_simple_stock_switch_and_guided_return_before_ota(self):
+        self.link = None
+        self.hashes.side_effect = lambda p: k.PARTITIONS[4] if p in (k.part(4), k.part(5)) else k.ROOT_HASH
+        self.prompt.return_value = 'yes'
+        with self.assertRaisesRegex(RuntimeError, 'Boot state changed'):
+            k.run('return-for-ota', '1.1.8.0', 'stock')
+        k.run('switch', '1.1.8.0', 'stock')
+        self.assertIn('Switch to             Stock (B)', self.console.getvalue())
+        self.info = 'B', 'B', k.STOCK
+        k.run('return-for-ota', '1.1.8.0', 'stock')
+        self.assertIn('run option 4 again', self.console.getvalue())
+        self.assertEqual(self.calls, [('B', False), ('A', False)])
+        self.assertEqual(self.reboot.call_count, 2)
+        self.launcher.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_simple_switch_cancellation_pending_and_verification_failure(self):
+        for answer in ('', 'n', 'SWITCH B', 'no'):
+            self.prompt.return_value = answer
+            k.run('switch', '1.1.8.0')
+        self.info = 'A', 'B', k.STOCK
+        for action in ('switch', 'preparation-slot', 'return-for-ota'):
+            with self.assertRaises(RuntimeError):
+                k.run(action, '1.1.8.0')
+        self.info = 'A', 'A', k.STOCK
+        self.prompt.return_value = 'y'
+        original = self.hashes.side_effect
+        self.hashes.side_effect = lambda p: 'unknown' if p == k.part(7) else original(p)
+        with self.assertRaisesRegex(RuntimeError, 'p7'):
+            k.run('switch', '1.1.8.0')
+        self.writer.assert_not_called()
+        self.reboot.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_simple_switch_never_reboots_after_failed_save(self):
+        self.prompt.return_value = 'y'
+        self.writer.side_effect = OSError('readback failed')
+        with self.assertRaisesRegex(OSError, 'readback failed'):
+            k.run('switch', '1.1.8.0')
+        self.reboot.assert_not_called()
+        self.assertEqual(self.link, k.BRIDGE)
+
     def test_reboot_defaults_to_manual_including_eof_and_wrong_slot(self):
         for answer in ('', EOFError(), 'REBOOT A', 'yes'):
             self.prompt.side_effect = [answer]
@@ -396,7 +483,8 @@ class SlotTests(unittest.TestCase):
 
 
 class MenuTests(unittest.TestCase):
-    def menu(self, path, choices, model='F008', probe='yes', backup='0', check='installed'):
+    def menu(self, path, choices, model='F008', probe='yes', backup='0', check='installed',
+             checks=0, slot='A'):
         script = r'''
 set -eu
 . installer/menus/workflows.sh
@@ -407,6 +495,7 @@ mock_python() {
     case "$4" in
         check) echo checking >&2; [ "$CHECK" != failed ] || return 1; echo "$CHECK" ;;
         check-local) echo installed ;;
+        preparation-slot) echo "$SLOT" ;;
         *) echo "kernel $4 $6" ;;
     esac
 }
@@ -438,8 +527,8 @@ menu_maintenance
         result = subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
                               cwd=ROOT, capture_output=True, env=dict(os.environ,
                               K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
-                              CHECK=check, MIGRATION_STATE_DIR=str(path)))
-        self.assertEqual(result.stderr.count('checking'), choices.splitlines().count('9'))
+                              CHECK=check, SLOT=slot, MIGRATION_STATE_DIR=str(path)))
+        self.assertEqual(result.stderr.count('checking'), checks)
         return result.stdout
 
     def test_manual_kernel_check_updates_option_one_without_installing_or_switching(self):
@@ -447,11 +536,11 @@ menu_maintenance
                              ('available', 'UPDATE AVAILABLE'), ('new_installer', 'UPDATE AVAILABLE'),
                              ('installed_offline', 'INSTALLED'), ('failed', 'NOT CHECKED'),
                              ('unknown', 'NOT CHECKED'), ('unsupported', 'NOT CHECKED')]:
-            out = self.menu(ROOT, '8\n9\n6\n0\n0\n', check=check)
-            labels = [line.split('(Cartographer) ')[1] for line in out.splitlines()
+            out = self.menu(ROOT, '8\n3\n5\n4\n0\n0\n0\n', check=check, checks=1)
+            labels = [line.split('custom kernel ')[1] for line in out.splitlines()
                       if '1. Install or update custom kernel' in line]
             self.assertEqual(labels, ['NOT CHECKED', label, label])
-            self.assertIn('9. Check for custom kernel updates', out)
+            self.assertIn('3. Check for kernel updates', out)
             if check == 'installed_offline':
                 self.assertIn('Could not verify', out)
             if check == 'new_installer':
@@ -466,29 +555,38 @@ menu_maintenance
                 if marker != 'fresh':
                     (path / marker).write_text('preserve')
                 before = {p.name: p.read_bytes() for p in path.iterdir()}
-                out = self.menu(path, '8\n9\n0\n0\n')
+                out = self.menu(path, '8\n3\n0\n0\n', checks=1)
                 self.assertIn('8. Kernel and firmware', out)
-                self.assertIn('kernel status', out)
+                self.assertIn('kernel summary', out)
+                self.assertIn('2. Switch kernels', out)
+                self.assertIn('4. Prepare for Creality firmware update', out)
+                self.assertIn('5. Advanced diagnostics', out)
+                self.assertNotIn('Select slot A', out)
+                self.assertNotIn('kernel switch', out)
                 self.assertNotIn('logged', out)
                 self.assertEqual(before, {p.name: p.read_bytes() for p in path.iterdir()})
             self.assertNotIn('Kernel and firmware', self.menu(path, '8\n0\n', model='F012'))
-            stock = self.menu(path, '7\n1\n2\n3\n4\n0\n0\n', probe='no')
+            stock = self.menu(path, '7\n1\n2\n5\n1\n2\n3\n0\n0\n0\n', probe='no')
             self.assertIn('7. Kernel and firmware', stock)
-            for call in ('kernel A stock', 'kernel B stock', 'kernel verify stock'):
+            for call in ('kernel switch stock', 'kernel A stock', 'kernel B stock', 'kernel verify stock'):
                 self.assertIn(call, stock)
             for call in ('kernel install', 'kernel prepare', 'logged'):
                 self.assertNotIn(call, stock)
-            partial = self.menu(path, '7\n1\n4\n0\n0\n', probe='partial')
-            self.assertNotIn('kernel B', partial)
+            partial = self.menu(path, '7\n1\n2\n0\n0\n', probe='partial')
+            self.assertNotIn('kernel switch', partial)
             self.assertNotIn('kernel install', partial)
 
     def test_setup_actions_and_backup_failure(self):
-        out = self.menu(ROOT, '8\n1\n5\n6\n7\n8\n0\n0\n')
+        out = self.menu(ROOT, '8\n1\n4\n5\n4\n5\n6\n0\n0\n0\n')
         self.assertIn('kernel install cartographer', out)
         self.assertNotIn('kernel B', out)
         self.assertIn('logged ota-backup ota_save_before_update', out)
         self.assertIn('kernel ota', out)
         self.assertIn('kernel prepare cartographer', out)
         self.assertIn('review-setup', out)
-        out = self.menu(ROOT, '8\n7\n0\n0\n', backup='1')
+        out = self.menu(ROOT, '8\n4\n0\n0\n', backup='1')
         self.assertNotIn('kernel prepare cartographer', out)
+        out = self.menu(ROOT, '8\n4\n0\n0\n', slot='B')
+        self.assertIn('kernel return-for-ota cartographer', out)
+        self.assertNotIn('kernel prepare', out)
+        self.assertNotIn('logged', out)

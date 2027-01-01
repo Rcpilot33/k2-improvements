@@ -5,7 +5,7 @@ kernel_action() {
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || return 1
     probe_mode=cartographer
     case "$1" in
-        install|A|B|verify|prepare-check|prepare)
+        install|switch|return-for-ota|A|B|verify|prepare-check|prepare)
             if ! is_cartographer; then
                 if [ "$1" = install ] || has_cartographer_configuration; then
                     warn 'This action requires a complete Cartographer setup.'
@@ -21,6 +21,57 @@ kernel_check_revision() {
     printf '%s:%s:%s\n' "$(detect_installer_branch)" "$(detect_installer_commit)" "$(detect_installed_firmware)"
 }
 
+kernel_prepare_firmware() {
+    local slot
+    slot=$(kernel_action preparation-slot) || {
+        warn 'Check the current and next boot selections before preparing firmware.'
+        return 1
+    }
+    case "$slot" in
+        B) kernel_action return-for-ota ;;
+        A)
+            printf '\n  This saves your K2 Improvements settings and prepares stock A.\n'
+            printf '  Choose Creality firmware on the printer or via USB after preparation.\n'
+            if kernel_action prepare-check && run_logged_install ota-backup ota_save_before_update; then
+                kernel_action prepare
+            else
+                warn 'Preparation stopped. No boot settings changed.'
+                return 1
+            fi ;;
+        *) warn 'Unknown boot selection. Preparation stopped.'; return 1 ;;
+    esac
+}
+
+menu_kernel_diagnostics() {
+    local choice
+    while :; do
+        clear
+        ui_heading 'ADVANCED KERNEL DIAGNOSTICS'
+        printf '\n'
+        kernel_action status || warn 'Cannot determine boot state. Leave boot settings alone.'
+        printf '\n  Manual selection offers a Linux reboot or a power cycle.\n\n'
+        ui_menu_item 1 'Verify both slots and the probe'
+        ui_menu_item 2 'Select slot A for the next boot'
+        ui_menu_item 3 'Select slot B for the next boot'
+        ui_menu_item 4 'Check firmware update destination'
+        ui_menu_item 5 'Save current setup before a firmware change'
+        ui_menu_item 6 'Review setup and restore saved settings'
+        printf '\n  0. Back\n\nSelect [0-6]: '
+        read_prompt choice
+        case "$choice" in
+            1) kernel_action verify || : ;;
+            2) kernel_action A || : ;;
+            3) kernel_action B || : ;;
+            4) kernel_action ota || : ;;
+            5) run_logged_install ota-backup ota_save_before_update || : ;;
+            6) menu_review_setup || :; continue ;;
+            0|b|B|q|Q) return 0 ;;
+            *) continue ;;
+        esac
+        press_enter
+    done
+}
+
 menu_kernel() {
     local action result indicator note checked_revision revision
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || return 1
@@ -28,11 +79,10 @@ menu_kernel() {
     checked_revision=
     while :; do
         clear
-        ui_heading 'K2 PLUS KERNEL AND FIRMWARE'
+        ui_heading 'K2 PLUS CUSTOM KERNEL'
         printf '\n'
-        kernel_action status || warn 'Cannot determine boot state. Leave firmware and boot settings alone.'
-        printf '\n  Switching also works with two verified stock 1.1.8.0 slots.\n'
-        printf '  After switching, choose a Linux reboot or a manual power cycle.\n\n'
+        kernel_action summary || warn 'Cannot determine boot state. Leave firmware and boot settings alone.'
+        printf '\n'
         if [ -n "$checked_revision" ]; then
             revision="$(kernel_check_revision)"
             [ "$revision" = "$checked_revision" ] || result=not_checked
@@ -61,20 +111,14 @@ menu_kernel() {
                     *) note='Could not read the kernel status. Try the check again.' ;;
                 esac ;;
         esac
-        ui_menu_item 1 'Install or update custom kernel on B (Cartographer)' "$indicator"
+        ui_menu_item 1 'Install or update custom kernel' "$indicator"
         [ -z "$note" ] || printf '     %s\n' "$note"
-        ui_menu_item 2 'Verify both slots and the probe'
-        ui_menu_item 3 'Select slot A for the next boot'
-        ui_menu_item 4 'Select slot B for the next boot'
-        printf '\n  Creality firmware changes\n'
-        ui_menu_item 5 'Save current setup before a firmware change'
-        ui_menu_item 6 'Check firmware update destination'
-        ui_menu_item 7 'Back up setup and prepare stock A'
-        ui_menu_item 8 'Review setup and restore saved settings'
-        printf '\n  Choose Creality firmware on the printer or via USB.\n'
+        ui_menu_item 2 'Switch kernels'
+        ui_menu_item 3 'Check for kernel updates'
         printf '\n'
-        ui_menu_item 9 'Check for custom kernel updates'
-        printf '\n  0. Back\n\nSelect [0-9]: '
+        ui_menu_item 4 'Prepare for Creality firmware update'
+        ui_menu_item 5 'Advanced diagnostics'
+        printf '\n  0. Back\n\nSelect [0-5]: '
         read_prompt action
         case "$action" in
             1)
@@ -86,23 +130,14 @@ menu_kernel() {
                 else
                     result=not_checked
                 fi ;;
-            2) kernel_action verify || : ;;
-            3) kernel_action A || : ;;
-            4) kernel_action B || : ;;
-            5) run_logged_install ota-backup ota_save_before_update || : ;;
-            6) kernel_action ota || : ;;
-            7)
-                if kernel_action prepare-check && run_logged_install ota-backup ota_save_before_update; then
-                    kernel_action prepare || :
-                else
-                    warn 'Preparation stopped. No boot settings changed.'
-                fi ;;
-            8) menu_review_setup || :; continue ;;
-            9)
-                printf '\n  Checking bootB and compatible custom kernel updates...\n'
+            2) kernel_action switch || : ;;
+            3)
+                printf '\n  Checking for compatible custom kernel updates...\n'
                 checked_revision="$(kernel_check_revision)"
                 result=$(kernel_action check) || result=failed
                 continue ;;
+            4) kernel_prepare_firmware || : ;;
+            5) menu_kernel_diagnostics; continue ;;
             0|b|B|q|Q) return 0 ;;
             *) continue ;;
         esac
