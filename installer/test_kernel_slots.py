@@ -16,6 +16,7 @@ import kernel_install as writer
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR_SAVE = k.vendor_save
+REAL_GUARD = k.guard
 
 
 def record(generation, values):
@@ -57,7 +58,7 @@ class SlotTests(unittest.TestCase):
         self.addCleanup(m.stop)
         return m.start()
 
-    def guard(self, info, link):
+    def guard(self, info, link, *, verify_only=False):
         self.assertEqual(info, self.info)
         self.assertEqual(link, self.link)
         return self.data
@@ -106,7 +107,7 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(k.inspect_pair((record(255, self.a), record(0, self.b)), 'B')[0], 1)
 
     def test_read_only_cancel_and_incompatible(self):
-        for action in ('status', 'verify', 'A', 'B', 'prepare-check', 'prepare'):
+        for action in ('verify', 'A', 'B', 'prepare-check', 'prepare'):
             k.run(action, '1.1.8.0')
         for version in ('', '1.1.7.0', '1.1.8.2'):
             with self.assertRaises(RuntimeError):
@@ -290,6 +291,60 @@ class SlotTests(unittest.TestCase):
                 k.inspect_pair((record(179, bad), self.data[1]), 'B')
         with self.assertRaises(RuntimeError):
             k.inspect_pair((record(181, records[0]), self.data[1]), 'B')
+
+    def test_advanced_overview_previews_both_slots_without_full_root_reads(self):
+        images = self.setup_182('B')
+        previews = {writer.sha(b'a' * 65536): '1.1.8.0', writer.sha(b'b' * 65536): '1.1.8.2'}
+        self.assertEqual(set(k.ROOT_PREVIEWS.values()), set(k.STOCK_PAIRS))
+        with patch.object(k, 'ROOT_PREVIEWS', previews), patch.object(
+                Path, 'open', side_effect=[io.BytesIO(b'a' * 65537), io.BytesIO(b'b' * 65537)]):
+            k.run('status', '1.1.8.2')
+        text = self.console.getvalue()
+        self.assertRegex(text, r'A +Stock 1\.1\.8\.0 +1\.1\.8\.0 +-')
+        self.assertRegex(text, r'B +Stock 1\.1\.8\.2 +1\.1\.8\.2 +Running, Next boot')
+        self.assertIn('Switching is blocked', text)
+        self.assertEqual([c.args[0] for c in self.hashes.call_args_list], [k.part(4), k.part(5)])
+        self.console.truncate(0)
+        self.console.seek(0)
+        images[4], images[5] = writer.DUAL_PADDED, 'unknown'
+        self.info = 'B', 'A', k.STOCK_182
+        with patch.object(Path, 'open', side_effect=[io.BytesIO(b'unknown'), OSError('busy')]):
+            k.run('status', '1.1.8.2')
+        text = self.console.getvalue()
+        self.assertRegex(text, r'A +Custom 8 ms \(dual\) +Unknown +Next boot')
+        self.assertRegex(text, r'B +Unknown +Unreadable +Running')
+        k.guard.assert_not_called()
+        self.writer.assert_not_called()
+        self.reboot.assert_not_called()
+
+    def test_homed_verify_checks_mixed_pair_and_preserves_write_guards(self):
+        images = self.setup_182('B')
+        status = self.ready_status()
+        status['toolhead']['homed_axes'] = 'xyz'
+
+        def response(url, timeout):
+            result = {'objects': list(status)} if url.endswith('/list') else {'status': status}
+            return io.BytesIO(json.dumps({'result': result}).encode())
+
+        k.guard.side_effect = REAL_GUARD
+        with patch.object(k, 'urlopen', side_effect=response), patch.object(k, 'probe') as probe:
+            k.run('verify', '1.1.8.2')
+            self.assertEqual(probe.call_count, 2)
+            self.assertIn('Switching is blocked', self.console.getvalue())
+            self.assertIn('Keep slot B selected', self.console.getvalue())
+            images[4], images[6] = images[5], images[7]
+            k.run('verify', '1.1.8.2')
+            self.assertIn('Both slots and the active setup verified', self.console.getvalue())
+            for action in ('install', 'switch', 'A', 'B', 'prepare-check', 'prepare'):
+                with self.assertRaisesRegex(RuntimeError, 'unhomed'):
+                    k.run(action, '1.1.8.2')
+            images[6] = 'invalid'
+            with self.assertRaisesRegex(RuntimeError, 'p6'):
+                k.run('verify', '1.1.8.2')
+        self.prompt.assert_not_called()
+        self.writer.assert_not_called()
+        self.reboot.assert_not_called()
+        k.relink.assert_not_called()
 
     def test_post_ota_mixed_pair_never_switches_or_copies_during_prepare(self):
         self.setup_182('B')
@@ -580,7 +635,7 @@ class SlotTests(unittest.TestCase):
                 VENDOR_SAVE(before, 1, self.b, False, lambda: before)
             self.assertEqual(calls, ['-c', '-c', '-s'])
 
-    def test_unsafe_print_state(self):
+    def ready_status(self):
         s = dict(webhooks=dict(state='ready'), motor_control=dict(motor_ready=True),
                  print_stats=dict(state='standby'), pause_resume=dict(is_paused=False),
                  virtual_sdcard=dict(is_active=False), idle_timeout=dict(state='Ready'),
@@ -588,13 +643,22 @@ class SlotTests(unittest.TestCase):
         s['mcu cartographer'] = dict(mcu_version='CARTOGRAPHER v4 6.2.0')
         for heater in ('extruder', 'heater_bed', 'heater_generic chamber_heater'):
             s[heater] = dict(power=0, target=0, temperature=30)
+        return s
+
+    def test_unsafe_print_state(self):
+        s = self.ready_status()
         k.idle(s)
+        k.idle({**s, 'toolhead': {'homed_axes': 'xyz'}}, verify_only=True)
         for key, field, value in [('print_stats', 'state', 'printing'), ('pause_resume', 'is_paused', True),
                                   ('extruder', 'target', 200), ('heater_bed', 'temperature', 50),
                                   ('heater_generic chamber_heater', 'power', 1), ('toolhead', 'homed_axes', 'x'),
-                                  ('motor_control', 'motor_ready', False), ('mcu cartographer', 'mcu_version', '')]:
+                                  ('motor_control', 'motor_ready', False), ('mcu cartographer', 'mcu_version', ''),
+                                  ('k2_nozzle_video', 'running', True)]:
             with self.assertRaises(RuntimeError):
                 k.idle({**s, key: {**s[key], field: value}})
+            if key != 'toolhead':
+                with self.assertRaises(RuntimeError):
+                    k.idle({**s, key: {**s[key], field: value}}, verify_only=True)
 
 
 @unittest.skipUnless(os.name == 'posix', 'Printer file locking requires POSIX')

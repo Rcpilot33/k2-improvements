@@ -594,7 +594,17 @@ describes the cost of rebuilding cache.
 Open **Maintenance and recovery → Kernel and firmware** on the K2 Plus.
 The menu shows the firmware version, current kernel and next boot selection.
 Both slots can contain stock firmware. For partition details, open
-**5. Advanced diagnostics**.
+**5. Advanced diagnostics**. The overview lists each slot's kernel and
+firmware and marks the running and next boot slots. It reads the boot
+images and identifies each firmware version from the first 64 KiB of the
+root filesystem. This preview is for display only.
+
+Choose **1. Verify both slots and the probe** to check the full images
+and the active probe setup. The printer can stay homed for this read-only
+check. Keep it idle with motors ready, heaters off and below 50 °C, and
+3DO stopped. A verified pair on each side can still have different firmware
+versions after an update. Switching, installation and firmware preparation
+still require unhomed axes.
 
 New installations include the menu. Existing installations get it through
 **Update installer / apply updates**. Neither path installs a kernel,

@@ -64,6 +64,12 @@ BUILDS = {boot: (version, STOCK_NOTES.get(version))
 BUILDS[PARTITIONS[5]] = ('1.1.8.0', CUSTOM)
 BUILDS[writer.DUAL_PADDED] = (None, DUAL)
 ROOT_RELEASES = {root: release for release, (_, root) in STOCK_PAIRS.items()}
+# Display only. First 64 KiB of each known root, never used for write or boot decisions.
+ROOT_PREVIEWS = {
+    'cb220990d0f426bfd5b02d587fd46a5eb54993344a885cba47010184fcbaf290': '1.1.6.4',
+    '63a6e195d72aa9f3ab540e37b14aad6e42a24f95babd2c38fbb2e363725dfc61': '1.1.8.0',
+    '7baff06f41b6479828c6da569b72ce585dd189ba603d5a2e0e4c5be390342c36': '1.1.8.2',
+}
 BUILDS[writer.PREVIOUS] = ('1.1.8.0', 'previous')
 OTHER = {'A': 'B', 'B': 'A'}
 BASELINE_182 = 'bd4d6949b1527db98ffd2fa1384141cd073ed1fdfdefee71268a93e97f412de2'
@@ -143,6 +149,41 @@ def summary(info, version):
         print('\n  Unsupported build. Check Advanced diagnostics before proceeding.')
     elif notes in CUSTOM_BUILDS:
         print('\n  Option 4 prepares this slot. A Creality update can overwrite stock %s.' % OTHER[active])
+
+
+def slot_overview(info):
+    active, selected, _ = info
+    print('\n  Slot    Kernel                   Firmware     Boot selection', flush=True)
+    versions = set()
+    for slot, (boot, root) in writer.SLOTS.items():
+        try:
+            image = digest(part(boot))
+            release, build = BUILDS.get(image, (None, None))
+            if image not in BUILDS:
+                label = 'Unknown'
+            elif build == DUAL:
+                label = 'Custom 8 ms (dual)'
+            elif build == CUSTOM:
+                label = 'Custom 8 ms (B only)'
+            elif build == 'previous':
+                label = 'Older custom (B only)'
+            else:
+                label = 'Stock ' + release
+        except OSError:
+            label = 'Unreadable'
+        try:
+            with part(root).open('rb') as source:
+                prefix = hashlib.sha256(source.read(65536)).hexdigest()
+            firmware = ROOT_PREVIEWS.get(prefix, 'Unknown')
+            if firmware != 'Unknown':
+                versions.add(firmware)
+        except OSError:
+            firmware = 'Unreadable'
+        flags = [name for name, letter in [('Running', active), ('Next boot', selected)] if slot == letter]
+        print('  %-7s %-24s %-12s %s' % (slot, label, firmware, ', '.join(flags) or '-'))
+    print('  Firmware is a preview. Choose 1 to verify both full images and the probe.')
+    if len(versions) > 1:
+        print('  Firmware versions differ. Switching is blocked until they match.')
 
 
 def show(info, version):
@@ -232,14 +273,15 @@ def check_layout():
         require(name not in ('swupdate', 'sysupgrade', 'fw_setenv'), 'Another update is active.')
 
 
-def idle(s, cartographer=True):
+def idle(s, cartographer=True, *, verify_only=False):
     require(s['webhooks']['state'] == 'ready' and s['motor_control']['motor_ready'] is True
             and s['print_stats']['state'] in ('standby', 'complete')
             and s['pause_resume']['is_paused'] is False and s['virtual_sdcard']['is_active'] is False
             and s['idle_timeout']['state'] in ('Ready', 'Idle')
-            and s['toolhead']['homed_axes'] == ''
             and ('k2_nozzle_video' not in s or s['k2_nozzle_video']['running'] is False),
-            'Wait for ready motors, idle, unhomed axes and 3DO off.')
+            'Wait for ready motors, idle and 3DO off.')
+    if not verify_only:
+        require(s['toolhead']['homed_axes'] == '', 'This action requires unhomed axes.')
     for name in ('extruder', 'heater_bed', 'heater_generic chamber_heater'):
         h = s[name]
         require(all(type(h[k]) in (int, float) for k in ('power', 'temperature', 'target'))
@@ -327,7 +369,7 @@ def probe(native, route):
             (owners.pop() / 'cmdline').read_bytes().split(b'\0')[:5]), 'Check the Klipper probe connection.')
 
 
-def guard(info, route):
+def guard(info, route, *, verify_only=False):
     check_layout()
     require(state() == info, 'Boot state changed. Recheck the printer.')
     query = ('webhooks=state&motor_control=motor_ready&print_stats=state&pause_resume=is_paused'
@@ -344,7 +386,7 @@ def guard(info, route):
     with urlopen(base + 'query?' + query, timeout=4) as response:
         status = json.load(response)['result']['status']
     require('k2_nozzle_video' not in objects or 'k2_nozzle_video' in status, '3DO status unavailable.')
-    idle(status, route is not None)
+    idle(status, route is not None, verify_only=verify_only)
     if route is not None:
         probe(info[2] in CUSTOM_BUILDS, route)
     current = pair()
@@ -686,7 +728,7 @@ def run(action, version, mode='cartographer'):
     if action != 'switch':
         show(info, version)
     if action == 'status':
-        return
+        return slot_overview(info)
     if action == 'ota':
         return ota_report(info)
     require(active == selected, 'Finish the pending boot before continuing.')
@@ -698,7 +740,8 @@ def run(action, version, mode='cartographer'):
     route = launcher_path(active, notes) if notes in CUSTOM_BUILDS else BRIDGE
     if mode == 'stock':
         route = None
-    before = guard(info, route)
+    verify_only = action == 'verify'
+    before = guard(info, route, verify_only=verify_only)
     i, records = inspect_pair(before, selected)
     require(records[i].get(b'version', b'1.1.8.0') == version.encode(), 'Settings version mismatch.')
     if action == 'install':
@@ -740,13 +783,17 @@ def run(action, version, mode='cartographer'):
         if not confirm_selection(info, target, build, quick, False):
             print('  Cancelled. No boot changes.')
             return
-    hashes, other_build = verify_images(info, version)
+    hashes, other_build = verify_images(info, version, allow_mixed=verify_only)
+    if verify_only and hashes[6] != hashes[7]:
+        require(guard(info, route, verify_only=True) == before, 'State changed while checking slots.')
+        print('  Both image pairs and the active setup verified. Keep slot %s selected.' % active)
+        return
     require(other_build in NOTES, 'Inactive kernel is not supported for switching.')
     if other_build in CUSTOM_BUILDS:
         require(mode == 'cartographer', 'Custom kernel requires Cartographer.')
         check_launcher(OTHER[active], other_build)
-    require(guard(info, route) == before, 'State changed while checking slots.')
-    if action == 'verify':
+    require(guard(info, route, verify_only=verify_only) == before, 'State changed while checking slots.')
+    if verify_only:
         print('  Both slots and the active setup verified.')
         return
     if not switching:
