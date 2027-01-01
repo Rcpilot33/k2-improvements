@@ -300,6 +300,9 @@ class SlotTests(unittest.TestCase):
                 Path, 'open', side_effect=[io.BytesIO(b'a' * 65537), io.BytesIO(b'b' * 65537)]):
             k.run('status', '1.1.8.2')
         text = self.console.getvalue()
+        self.assertTrue(text.startswith('  Slot    Kernel'))
+        for label in ('Installed firmware', 'Running root', 'Running kernel', 'Saved boot and root'):
+            self.assertNotIn(label, text)
         self.assertRegex(text, r'A +Stock 1\.1\.8\.0 +1\.1\.8\.0 +-')
         self.assertRegex(text, r'B +Stock 1\.1\.8\.2 +1\.1\.8\.2 +Running, Next boot')
         self.assertIn('Switching is blocked', text)
@@ -313,6 +316,7 @@ class SlotTests(unittest.TestCase):
         text = self.console.getvalue()
         self.assertRegex(text, r'A +Custom 8 ms \(dual\) +Unknown +Next boot')
         self.assertRegex(text, r'B +Unknown +Unreadable +Running')
+        self.assertIn('Running and saved slots differ. Do not update firmware.', text)
         k.guard.assert_not_called()
         self.writer.assert_not_called()
         self.reboot.assert_not_called()
@@ -330,6 +334,7 @@ class SlotTests(unittest.TestCase):
         with patch.object(k, 'urlopen', side_effect=response), patch.object(k, 'probe') as probe:
             k.run('verify', '1.1.8.2')
             self.assertEqual(probe.call_count, 2)
+            self.assertIn('Running root          B (p7)', self.console.getvalue())
             self.assertIn('Switching is blocked', self.console.getvalue())
             self.assertIn('Keep slot B selected', self.console.getvalue())
             images[4], images[6] = images[5], images[7]

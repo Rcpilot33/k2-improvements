@@ -153,7 +153,7 @@ def summary(info, version):
 
 def slot_overview(info):
     active, selected, _ = info
-    print('\n  Slot    Kernel                   Firmware     Boot selection', flush=True)
+    print('  Slot    Kernel                   Firmware     Boot selection', flush=True)
     versions = set()
     for slot, (boot, root) in writer.SLOTS.items():
         try:
@@ -186,12 +186,15 @@ def slot_overview(info):
         print('  Firmware versions differ. Switching is blocked until they match.')
 
 
-def show(info, version):
+def show(info, version, *, overview=False):
     active, selected, notes = info
-    print('  Installed firmware    %s' % (version or 'unknown'))
-    print('  Running root          %s (p%s)' % (active, '6' if active == 'A' else '7'))
-    print('  Running kernel        %s' % NOTES.get(notes, 'unrecognized build'))
-    print('  Saved boot and root   %s' % selected)
+    if overview:
+        slot_overview(info)
+    else:
+        print('  Installed firmware    %s' % (version or 'unknown'))
+        print('  Running root          %s (p%s)' % (active, '6' if active == 'A' else '7'))
+        print('  Running kernel        %s' % NOTES.get(notes, 'unrecognized build'))
+        print('  Saved boot and root   %s' % selected)
     if selected != active:
         print('\n  STOP. Running and saved slots differ. Do not update firmware.')
         print('  Complete the selected boot and check again.')
@@ -725,10 +728,10 @@ def run(action, version, mode='cartographer'):
         return
     if action == 'summary':
         return summary(info, version)
+    if action == 'status':
+        return show(info, version, overview=True)
     if action != 'switch':
         show(info, version)
-    if action == 'status':
-        return slot_overview(info)
     if action == 'ota':
         return ota_report(info)
     require(active == selected, 'Finish the pending boot before continuing.')
