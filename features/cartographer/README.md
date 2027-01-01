@@ -27,6 +27,13 @@ pre-file preparation path. The installer therefore reports an empty synthetic
 This preserves the stock preparation selection without loading the physical
 PR-Touch driver, claiming probe pins, or replacing Cartographer.
 
+After an OTA, **Update installer / apply updates** can repair a missing
+Cartographer pre-print preparation registration. The repair checks the
+module, configuration and include, then verifies the live compatibility
+status after the protected restart. Keep the printer idle during repair.
+The adaptive scan inside `START_PRINT` runs separately from Creality's
+initial nozzle cleaning and calibration.
+
 The installed Cartographer configuration also supplies safe compatibility
 no-ops for the stock macros' `PRES_CHECK`, `NOZZLE_CLEAR`, and
 `NEXT_HOMEZ_NACCU` calls. Their original pressure-sensor behavior does not

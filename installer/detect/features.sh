@@ -52,9 +52,16 @@ cartographer_core_ready() {
     ! grep -q '^[[:space:]]*\[prtouch_v3\][[:space:]]*$' "$PRINTER_CFG_DIR/printer.cfg"
 }
 is_managed_moonraker() { [ -d "${HOME:-/mnt/UDISK/root}/moonraker/.git" ]; }
+is_cartographer_preparation() {
+    local custom="$PRINTER_CFG_DIR/custom"
+    [ -s "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras/k2_prtouch_version_compat.py" ] &&
+    grep -Fxq '[k2_prtouch_version_compat]' "$custom/k2_prtouch_version_compat.cfg" 2>/dev/null &&
+    grep -Fxq '[include k2_prtouch_version_compat.cfg]' "$custom/main.cfg" 2>/dev/null
+}
 is_cartographer_registered() {
     local custom="$PRINTER_CFG_DIR/custom"
     [ ! -e "$custom/.cartographer-registration-pending" ] &&
+    is_cartographer_preparation &&
     [ -f "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras/k2_cartographer_touchscreen.py" ] &&
     [ -f "$custom/k2_cartographer_touchscreen.cfg" ] &&
     grep -Fxq '[include k2_cartographer_touchscreen.cfg]' "$custom/main.cfg" &&

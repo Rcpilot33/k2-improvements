@@ -137,7 +137,8 @@ ota_component_ready() {
                 bootstrap_link_ready /etc/init.d/cartographer "$INSTALLER_DIR/features/cartographer/cartographer.init" &&
                 bootstrap_link_ready /opt/etc/init.d/S50cartographer /etc/init.d/cartographer || return 1
             fi ;;
-        cartographer-registration) is_cartographer_registered ;;
+        cartographer-registration)
+            [ ! -e "$MIGRATION_STATE_DIR/cartographer-preparation-pending" ] && is_cartographer_registered ;;
         nozzle-usb-cartographer)
             [ ! -f /tmp/k2-klippy-code-restart-required ] && is_nozzle_usb_cartographer &&
             "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/verify_install.py" ;;

@@ -13,6 +13,7 @@ migration_component_label() {
         menu-command) echo 'SSH menu command (k2)' ;;
         moonraker-source) echo 'Moonraker maintained K2 fork' ;;
         cartographer) echo 'Cartographer' ;;
+        cartographer-preparation) echo 'Cartographer pre-print preparation' ;;
         macros) echo 'Macros (START_PRINT / M191 / bed mesh)' ;;
         save-config-restart) echo 'SAVE_CONFIG restart protection' ;;
         virtual-sdcard-guard) echo 'Virtual SD-card upload guard' ;;
@@ -49,6 +50,7 @@ migration_component_installed() {
                 "${HOME:-/mnt/UDISK/root}/moonraker" --check
             ;;
         cartographer) is_cartographer ;;
+        cartographer-preparation) is_cartographer_preparation ;;
         macros) is_macros ;;
         save-config-restart) is_save_config_restart ;;
         virtual-sdcard-guard) is_virtual_sdcard_guard ;;
@@ -78,6 +80,14 @@ migration_component_installed() {
 }
 
 migration_component_applicable() {
+    if [ "$1" = cartographer-preparation ]; then
+        case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+        cartographer_core_ready || return 1
+        # A failed restart can leave all three files in place. Retry until
+        # Klipper actually reports the hardware-free compatibility object.
+        [ -e "$MIGRATION_STATE_DIR/cartographer-preparation-pending" ] || ! is_cartographer_preparation
+        return
+    fi
     if [ "$1" = menu-command ]; then
         case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
         [ "${INSTALLER_DIR:-}" = /mnt/UDISK/root/k2-improvements ] && ! is_menu_command
@@ -299,7 +309,7 @@ migration_pending_components() {
     migration_pending_entries | awk -F '|' '
         NF >= 2 { pending[$2] = 1 }
         END {
-            count = split("moonraker-source fluidd cartographer save-config-restart virtual-sdcard-guard memory-diagnostics abort_homing " \
+            count = split("moonraker-source fluidd cartographer cartographer-preparation save-config-restart virtual-sdcard-guard memory-diagnostics abort_homing " \
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
                 "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
@@ -330,6 +340,18 @@ migration_write_atomic() {
 migration_mark_component_current() {
     local component temporary
     component="$1"
+    case "$component" in
+        cartographer-preparation|cartographer-registration)
+            is_cartographer_preparation &&
+                python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --preparation || {
+                    warn 'Cartographer preparation verification failed. Retry the repair before printing.'
+                    return 1
+                }
+            # Full registration installs this same helper. Record the repair
+            # only after it has also passed the live check.
+            component=cartographer-preparation
+            ;;
+    esac
     case " ${OTA_OPTIONS:-} " in
         *" $component "*) ota_option_ready "$component" && ota_record_option "$component" || return 1 ;;
     esac
@@ -353,6 +375,9 @@ migration_mark_component_current() {
         migration_catalog | awk -F'|' -v component="$component" '$2 == component { print $1 }'
     } | awk 'NF && !seen[$0]++' > "$temporary"
     migration_write_atomic "$MIGRATION_COMPLETED" "$temporary" || return 1
+    if [ "$component" = cartographer-preparation ]; then
+        rm -f "$MIGRATION_STATE_DIR/cartographer-preparation-pending" || return 1
+    fi
     # Cartographer installs these protections itself. Record their migrations
     # only after the parent install/restart succeeded and each detector passes.
     if [ "$component" = cartographer ]; then
@@ -459,11 +484,21 @@ migration_repair_component() {
             [ "$INSTALLER_DIR" = /mnt/UDISK/root/k2-improvements ] &&
                 install_menu_command "${K2_PRINTER_MODEL:-}"
             ;;
-        skip-setup|prtouch-cleanup|cartographer-registration)
+        cartographer-preparation|cartographer-registration)
+            case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+            cartographer_core_ready || return 1
+            mkdir -p "$MIGRATION_STATE_DIR" || return 1
+            touch "$MIGRATION_STATE_DIR/cartographer-preparation-pending" || return 1
+            if [ "$component" = cartographer-preparation ]; then
+                HOME="$pwd_home" sh "$INSTALLER_DIR/features/cartographer/install_prtouch_version_compat.sh" --no-restart
+            else
+                HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 sh "$INSTALLER_DIR/features/cartographer/register.sh"
+            fi
+            ;;
+        skip-setup|prtouch-cleanup)
             case "$component" in
                 skip-setup) script=features/skip-setup/install.sh ;;
                 prtouch-cleanup) script=installer/extras/prtouch-cleanup/install.sh ;;
-                cartographer-registration) script=features/cartographer/register.sh ;;
             esac
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 sh "$INSTALLER_DIR/$script"
             ;;
@@ -615,7 +650,7 @@ migration_component_restart_kind() {
         menu-command) echo none ;;
         stock-chamber-camera) echo none ;;
         reporting-photos) echo none ;;
-        memory-management) echo code ;;
+        memory-management|cartographer-preparation|cartographer-registration) echo code ;;
         cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
             ;;

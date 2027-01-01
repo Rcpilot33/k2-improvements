@@ -39,6 +39,18 @@ class RuntimeTests(unittest.TestCase):
             runtime.verify("cartographer", request=api.__getitem__)
         status["k2_cartographer_touchscreen"]["installed"] = True
         status["probe"]["z_offset"] = 0.0
+        compat = {}
+        api["/printer/objects/query?k2_prtouch_version_compat"] = {
+            "status": {"k2_prtouch_version_compat": compat}}
+        with self.assertRaisesRegex(ValueError, "print preparation"):
+            runtime.verify("cartographer", request=api.__getitem__)
+        compat.update(installed=True, reported=True, config_reported=True,
+                      object_registered=True, native_section=False, driver_loaded=False)
+        for key, value in list(compat.items()):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "print preparation"):
+                compat[key] = not value
+                runtime.verify("cartographer", request=api.__getitem__)
+            compat[key] = value
         runtime.verify("cartographer", request=api.__getitem__)
         api["/printer/info"]["state"] = "error"
         with self.assertRaisesRegex(ValueError, "Ready"):
