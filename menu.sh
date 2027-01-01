@@ -38,7 +38,7 @@ for module in \
     installer/detect/printer_fw.sh installer/detect/cartographer.sh installer/detect/features.sh \
     installer/menus/status.sh installer/menus/features.sh installer/menus/extras.sh \
     installer/menus/install_no_carto.sh installer/menus/install_all.sh installer/menus/carto_fw.sh \
-    installer/menus/factory_reset.sh installer/menus/workflows.sh installer/migrations/catalog.sh \
+    installer/menus/factory_reset.sh installer/menus/workflows.sh installer/menus/kernel.sh installer/migrations/catalog.sh \
     installer/menus/update.sh bootstrap/prerequisites.sh installer/menus/ota_review.sh installer/menus/main.sh
 do
     if [ ! -s "$SCRIPT_DIR/$module" ]; then

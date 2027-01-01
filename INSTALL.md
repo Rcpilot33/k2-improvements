@@ -634,6 +634,80 @@ CPU and disk activity. It does not compact memory or guarantee protection
 from out-of-memory failures. The [Linux kernel documentation](https://docs.kernel.org/admin-guide/sysctl/vm.html#drop-caches)
 describes the cost of rebuilding cache.
 
+### K2 Plus kernel and firmware
+
+Open **Maintenance and recovery → Kernel and firmware** on the K2 Plus.
+The menu shows the mounted root, the recognized running kernel and the saved
+boot selection. Creality can put stock firmware in either slot. A slot letter
+alone does not identify the kernel.
+
+New installations include the menu. Existing installations get it through
+**Update installer / apply updates**. Neither path installs a kernel,
+selects a slot or enables an extra. The K2 Pro menu is unchanged.
+
+**Switching works without a custom kernel.** This experimental version
+recognizes two matching stock K2 Plus 1.1.8.0 images, or stock A paired
+with the tested 8 ms custom B. Both root filesystems must match the
+verified 1.1.8.0 image. Unknown images, mixed firmware versions, unfamiliar
+boot settings or a pending update block switching. Two stock slots keep
+the existing probe setup, including No-Carto. Only custom B needs the
+native Cartographer launcher. A verified image does not guarantee startup.
+
+1. Keep the printer powered, cool, idle and unhomed. **Verify both slots and
+   the probe** checks the two kernel images, both root filesystems, saved
+   settings and live probe connection.
+2. Select **slot A** or **slot B**. Check the identified kernel before
+   typing `SWITCH A` or `SWITCH B`. A failed boot may require FEL recovery.
+   Have receive-only UART and recovery equipment available. Wait for a
+   successful readback before cycling power. A Klipper restart leaves the
+   Linux kernel running.
+3. After power-up, verify the slots again and check the screen, motors and
+   connected CFS units. **Never start a firmware change while the running and
+   saved slots differ.** If a save or readback fails, keep the printer on
+   and inspect the settings before proceeding.
+
+#### Optional custom kernel installation
+
+Only use this on the qualified K2 Plus 1.1.8.0 setup with Cartographer V4
+6.2.0 on the tested nozzle USB port. Start on stock A with A saved. Keep
+the printer idle, cool, unhomed and powered throughout. This path has
+been tested offline with a simulated boot partition.
+
+1. Copy the separately supplied `k2-plus-1.1.8.0-8ms.img` to
+   `/mnt/UDISK/`. Its SHA-256 must be
+   `49e5906d2c11e31e7cd8ec0200ba570ca0d23ffaf28bef96bc47fdbaf5dc8e33`.
+2. Choose **1. Install or update custom kernel on B**. Confirm with
+   `INSTALL B` only after reviewing the checks. The installer stages the
+   launcher, verifies a backup of the existing boot image at
+   `/mnt/UDISK/k2-bootB-<sha256>.img`, then writes and reads back p5.
+   Stock A, both root filesystems, the current probe link and saved boot
+   selection stay unchanged. An already verified installation skips the write.
+3. On a write or readback error the installer attempts to restore and verify
+   the original p5. Power loss can prevent recovery. If interrupted, stay on
+   A and preserve the backup. Do not select B until verification passes.
+4. To use the new kernel, select **4. Select slot B for the next boot**
+   separately and follow the power cycle checks above. There is no
+   automatic reboot or fallback. Selecting A again leaves the B image in place.
+
+#### Creality firmware changes
+
+**Check firmware update destination** reports the behavior of the recognized
+local updater. It cannot control updates launched elsewhere. Direct updates
+from custom B would replace recovery slot A and remain unverified.
+For the stock path, first boot and verify stock A. **Back up setup and prepare
+stock A** runs the existing setup backup. A separate typed confirmation
+restores the factory fastboot handler and selects A in both settings copies.
+The operation verifies each save and can resume after a partial preparation
+when both records remain valid. This preparation has been tested on copies
+of the settings only.
+
+Select firmware using the printer or USB. Check compatibility with the exact
+package before proceeding. The menu leaves Creality firmware installation
+to the printer. Downgrades remain unverified. A Creality update from A can
+overwrite custom B, including its root filesystem. After any firmware change,
+use **Review setup and restore saved settings** and verify the new installation.
+Do not assume the previous custom kernel still works with the new firmware.
+
 ### Recover after a firmware OTA
 
 After a firmware OTA on a configured K2 Plus or Pro, open the existing installer.

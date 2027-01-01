@@ -463,7 +463,7 @@ EOF
 }
 
 menu_maintenance() {
-    local reset_option cache_option cache_label
+    local reset_option cache_option cache_label last_option kernel_option
     while :; do
         clear
         ui_heading 'MAINTENANCE AND RECOVERY'
@@ -491,7 +491,14 @@ menu_maintenance() {
             cache_label='Memory management'
         fi
         ui_menu_item "$cache_option" "$cache_label"
-        printf '\n  0. Back\n\nSelect [0-%s]: ' "$cache_option"
+        last_option=$cache_option
+        kernel_option=disabled
+        if [ "${K2_PRINTER_MODEL:-}" = F008 ]; then
+            kernel_option=$((cache_option + 1))
+            last_option=$kernel_option
+            ui_menu_item "$kernel_option" 'Kernel and firmware' "$(c_yellow 'EXPERIMENTAL')"
+        fi
+        printf '\n  0. Back\n\nSelect [0-%s]: ' "$last_option"
         read_prompt c
         case "$c" in
             1) menu_features ;;
@@ -506,6 +513,7 @@ menu_maintenance() {
                 fi
                 ;;
             "$reset_option") menu_factory_reset ;;
+            "$kernel_option") [ "${K2_PRINTER_MODEL:-}" = F008 ] && menu_kernel ;;
             5) run_extra_name prtouch-cleanup ;;
             0|b|B|q|Q) return ;;
             *) ;;

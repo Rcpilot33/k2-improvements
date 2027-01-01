@@ -1,0 +1,395 @@
+"""Synthetic boot records only. Never run a vendor writer or use a real device."""
+import contextlib
+import hashlib
+import io
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import zlib
+
+import kernel_slots as k
+import kernel_install as writer
+
+ROOT = Path(__file__).resolve().parents[1]
+VENDOR_SAVE = k.vendor_save
+
+
+def record(generation, values):
+    body = b'\0'.join(a + b'=' + b for a, b in values.items()).ljust(k.ENV_SIZE - 5, b'\0')
+    return (zlib.crc32(body).to_bytes(4, 'little') + bytes([generation]) + body).ljust(1048576, b'x')
+
+
+class SlotTests(unittest.TestCase):
+    def setUp(self):
+        self.values = k.select({b'unrelated': b'preserve=this'}, 'A', True)
+        canonical = b'\0'.join(sorted(a + b'=' + b for a, b in self.values.items()))
+        self.mock('BASELINE', hashlib.sha256(canonical).hexdigest())
+        self.a = self.values.copy()
+        self.a[b'boot_fastboot'] = k.TRIAL
+        self.b = k.select(self.a, 'B', False)
+        self.data = record(165, self.b), record(166, self.a)
+        self.info = ('A', 'A', k.STOCK)
+        self.link = k.BRIDGE
+        self.calls = []
+        self.mock('state', side_effect=lambda: self.info)
+        self.mock('check_layout')
+        self.launcher = self.mock('check_launcher')
+        self.mock('guard', side_effect=self.guard)
+        self.mock('pair', side_effect=lambda: self.data)
+        self.mock('relink', side_effect=self.relink)
+        self.writer = self.mock('vendor_save', side_effect=self.write)
+        self.hashes = self.mock('digest', side_effect=lambda p: next(
+            (v for n, v in k.PARTITIONS.items() if k.part(n) == p), k.LOCAL_OTA))
+        self.console = io.StringIO()
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(contextlib.redirect_stdout(self.console))
+        self.stack.enter_context(patch.object(os, 'readlink', side_effect=lambda _: str(self.link)))
+        self.prompt = self.stack.enter_context(patch('builtins.input', return_value=''))
+
+    def mock(self, name, *args, **kwargs):
+        m = patch.object(k, name, *args, **kwargs)
+        self.addCleanup(m.stop)
+        return m.start()
+
+    def guard(self, info, link):
+        self.assertEqual(info, self.info)
+        self.assertEqual(link, self.link)
+        return self.data
+
+    def relink(self, old, new):
+        self.assertEqual(self.link, old)
+        self.link = new
+
+    def write(self, before, i, desired, prepare, recheck):
+        self.assertEqual(recheck(), before)
+        after = list(before)
+        after[1-i] = record((before[i][4] + 1) % 256, desired)
+        self.data = tuple(after)
+        k.check_change(before, self.data, i, desired)
+        self.assertEqual(desired[b'unrelated'], b'preserve=this')
+        slot = k.saved(desired[b'boot_partition'], desired[b'root_partition'])
+        self.info = self.info[0], slot, self.info[2]
+        self.calls.append((slot, prepare))
+        return self.data
+
+    def test_root_requires_all_three_sources(self):
+        arg = 'root=/dev/mmcblk0p7'
+        mount = '1 0 179:7 / /rom ro'
+        self.assertEqual(k.running(arg, arg + '\0', mount), 'B')
+        for cmd in ('', arg + '0', arg + ' ' + arg, arg.replace('7', '6')):
+            with self.assertRaises(RuntimeError):
+                k.running(cmd, arg, mount)
+        with self.assertRaises(RuntimeError):
+            k.running(arg, arg, mount.replace(':7', ':6'))
+        with self.assertRaises(RuntimeError):
+            k.saved(b'bootA', b'rootfsB')
+
+    def test_corrupt_queued_unknown_and_inconsistent_fail_closed(self):
+        raw = self.data[0]
+        for bad in [raw[:-1], bytes([raw[0] ^ 1]) + raw[1:],
+                    record(165, {**self.b, b'swu_mode': b'now_B_next_A'}),
+                    record(165, {**self.b, b'swu_next': b'reboot'}),
+                    record(165, {**self.b, b'boot_fastboot': b'other'}),
+                    record(165, {**self.b, b'unrelated': b'changed'}),
+                    record(166, self.b)]:
+            with self.assertRaises(RuntimeError):
+                k.inspect_pair((bad, self.data[1]), 'A')
+        with self.assertRaises(RuntimeError):
+            k.inspect_pair(self.data, 'B')
+        self.assertEqual(k.inspect_pair((record(255, self.a), record(0, self.b)), 'B')[0], 1)
+
+    def test_read_only_cancel_and_incompatible(self):
+        for action in ('status', 'verify', 'A', 'B', 'prepare-check', 'prepare'):
+            k.run(action, '1.1.8.0')
+        for version in ('', '1.1.7.0', '1.1.8.2'):
+            with self.assertRaises(RuntimeError):
+                k.run('B', version)
+        self.prompt.return_value = 'SWITCH B'
+        self.hashes.side_effect = None
+        self.hashes.return_value = 'unknown'
+        with self.assertRaisesRegex(RuntimeError, 'p4'):
+            k.run('B', '1.1.8.0')
+        self.writer.assert_not_called()
+        self.assertEqual(self.link, k.BRIDGE)
+
+    def test_two_stock_slots_without_custom_kernel_or_launcher(self):
+        self.hashes.side_effect = lambda p: k.PARTITIONS[4] if p in (k.part(4), k.part(5)) else k.ROOT_HASH
+        for mode, route in [('cartographer', k.BRIDGE), ('stock', None)]:
+            self.link = route
+            for active, target in [('A', 'B'), ('B', 'A')]:
+                self.info = active, active, k.STOCK
+                self.prompt.return_value = 'SWITCH ' + target
+                k.run('verify', '1.1.8.0', mode)
+                k.run(target, '1.1.8.0', mode)
+                self.assertEqual(self.info, (active, target, k.STOCK))
+                self.assertEqual(self.link, route)
+        self.assertIn('p5 verified as stock', self.console.getvalue())
+        self.launcher.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_incompatible_or_unknown_b_never_offered(self):
+        original = self.hashes.side_effect
+        self.link = None
+        with self.assertRaisesRegex(RuntimeError, 'Cartographer'):
+            k.run('B', '1.1.8.0', 'stock')
+        self.link = k.BRIDGE
+        for img in ('unknown', writer.PREVIOUS):
+            self.hashes.side_effect = lambda p: img if p == k.part(5) else original(p)
+            with self.assertRaisesRegex(RuntimeError, 'p5'):
+                k.run('B', '1.1.8.0')
+        self.hashes.side_effect = original
+        self.launcher.side_effect = RuntimeError('missing launcher')
+        with self.assertRaisesRegex(RuntimeError, 'missing launcher'):
+            k.run('B', '1.1.8.0')
+        self.prompt.assert_not_called()
+        self.writer.assert_not_called()
+
+    def test_root_changed_during_confirmation_blocks_switch(self):
+        original = self.hashes.side_effect
+
+        def confirm(prompt):
+            self.hashes.side_effect = lambda p: 'updated' if p == k.part(7) else original(p)
+            return 'SWITCH B'
+
+        self.prompt.side_effect = confirm
+        with self.assertRaisesRegex(RuntimeError, 'p7'):
+            k.run('B', '1.1.8.0')
+        self.writer.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_install_while_on_b_or_pending_never_writes(self):
+        with patch.object(writer, 'flash') as flash:
+            self.data = self.data[0], record(166, self.b)
+            self.link = k.ROUTE
+            self.info = 'B', 'B', k.CUSTOM
+            k.run('install', '1.1.8.0')
+            for info in [('A', 'B', k.STOCK), ('B', 'A', k.CUSTOM), ('B', 'B', k.STOCK)]:
+                self.info = info
+                self.link = k.BRIDGE if info[2] == k.STOCK else k.ROUTE
+                with self.assertRaises(RuntimeError):
+                    k.run('install', '1.1.8.0')
+            flash.assert_not_called()
+        self.writer.assert_not_called()
+        self.prompt.assert_not_called()
+
+    def test_opt_in_install_fresh_upgrade_and_repeat_without_selection(self):
+        for initial in (k.PARTITIONS[4], writer.PREVIOUS, k.PARTITIONS[5]):
+            with tempfile.TemporaryDirectory() as d, patch.object(writer, 'check_storage'), \
+                    patch.object(k, 'ROUTE', Path(d) / 'launcher'), \
+                    patch.object(k, 'launcher_image', return_value=b'launcher'), \
+                    patch.object(writer, 'load_image', return_value=b'image') as load:
+                images = dict(k.PARTITIONS)
+                images[5] = initial
+                self.hashes.side_effect = lambda p: next(v for n, v in images.items() if k.part(n) == p)
+
+                def write_b(prior, data, recheck):
+                    self.assertEqual(prior, initial)
+                    self.assertEqual(data, b'image')
+                    recheck()
+                    images[5] = k.PARTITIONS[5]
+
+                with patch.object(writer, 'flash', side_effect=write_b) as flash:
+                    self.prompt.return_value = 'SWITCH B'
+                    k.run('install', '1.1.8.0')
+                    flash.assert_not_called()
+                    self.assertFalse(k.ROUTE.exists())
+                    self.prompt.return_value = 'INSTALL B'
+                    k.run('install', '1.1.8.0')
+                    self.assertEqual(k.ROUTE.read_bytes(), b'launcher')
+                    self.assertTrue(os.access(k.ROUTE, os.X_OK))
+                    load.reset_mock()
+                    k.run('install', '1.1.8.0')
+                    load.assert_not_called()
+                    self.assertEqual(flash.call_count, int(initial != k.PARTITIONS[5]))
+        self.writer.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_install_rejects_wrong_root_unknown_image_and_probe(self):
+        original = self.hashes.side_effect
+        with patch.object(writer, 'flash') as flash:
+            for n in (4, 5, 6, 7):
+                self.hashes.side_effect = lambda p: 'unknown' if p == k.part(n) else original(p)
+                with self.assertRaisesRegex(RuntimeError, 'p%d' % n):
+                    k.run('install', '1.1.8.0')
+            for version, mode in [('1.1.8.2', 'cartographer'), ('1.1.8.0', 'stock')]:
+                with self.assertRaises(RuntimeError):
+                    k.run('install', version, mode)
+            flash.assert_not_called()
+        self.prompt.assert_not_called()
+
+    def test_switch_round_trip_and_pending_reboot(self):
+        self.prompt.return_value = 'SWITCH B'
+        k.run('B', '1.1.8.0')
+        self.assertEqual(self.link, k.ROUTE)
+        self.assertEqual(self.info, ('A', 'B', k.STOCK))
+        for action in ('ota', 'A', 'B', 'prepare'):
+            with self.assertRaises(RuntimeError):
+                k.run(action, '1.1.8.0')
+        self.info = 'B', 'B', k.CUSTOM
+        k.run('ota', '1.1.8.0')
+        self.assertIn('A (p4/p6)', self.console.getvalue())
+        self.assertIn('HOLD', self.console.getvalue())
+        with self.assertRaises(RuntimeError):
+            k.run('prepare', '1.1.8.0')
+        self.prompt.return_value = 'SWITCH A'
+        k.run('A', '1.1.8.0')
+        self.assertEqual(self.calls, [('B', False), ('A', False)])
+        self.assertEqual(self.link, k.ROUTE)  # Restored by the launcher on A startup.
+
+    def test_partial_preparation_retry_and_repeat(self):
+        self.prompt.return_value = 'PREPARE A'
+        self.writer.side_effect = lambda *a: self.write(*a) if not self.calls else self.fail_save()
+        with self.assertRaises(OSError):
+            k.run('prepare', '1.1.8.0')
+        self.assertFalse(k.prepared(k.inspect_pair(self.data, 'A')[1]))
+        self.writer.side_effect = self.write
+        k.run('prepare', '1.1.8.0')
+        k.run('prepare', '1.1.8.0')
+        self.assertTrue(k.prepared(k.inspect_pair(self.data, 'A')[1]))
+        self.assertEqual(self.calls, [('A', True), ('A', True)])
+        k.run('ota', '1.1.8.0')
+        self.assertIn('B (p5/p7)', self.console.getvalue())
+
+    def fail_save(self):
+        raise OSError('interrupted')
+
+    def test_failed_save_restores_link_only_when_unchanged(self):
+        self.prompt.return_value = 'SWITCH B'
+        self.writer.side_effect = OSError('writer failed')
+        with self.assertRaises(OSError):
+            k.run('B', '1.1.8.0')
+        self.assertEqual(self.link, k.BRIDGE)
+
+        def lost_reply(*args):
+            self.write(*args)
+            self.fail_save()
+
+        self.writer.side_effect = lost_reply
+        with self.assertRaises(OSError):
+            k.run('B', '1.1.8.0')
+        self.assertEqual(self.link, k.ROUTE)
+        self.assertEqual(self.info[1], 'B')
+
+    def test_unexpected_readback(self):
+        after = record(167, self.b), self.data[1]
+        k.check_change(self.data, after, 1, self.b)
+        for bad in [self.data, (after[0], after[0]), (after[0][:-1] + b'!', after[1])]:
+            with self.assertRaises(RuntimeError):
+                k.check_change(self.data, bad, 1, self.b)
+
+    def test_rehearsal_precedes_write_and_readback_is_required(self):
+        before = self.data
+        expected = record(167, self.b), before[1]
+        calls = []
+
+        def vendor(args, **kwargs):
+            self.assertEqual(args[0], k.SET)
+            self.assertEqual(Path(args[-1]).read_bytes(), b'boot_partition bootB\nroot_partition rootfsB\n')
+            calls.append(args[1])
+            if args[1] == '-c':
+                paths = [Path(row.split()[0]) for row in Path(args[2]).read_text().splitlines()]
+                self.assertEqual(tuple(p.read_bytes() for p in paths), before)
+                paths[0].write_bytes(expected[0])
+
+        read = Path.read_text
+
+        def fake_mounts(path):
+            return 'none /tmp tmpfs rw\n' if str(path) == '/proc/mounts' else read(path)
+
+        with patch.object(k.subprocess, 'run', side_effect=vendor), patch.object(os, 'sync'), \
+                patch.object(Path, 'read_text', fake_mounts):
+            with self.assertRaisesRegex(RuntimeError, 'changed before save'):
+                VENDOR_SAVE(before, 1, self.b, False, lambda: expected)
+            self.assertEqual(calls, ['-c'])
+            with self.assertRaisesRegex(RuntimeError, 'readback'):
+                VENDOR_SAVE(before, 1, self.b, False, lambda: before)
+            self.assertEqual(calls, ['-c', '-c', '-s'])
+
+    def test_unsafe_print_state(self):
+        s = dict(webhooks=dict(state='ready'), motor_control=dict(motor_ready=True),
+                 print_stats=dict(state='standby'), pause_resume=dict(is_paused=False),
+                 virtual_sdcard=dict(is_active=False), idle_timeout=dict(state='Ready'),
+                 toolhead=dict(homed_axes=''), k2_nozzle_video=dict(running=False))
+        s['mcu cartographer'] = dict(mcu_version='CARTOGRAPHER v4 6.2.0')
+        for heater in ('extruder', 'heater_bed', 'heater_generic chamber_heater'):
+            s[heater] = dict(power=0, target=0, temperature=30)
+        k.idle(s)
+        for key, field, value in [('print_stats', 'state', 'printing'), ('pause_resume', 'is_paused', True),
+                                  ('extruder', 'target', 200), ('heater_bed', 'temperature', 50),
+                                  ('heater_generic chamber_heater', 'power', 1), ('toolhead', 'homed_axes', 'x'),
+                                  ('motor_control', 'motor_ready', False), ('mcu cartographer', 'mcu_version', '')]:
+            with self.assertRaises(RuntimeError):
+                k.idle({**s, key: {**s[key], field: value}})
+
+
+class MenuTests(unittest.TestCase):
+    def menu(self, path, choices, model='F008', probe='yes', backup='0'):
+        script = r'''
+set -eu
+. installer/menus/workflows.sh
+. installer/menus/kernel.sh
+INSTALLER_DIR=$PWD
+K2_PYTHON=mock_python
+mock_python() { echo "kernel $4 $6"; }
+detect_installed_firmware() { echo 1.1.8.0; }
+clear() { :; }
+ui_heading() { echo "$1"; }
+ui_menu_item() { echo "$1. $2"; }
+read_prompt() { read -r "$1"; }
+press_enter() { :; }
+warn() { echo "$1"; }
+c_cyan() { echo "$1"; }
+c_green() { echo "$1"; }
+c_yellow() { echo "$1"; }
+state_available() { :; }
+state_destructive() { :; }
+is_prtouch_clean() { return 1; }
+migration_pending_component_count() { echo 0; }
+is_cartographer() { [ "$PROBE" = yes ]; }
+has_cartographer_configuration() { [ "$PROBE" != no ]; }
+run_logged_install() { echo "logged $*"; return "$BACKUP"; }
+menu_review_setup() { echo review-setup; }
+menu_maintenance
+'''
+        return subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
+                              cwd=ROOT, capture_output=True, env=dict(os.environ,
+                              K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
+                              MIGRATION_STATE_DIR=str(path))).stdout
+
+    def test_fresh_existing_and_completed_installations(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+            for marker in ('fresh', 'settings-cartographer.zip', 'previous.completed'):
+                if marker != 'fresh':
+                    (path / marker).write_text('preserve')
+                before = {p.name: p.read_bytes() for p in path.iterdir()}
+                out = self.menu(path, '8\n0\n0\n')
+                self.assertIn('8. Kernel and firmware', out)
+                self.assertIn('kernel status', out)
+                self.assertNotIn('logged', out)
+                self.assertEqual(before, {p.name: p.read_bytes() for p in path.iterdir()})
+            self.assertNotIn('Kernel and firmware', self.menu(path, '8\n0\n', model='F012'))
+            stock = self.menu(path, '7\n1\n2\n3\n4\n0\n0\n', probe='no')
+            self.assertIn('7. Kernel and firmware', stock)
+            for call in ('kernel A stock', 'kernel B stock', 'kernel verify stock'):
+                self.assertIn(call, stock)
+            for call in ('kernel install', 'kernel prepare', 'logged'):
+                self.assertNotIn(call, stock)
+            partial = self.menu(path, '7\n1\n4\n0\n0\n', probe='partial')
+            self.assertNotIn('kernel B', partial)
+            self.assertNotIn('kernel install', partial)
+
+    def test_setup_actions_and_backup_failure(self):
+        out = self.menu(ROOT, '8\n1\n5\n6\n7\n8\n0\n0\n')
+        self.assertIn('kernel install cartographer', out)
+        self.assertNotIn('kernel B', out)
+        self.assertIn('logged ota-backup ota_save_before_update', out)
+        self.assertIn('kernel ota', out)
+        self.assertIn('kernel prepare cartographer', out)
+        self.assertIn('review-setup', out)
+        out = self.menu(ROOT, '8\n7\n0\n0\n', backup='1')
+        self.assertNotIn('kernel prepare cartographer', out)

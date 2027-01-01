@@ -132,6 +132,7 @@ the [complete installation guide](./INSTALL.md).
 | Add Cartographer later | **Install or change setup → Convert stock setup to Cartographer** |
 | Add one optional feature | **Optional extras** |
 | Repair one core component | **Maintenance and recovery → Core component installer** |
+| Check or switch K2 Plus boot slots, or install the optional custom kernel | [Maintenance and recovery → Kernel and firmware](./INSTALL.md#k2-plus-kernel-and-firmware) |
 | Update installed components after an installer update | **Update installer → Update and review required actions** |
 | Apply changed configuration or macros | **Maintenance and recovery → Apply macro or printer-setting updates** |
 | Apply already-installed Klippy feature code | **Maintenance and recovery → Apply Klipper feature-code updates** |
