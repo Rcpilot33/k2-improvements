@@ -64,11 +64,36 @@ class SwitchRecoveryTests(unittest.TestCase):
         self.assertEqual(self.reset.call_args.args[0][-1], '--switch-recovery')
         self.assertIn('Recovered.', self.output.getvalue())
 
-    def test_healthy_boot_and_unrelated_faults_never_reset(self):
-        self.observe(status('ready', True))
+    def test_healthy_boot_waits_for_motors_without_checking_restart_conditions(self):
+        pending = status('ready', False, 'Printer is ready')
+        pending['status']['idle_timeout']['state'] = 'Printing'
+        ready = status('ready', True, 'Printer is ready')
+        ready['status']['idle_timeout']['state'] = 'Printing'
+        with patch.object(recovery, 'quiet') as quiet:
+            self.observe(status('startup'), pending, ready)
+            quiet.assert_not_called()
+        self.assertEqual(self.api.call_count, 3)
+        self.assertIn('All motors ready. No firmware restart required.', self.output.getvalue())
+        self.reset.assert_not_called()
+
+    def test_transient_busy_discovery_does_not_hide_later_extruder_shutdown(self):
+        pending = status('ready', False, 'Printer is ready')
+        pending['status']['idle_timeout']['state'] = 'Printing'
+        with patch.object(recovery, 'quiet', wraps=recovery.quiet) as quiet:
+            self.observe(pending, status(), HISTORY, status(), status('ready', True), inventory(1, 2))
+            self.assertEqual(quiet.call_count, 2)
+        self.reset.assert_called_once()
+
+    def test_unrelated_faults_skip_restart_checks(self):
         for msg in (FAULT.replace('798', '298'), FAULT.replace("'e'", "'x'"),
                     FAULT.replace("'e'", "'e','y'"), FAULT.replace('failed', 'lost')):
-            self.observe(status(message=msg))
+            with patch.object(recovery, 'quiet') as quiet:
+                self.observe(status(message=msg))
+                quiet.assert_not_called()
+        self.assertNotIn('All motors ready.', self.output.getvalue())
+        self.reset.assert_not_called()
+
+    def test_cleared_fault_and_manual_restart_never_reset(self):
         self.observe(status(), HISTORY, status('ready', True))
         self.observe(status(), {'gcode_store': [{'type': 'command', 'message': 'FIRMWARE_RESTART'}]})
         self.reset.assert_not_called()

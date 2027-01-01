@@ -149,17 +149,19 @@ def monitor(previous, target, build, boxes):
             time.sleep(4)
             continue
         state = s['webhooks']['state']
-        if state == 'startup':
-            time.sleep(4)
-            continue
-        if not quiet(s):
-            print('Idle, unhomed axes and heaters off required. No restart.')
+        # Klipper can report ready while motor discovery is still in progress.
+        # Only a qualifying shutdown needs the restart safety checks.
+        if state == 'ready' and s.get('motor_control', {}).get('motor_ready') is True:
+            print('All motors ready. No firmware restart required.')
             return
-        if state == 'ready' and s['motor_control']['motor_ready'] is False:
+        if state in ('startup', 'ready'):
             time.sleep(4)
             continue
         if not extruder_fault(s):
             print('No recoverable extruder shutdown. No restart.')
+            return
+        if not quiet(s):
+            print('Idle, unhomed axes and heaters off required. No restart.')
             return
         # Require a persistent fault. Yield to manual intervention.
         time.sleep(3)
@@ -169,7 +171,7 @@ def monitor(previous, target, build, boxes):
             print('Restart already requested. No automatic restart.')
             return
         s = get(QUERY)['status']
-        if time.monotonic() >= WINDOW or not quiet(s) or not extruder_fault(s):
+        if time.monotonic() >= WINDOW or not extruder_fault(s) or not quiet(s):
             print('Startup state changed. No restart.')
             return
         print('Confirmed CM-2798E on motor e. One protected firmware restart.')
