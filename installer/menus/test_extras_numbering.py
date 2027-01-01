@@ -26,13 +26,11 @@ is_nozzle_usb_cartographer() { return 1; }
 state_not_installed() { :; }
 extra_state() { :; }
 carto_plate_workflow_state() { :; }
-chamber_camera_action() { test "$1" = state; }
 detect_installed_firmware() { echo 1.1.8.0; }
 reporting_photos_action() { test "$1" = state; }
 c_yellow() { :; }
 run_extra_name() { echo "ACTION $1"; }
 menu_3do_camera() { run_extra_name 3do-camera; }
-menu_stock_chamber_camera() { run_extra_name stock-chamber-camera; }
 menu_reporting_photos() { run_extra_name reporting-photos; }
 run_axis_twist_removal() { run_extra_name axis-twist-removal; }
 run_carto_plate_workflow() { run_extra_name cartographer-plate-workflow; }
@@ -50,7 +48,7 @@ class ExtrasNumbering(unittest.TestCase):
             with self.subTest(model=model, carto=carto, legacy=legacy):
                 actions = ["r3men-bed", "nozzle-camera", "3do-camera"]
                 if model == "F008":
-                    actions += ["stock-chamber-camera", "reporting-photos"]
+                    actions += ["reporting-photos"]
                 actions.append("kamp-adaptive-purge")
                 if legacy == "1":
                     actions.append("axis-twist-removal")
@@ -88,19 +86,13 @@ class ExtrasNumbering(unittest.TestCase):
             script = r"""
 set -eu
 . ./extras.sh
-chamber_camera_action() { echo "$1" >> calls; echo 'Continuous pacing'; }
 reporting_photos_action() { echo "$1" >> calls; return 1; }
 press_enter() { :; }
 confirm() { echo unexpected >> calls; return 1; }
-test "$(chamber_camera_menu_state)" = Stock
 test "$(reporting_photos_menu_state)" = BLOCKED
 test ! -e calls
 if menu_reporting_photos; then exit 5; fi
 test "$(cat calls)" = state
-touch k2-chamber-pacing.pending
-test "$(chamber_camera_menu_state)" = 'Continuous pacing'
-chamber_camera_action() { return 1; }
-test "$(chamber_camera_menu_state)" = UNVERIFIED
 printf 'edited\n' >> ai_capture
 test "$(reporting_photos_menu_state)" = UNVERIFIED
 sha256sum() { printf '%s  %s\n' "$FACTORY_HASH" "$1"; }

@@ -262,6 +262,6 @@ echo "I: Klipper ready and K2 motor controller reports ready"
 # Only the final successful reset reaches here, including host reloads and
 # protected SAVE_CONFIG. Maintenance must never fail a successful recovery.
 if [ "$RESTART_CLEAR" = 1 ] && [ -d "$STATE_DIR/clear-page-cache-after-restart" ]; then
-    python3 -B "$SCRIPT_DIR/page_cache.py" --clear-once ||
+    python3 -B "$SCRIPT_DIR/page_cache.py" --protected-restart ||
         echo "W: page-cache clear skipped or unverified. Protected restart succeeded." >&2 || :
 fi

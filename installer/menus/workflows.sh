@@ -329,133 +329,70 @@ EOF
     done
 }
 
-memory_management_change() {
-    local action
-    action="$1"
-    migration_require_idle || return 1
-    memory_management_configure "$action" || return 1
-    K2_DEFER_FIRMWARE_RESTART=0 sh "$INSTALLER_DIR/scripts/klippy_code_restart.sh" || return 1
-    if [ "$action" = install ]; then
-        "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/scripts/page_cache.py" --verify &&
-            migration_mark_component_current memory-management || return 1
-        info 'Memory management active. The monitor and log batching start with Klipper.'
-    else
-        info 'Memory management removed. Protected restart preference preserved.'
-    fi
+memory_restart_ready() {
+    is_memory_management && "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/scripts/page_cache.py" --verify
 }
 
-memory_toggle_clear() {
-    if [ -d "$1" ]; then
-        rmdir "$1" || warn 'Could not remove the setting.'
-    else
-        mkdir -p "$1" || warn 'Could not save the setting.'
-    fi
+memory_restart_install() {
+    migration_require_idle || return 1
+    memory_management_configure install || return 1
+    K2_DEFER_FIRMWARE_RESTART=0 sh "$INSTALLER_DIR/scripts/klippy_code_restart.sh" || return 1
+    memory_restart_ready && migration_mark_component_current memory-management
 }
 
 menu_memory_management() {
-    local choice selected package timer restart disabled flag helper printing print_flag
-    disabled="$MIGRATION_STATE_DIR/memory-management/disabled"
-    print_flag="$MIGRATION_STATE_DIR/memory-management/print-enabled"
+    local flag helper choice mode
     flag="$MIGRATION_STATE_DIR/clear-page-cache-after-restart"
     helper="$INSTALLER_DIR/scripts/page_cache.py"
     while :; do
-        selected=no
-        package='Not installed'
-        timer=OFF
-        restart=OFF
-        printing=OFF
-        [ ! -d "$flag" ] || restart=ON
-        if memory_management_selected; then
-            selected=yes
-            package='Check installation'
-            if is_memory_management && "${K2_PYTHON:-python3}" -B "$helper" --verify >/dev/null 2>&1; then
-                package='Active'
-            fi
-            [ -d "$disabled" ] || timer=ON
-            [ ! -d "$print_flag" ] || printing=ON
-        fi
         clear
         ui_heading 'MEMORY MANAGEMENT'
-        printf '\n  %-43s %s\n' 'Log batching and motion monitor' "$package"
-        printf '  %-43s %s\n' 'Automatic idle clear (15 minutes)' "$timer"
-        printf '  %-43s %s\n' 'Clear during printing (15 minutes)' "$printing"
-        printf '  %-43s %s\n\n' 'Clear after firmware restart (option 5)' "$restart"
-        cat <<'EOF'
-  Experimental. Installation starts log batching and enables scheduled
-  clearing unless previously disabled. Both start with Klipper.
-  Clearing can briefly increase CPU and disk activity.
-EOF
-        if [ "$selected" = yes ]; then
-            printf '  With the updated worker, option 5 covers standard and protected resets.\n'
-            printf '  Idle clears allow manual heating after 10 quiet seconds.\n'
-            printf '  Only option 8 allows clears during steady printing.\n  Pauses and uncertain status defer clearing.\n\n'
-        else
-            printf '  Without the add-on, option 5 covers protected restarts only.\n'
-            printf '  Clearing requires zero heater targets.\n\n'
+        mode=OFF
+        if [ -d "$flag" ]; then
+            mode=ON
+            if ! memory_restart_ready >/dev/null 2>&1; then
+                mode='ON (apply installer updates to verify the restart hook)'
+            fi
         fi
-        ui_menu_item 1 'Install or update memory management'
-        ui_menu_item 2 'View memory, fragmentation and allocation stalls'
-        ui_menu_item 3 'Clear page cache once now'
-        if [ "$timer" = ON ]; then
-            ui_menu_item 4 'Disable automatic idle clearing'
+        printf '\n  Clear after restarts    %s\n\n' "$mode"
+        printf '  Covers protected installer restarts, protected SAVE_CONFIG and\n'
+        printf '  FIRMWARE_RESTART. Clears once when idle with heater targets at zero.\n\n'
+        ui_menu_item 1 'View memory, fragmentation and allocation stalls'
+        ui_menu_item 2 'Clear page cache once now'
+        if [ "$mode" = OFF ]; then
+            ui_menu_item 3 'Enable clearing after restarts'
         else
-            ui_menu_item 4 'Enable automatic idle clearing'
+            ui_menu_item 3 'Disable clearing after restarts'
         fi
-        if [ "$restart" = ON ]; then
-            ui_menu_item 5 'Disable clearing after firmware restarts'
-        else
-            ui_menu_item 5 'Enable clearing after firmware restarts'
-        fi
-        ui_menu_item 6 'View maintenance history this boot'
-        ui_menu_item 7 'Uninstall memory management'
-        if [ "$printing" = ON ]; then
-            ui_menu_item 8 'Disable clearing during prints'
-        else
-            ui_menu_item 8 'Enable clearing during prints (experimental)'
-        fi
-        printf '\n  0. Back\n\nSelect [0-8]: '
+        ui_menu_item 4 'View maintenance history this boot'
+        printf '\n  0. Back\n\nSelect [0-4]: '
         read_prompt choice
         case "$choice" in
-            1|7)
-                if [ "$choice" = 1 ]; then
-                    if confirm 'Install or refresh and perform a protected Klipper restart?'; then
-                        memory_management_change install || warn 'Install or verification incomplete. Review before printing.'
-                    fi
-                elif [ "$selected" != yes ]; then
-                    info 'Memory management is not installed.'
-                elif confirm 'Remove log batching and both timers and perform a protected Klipper restart?'; then
-                    memory_management_change remove || warn 'Removal or restart incomplete. Review before printing.'
-                fi
+            1) "${K2_PYTHON:-python3}" -B "$helper" --stats ;;
+            2)
+                confirm 'Clear clean page cache once when idle?' || continue
+                "${K2_PYTHON:-python3}" -B "$helper" --clear-once ||
+                    warn 'Page-cache clear skipped or unverified.'
                 ;;
-            2) "${K2_PYTHON:-python3}" -B "$helper" --stats ;;
             3)
-                if confirm 'Clear clean page cache once when idle?'; then
-                    "${K2_PYTHON:-python3}" -B "$helper" --clear-once ||
-                        warn 'Page-cache clear skipped or unverified.'
-                fi
-                ;;
-            4)
-                if [ "$selected" != yes ]; then
-                    info 'Install memory management first.'
-                elif confirm 'Change automatic idle clearing?'; then
-                    memory_toggle_clear "$disabled"
-                fi
-                ;;
-            5) if confirm 'Change clearing after firmware restarts?'; then memory_toggle_clear "$flag"; fi ;;
-            6) "${K2_PYTHON:-python3}" -B "$helper" --history ;;
-            8)
-                if [ "$printing" = ON ]; then
-                    rmdir "$print_flag" || warn 'Could not disable clearing during prints.'
-                elif [ "$package" != Active ]; then
-                    info 'Install or update memory management and verify it is active first.'
+                if [ -d "$flag" ]; then
+                    rmdir "$flag" || warn 'Could not disable clearing.'
                 else
-                    warn 'Experimental. Cache clearing can cause a timing stall and spoil a print.'
-                    if confirm 'Allow a guarded clear every 15 minutes during printing, including future prints?'; then
-                        mkdir "$print_flag" || warn 'Could not enable clearing during prints.'
+                    if ! memory_restart_ready >/dev/null 2>&1; then
+                        confirm 'Enable clearing and install the hook with a protected Klipper restart?' || continue
+                        memory_restart_install || {
+                            warn 'Restart hook incomplete. Review installer updates before printing.'
+                            press_enter
+                            continue
+                        }
+                    else
+                        confirm 'Enable one cache clear after successful restarts?' || continue
                     fi
+                    mkdir -p "$flag" || warn 'Could not enable clearing.'
                 fi
                 ;;
-            0|b|B|q|Q) return ;;
+            4) "${K2_PYTHON:-python3}" -B "$helper" --history ;;
+            0|b|B|q|Q) return 0 ;;
             *) continue ;;
         esac
         press_enter

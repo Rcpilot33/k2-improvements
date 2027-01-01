@@ -89,7 +89,7 @@ migration_component_applicable() {
         return
     fi
     if [ "$1" = memory-management ]; then
-        memory_management_selected && memory_management_supported
+        memory_restart_requested
         return
     fi
     # A stale snapshot must not reactivate a removed diagnostic recorder.
@@ -102,11 +102,7 @@ migration_component_applicable() {
     # Uninstall is an explicit Extras choice, never a recommended repair.
     # Keep its catalog ID only to record successful, user-requested removal.
     [ "$1" != axis-twist-removal ] || return 1
-    # Never infer chamber-camera opt-in from old snapshots or other cameras.
-    if [ "$1" = stock-chamber-camera ]; then
-        chamber_camera_supported_model && chamber_camera_action eligible >/dev/null 2>&1
-        return
-    fi
+    [ "$1" != stock-chamber-camera ] || return 1
     if [ "$1" = global-prtouch-offsets ] && is_cartographer; then
         return 1
     fi
@@ -241,6 +237,8 @@ migration_pending_entries() {
                 completed[id] = 1
             close(completed_file)
         }
+        # v8 replaces the old package in one verified action.
+        $2 == "memory-management" && $1 ~ /^k2-plus-memory-.*-v[1-7]$/ { next }
         $1 != "" && !($1 in completed)
     ' | {
         applicable_components='|'
@@ -493,7 +491,7 @@ migration_repair_component() {
                 sh "$INSTALLER_DIR/features/virtual-sdcard-guard/install.sh"
             ;;
         memory-management)
-            memory_management_selected && memory_management_configure install
+            memory_restart_requested && memory_management_configure install
             ;;
         memory-diagnostics)
             # OTA recovery has its own saved opt-in list and can restore missing files.
@@ -553,7 +551,7 @@ migration_repair_component() {
                 sh "$INSTALLER_DIR/installer/extras/plate-aware-mesh/install.sh" --no-restart
             ;;
         stock-chamber-camera)
-            migration_component_applicable "$component" && chamber_camera_action update
+            return 1
             ;;
         reporting-photos)
             migration_component_applicable "$component" && reporting_photos_action update

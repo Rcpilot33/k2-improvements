@@ -61,7 +61,8 @@ menu_kernel_diagnostics() {
         ui_menu_item 4 'Check firmware update destination'
         ui_menu_item 5 'Save current setup before a firmware change'
         ui_menu_item 6 'Review setup and restore saved settings'
-        printf '\n  0. Back\n\nSelect [0-6]: '
+        ui_menu_item 7 'Measure stock chamber camera performance'
+        printf '\n  0. Back\n\nSelect [0-7]: '
         read_prompt choice
         case "$choice" in
             1) kernel_action verify || : ;;
@@ -70,6 +71,8 @@ menu_kernel_diagnostics() {
             4) kernel_action ota || : ;;
             5) run_logged_install ota-backup ota_save_before_update || : ;;
             6) menu_review_setup || :; continue ;;
+            7) "${K2_PYTHON:-/usr/bin/python3}" -IBS "$INSTALLER_DIR/scripts/chamber_performance.py" ||
+                warn 'Could not verify camera performance.' ;;
             0|b|B|q|Q) return 0 ;;
             *) continue ;;
         esac

@@ -364,53 +364,6 @@ menu_3do_camera() {
     done
 }
 
-menu_stock_chamber_camera() {
-    chamber_camera_supported_model || return 0
-    local choice
-    while :; do
-        clear
-        ui_heading 'STOCK CHAMBER CAMERA OPTIMIZATION'
-        printf '\n'
-        chamber_camera_action details || { press_enter; return 1; }
-        printf '\n  Experimental continuous pacing during viewing and printing.\n'
-        printf '  Starts at boot when idle, even with viewers open. Video may reconnect.\n'
-        printf '  Restore stock operation to disable.\n\n'
-        ui_menu_item 1 'Install or update optimization'
-        ui_menu_item 2 'View camera performance'
-        ui_menu_item 3 'Recover stock video and remove pacing'
-        ui_menu_item 4 'Camera diagnostics and last error'
-        printf '\n  0. Back\n\nSelect [0-4]: '
-        read_prompt choice
-        case "$choice" in
-            1)
-                printf '\n  Leave the printer idle. Manual heating and open viewers are OK.\n'
-                printf '  Video will restart. Live viewing, AI and timelapse need testing.\n'
-                confirm 'Enable or update continuous chamber camera pacing?' || continue
-                if chamber_camera_action install; then
-                    migration_mark_component_current stock-chamber-camera ||
-                        warn 'Chamber camera verification incomplete. Review pending updates.'
-                else
-                    warn 'Activation failed. Choose 4 for diagnostics. Use 1 to retry or 3 to remove pacing.'
-                fi
-                ;;
-            2)
-                chamber_camera_action performance || warn 'Could not verify camera performance.'
-                ;;
-            3)
-                printf '\n  Leave the printer idle. Camera viewers may reconnect.\n'
-                confirm 'Restore stock video and remove pacing?' || continue
-                chamber_camera_action remove || warn 'Stock recovery incomplete. Choose 4 for diagnostics before printing.'
-                ;;
-            4)
-                chamber_camera_action diagnostics || warn 'Could not read camera diagnostics.'
-                ;;
-            0|b|B|q|Q|'') return 0 ;;
-            *) continue ;;
-        esac
-        press_enter
-    done
-}
-
 menu_reporting_photos() {
     local state action
     state=$(reporting_photos_action state) || { press_enter; return 1; }
@@ -433,21 +386,6 @@ menu_reporting_photos() {
         info 'Automatic reporting photos are allowed again.'
     fi
     press_enter
-}
-
-# An untouched stock camera has no package, launcher or runtime state. Keep
-# the full health and ownership checks for anything installed or recovering.
-chamber_camera_menu_state() {
-    local path
-    for path in /mnt/UDISK/bin/k2-chamber-pacing.pyz /etc/init.d/k2-chamber-pacing \
-                /etc/rc.d/S99k2-chamber-pacing /var/run/k2-chamber-pacing.pending \
-                /var/run/k2-chamber-pacing.json; do
-        if [ -e "$path" ] || [ -L "$path" ]; then
-            chamber_camera_action state || printf 'UNVERIFIED'
-            return
-        fi
-    done
-    printf 'Stock'
 }
 
 # Describe only the active helper here. Selecting this row still verifies
@@ -475,7 +413,7 @@ extra_menu_item() {
 
 menu_extras() {
     local extra_count extra_actions carto c action index
-    local chamber photos legacy camera_controls
+    local photos legacy camera_controls
     while :; do
         extra_count=0
         extra_actions=''
@@ -487,11 +425,6 @@ menu_extras() {
         carto=no
         if is_cartographer; then carto=yes; fi
         camera_controls=$(extra_state 3do-camera)
-        chamber=''
-        if chamber_camera_supported_model; then
-            chamber=$(chamber_camera_menu_state)
-            chamber=${chamber:-UNVERIFIED}
-        fi
         photos=''
         if reporting_photos_supported; then photos=$(reporting_photos_menu_state); fi
         legacy=no
@@ -502,9 +435,6 @@ menu_extras() {
         printf '\n Camera\n'
         extra_menu_item nozzle-camera 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
         extra_menu_item 3do-camera '3DO nozzle camera controls' "$camera_controls"
-        if [ -n "$chamber" ]; then
-            extra_menu_item stock-chamber-camera 'Stock Chamber Camera Optimization' "$chamber"
-        fi
         if [ -n "$photos" ]; then
             extra_menu_item reporting-photos 'Automatic reporting photos' "$photos"
         fi
@@ -541,7 +471,6 @@ menu_extras() {
             case "$action" in
                 batch) run_extras_batch ;;
                 3do-camera) menu_3do_camera ;;
-                stock-chamber-camera) menu_stock_chamber_camera ;;
                 reporting-photos) menu_reporting_photos ;;
                 axis-twist-removal) run_axis_twist_removal ;;
                 cartographer-plate-workflow) run_carto_plate_workflow ;;

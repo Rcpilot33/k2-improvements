@@ -13,7 +13,7 @@ FILES = ("overrides.cfg", "cartographer.cfg", "prtouch_global_z.json",
          "plate-workflow-slicers.json", "kamp_settings.cfg")
 
 
-def save(custom, archive, baseline):
+def save(custom, archive, baseline, restart_setting=False):
     if not (custom / "overrides.cfg").is_file():
         raise ValueError("Missing custom/overrides.cfg. Review the installed setup before saving.")
     with tempfile.NamedTemporaryFile(dir=archive.parent, delete=False) as tmp:
@@ -26,7 +26,7 @@ def save(custom, archive, baseline):
                 if path.is_file():
                     backup.write(path, filename)
                     print("Saving custom/" + filename)
-        if review(custom, name, apply=False) != 0:
+        if review(custom, name, apply=False, restart_setting=restart_setting) != 0:
             raise ValueError("Settings changed while saving. Run the backup again.")
         # Retain the last explicit backup as well. An interrupted copy must
         # leave the current archive available until its replacement is ready.
@@ -47,11 +47,48 @@ def save(custom, archive, baseline):
             name.unlink()
 
 
-def review(custom, archive, apply):
+def review_restart(backup, flag, apply):
+    if "verified-setup" not in backup.namelist():
+        return 0
+    if backup.namelist().count("verified-setup") != 1:
+        raise ValueError("Duplicate setup metadata")
+    entries = [line for line in backup.read("verified-setup").splitlines()
+               if line.startswith(b"restart_clear=")]
+    if not entries:  # Older backups did not record this preference.
+        return 0
+    if entries not in ([b"restart_clear=on"], [b"restart_clear=off"]):
+        raise ValueError("Invalid restart clear preference")
+    enabled = entries[0] == b"restart_clear=on"
+    if flag.is_symlink() or (flag.exists() and not flag.is_dir()):
+        raise ValueError("Review the restart preference path manually")
+    if flag.is_dir() == enabled:
+        return 0
+    if not apply:
+        return 3
+    answer = input("Restore cache clearing after restarts to %s? [y=restore / k=keep current / Enter=back] "
+                   % ("ON" if enabled else "OFF")).strip().lower()
+    if answer == "k":
+        return 0
+    if answer not in ("y", "yes"):
+        return 1
+    if enabled:
+        flag.mkdir()
+    else:
+        flag.rmdir()
+    if flag.is_symlink() or flag.is_dir() != enabled:
+        raise ValueError("Restart preference verification failed")
+    return 0
+
+
+def review(custom, archive, apply, restart_setting=False):
     with zipfile.ZipFile(archive) as backup:
         damaged = backup.testzip()
         if damaged or "overrides.cfg" not in backup.namelist():
             raise ValueError("Incomplete settings backup: " + str(archive))
+        if restart_setting:
+            result = review_restart(backup, archive.parent / "clear-page-cache-after-restart", apply)
+            if result:
+                return result
         for filename in FILES:
             if filename not in backup.namelist():
                 continue
@@ -104,12 +141,13 @@ def main():
     parser.add_argument("custom", type=Path)
     parser.add_argument("archive", type=Path)
     parser.add_argument("baseline", type=Path, nargs="?")
+    parser.add_argument("--restart-setting", action="store_true")
     args = parser.parse_args()
     try:
         if args.action == "save":
-            save(args.custom, args.archive, args.baseline)
+            save(args.custom, args.archive, args.baseline, args.restart_setting)
             return 0
-        return review(args.custom, args.archive, args.action == "restore")
+        return review(args.custom, args.archive, args.action == "restore", args.restart_setting)
     except (OSError, ValueError, EOFError, zipfile.BadZipFile) as error:
         print("Settings backup: " + str(error), file=sys.stderr)
         return 1

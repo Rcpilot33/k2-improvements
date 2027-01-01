@@ -77,6 +77,56 @@ python3() { return "$RUNTIME_STATUS"; }
         result.stderr = result.stderr.decode()
         return result
 
+    def test_restart_preference_and_hook_review_for_both_probes(self):
+        custom = self.state / "config/custom"
+        custom.mkdir(parents=True)
+        (custom / "overrides.cfg").write_text("# custom\n")
+        flag = self.state / "clear-page-cache-after-restart"
+        harness = """
+INSTALLER_DIR=$PWD
+. installer/detect/features.sh
+PRINTER_CFG_DIR="$MIGRATION_STATE_DIR/config"
+python3() { "$TEST_PYTHON" "$@"; }
+ota_component_ready() { [ "$1" != memory-management ]; }
+"""
+
+        def run(command, answers="", **env):
+            return self.shell(harness + command, answers, TEST_PYTHON=Path(sys.executable).as_posix(), **env)
+
+        for setup in ("stock-probe", "cartographer"):
+            capture = f'ota_write_snapshot "$FW" {setup} "" captured'
+            check = f"ota_settings check {setup}"
+            restore = f"ota_settings restore {setup}"
+            scan = f'ota_scan {setup} ""'
+            self.assertEqual(run(scan).stdout, "")
+            self.assertEqual(run(capture).returncode, 0)
+            self.assertIn("restart_clear=off", self.snapshot.read_text())
+            flag.mkdir()
+            self.assertEqual(run(check).returncode, 3)
+            self.assertEqual(run(restore, "k\n").returncode, 0)
+            self.assertTrue(flag.is_dir())
+            self.assertEqual(run(restore, "y\n").returncode, 0)
+            self.assertFalse(flag.exists())
+            flag.mkdir()
+            self.assertEqual(run(capture).returncode, 0)
+            self.assertIn("restart_clear=on", self.snapshot.read_text())
+            flag.rmdir()
+            self.assertEqual(run(check).returncode, 3)
+            self.assertEqual(run(restore, "\n").returncode, 1)
+            for env in (dict(FW="1.1.8.2"), dict(K2_PRINTER_MODEL="F012")):
+                self.assertEqual(run(restore, "y\n", **env).returncode, 0)
+                self.assertFalse(flag.exists())
+            self.assertEqual(run(restore, "y\n").returncode, 0)
+            self.assertTrue(flag.is_dir())
+            self.assertEqual(run(scan).stdout, "memory-management\n")
+            self.assertEqual(run(scan, FW="1.1.8.2").stdout, "")
+            self.assertEqual(run(check).returncode, 0)
+            self.assertEqual(run(capture, FW="1.1.7.0").returncode, 0)
+            self.assertNotIn("restart_clear=", self.snapshot.read_text())
+            self.assertEqual(run(check).returncode, 0)
+            self.assertTrue(flag.is_dir())
+            flag.rmdir()
+
     def test_retry_only_advances_snapshot_after_success(self):
         original = self.snapshot.read_bytes()
         for settings in ({"RUNTIME_STATUS": "1"}, {"FW": ""}):

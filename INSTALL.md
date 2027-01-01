@@ -439,7 +439,6 @@ and recovery**.
 | [R3MEN bed profile](./features/r3men-bed/README.md) | Adds the R3MEN graphite-bed thermistor profile. |
 | [Stock nozzle camera stream](./installer/extras/nozzle-camera/README.md) | Streams the factory K2 Plus nozzle/AI camera in Fluidd with a 10-minute automatic shutoff. |
 | [3DO nozzle camera controls](./installer/extras/3do-camera/README.md) | Adds the USB V2.5 camera to Fluidd, with manual or print-controlled video and buttons for LEDs, focus, zoom and image settings. |
-| [Stock Chamber Camera Optimization](./installer/extras/stock-chamber-camera/README.md) | Experimental continuous USB pacing for verified K2 Plus cameras. Starts at idle boot and stays active during viewing and printing. Includes stock recovery. |
 | [Automatic reporting photos](./installer/extras/reporting-photos/README.md) | Opt in to block known print and error reporting stills on K2 Plus 1.1.8.0. Leaves cloud settings alone. Existing images may still upload. |
 | [Secure Auth](./features/secure-auth/README.md) | Disables SSH password login only after detecting a valid-looking public key. |
 | [PR Touch cleanup](./installer/extras/prtouch-cleanup/README.md) | Removes an orphan `[prtouch_v3]` `SAVE_CONFIG` header. |
@@ -529,101 +528,34 @@ so they do not block later updates.
 Factory-reset workflows clear the updater completion records so a replacement
 installation does not inherit the previous installation's migration state.
 
-### Memory management (experimental K2 Plus option)
+### Memory management on K2 Plus 1.1.8.0
 
-On K2 Plus firmware **1.1.8.0**, open **Maintenance and recovery → Memory
-management** (7 with Cartographer, 6 with the stock probe). This replaces
-the page cache submenu on that firmware. An installer update alone leaves
-the option uninstalled. Keep the printer idle with heater targets at zero
-for installation and removal. Both perform a protected Klipper restart.
+Open **Maintenance and recovery > Memory management** with either probe setup.
 
-1. **Install or update** enables Klipper log batching and a 15-minute idle
-   clear unless previously disabled. It keeps the restart setting.
-2. **Statistics** shows the current Normal-zone block counts, capacity and
-   system-wide allocation stalls since boot. The total includes all reported
-   zones. Compare readings before and after a test to count new stalls.
-   The counter does not measure delay or identify which process waited.
-   This read-only view also works without the memory management add-on.
-3. **Clear once** requests one guarded clear.
-4. **Automatic idle clearing** turns the timer on or off independently.
-5. **Clear after firmware restart** controls the one-time clear after a
-   successful firmware reset. With memory management installed this includes
-   **Firmware Restart** in Mainsail or Fluidd and the `FIRMWARE_RESTART`
-   command. Without it, only protected restarts qualify, including the final
-   reset after protected SAVE_CONFIG. The setting defaults to off.
-6. **History** shows the last 20 verified managed clears this boot.
-7. **Uninstall** removes both timers and log batching, and turns off
-   printing clears. It keeps the idle and restart preferences. To stop
-   restart clears as well, turn off option 5.
-8. **Clear during printing** is experimental and **off by default**.
-   Enabling it allows a clear at most every 15 minutes during steady
-   printing. A timing stall could spoil a print. Test with a supervised
-   print you can afford to lose. The switch takes effect without a restart
-   and persists through updates, protected restarts and power cycles.
+1. View memory, fragmentation and allocation stalls.
+2. Clear clean page cache once after confirmation.
+3. Enable or disable clearing after restarts. This defaults to off. First
+   activation installs a Klipper hook with a protected restart.
+4. Review the last 20 verified clears this boot.
 
-The Klipper extra loads on each power cycle, host restart and firmware
-restart. It batches selected repetitive INFO records and matching CFS
-diagnostics, including while printing. It keeps record order and hands
-other messages to the stock handler immediately. Batches are limited to
-4 KiB with target waits of 100 ms for INFO and 10 ms for paired diagnostics.
-An abrupt power loss can lose the last buffered records.
+One preference covers protected installer restarts, protected SAVE_CONFIG
+and ordinary `FIRMWARE_RESTART` from Fluidd or the console. The protected
+script owns its final clear. For an ordinary reset the hook waits up to
+one minute for readiness and ten quiet seconds. Both paths require ready
+motors, an idle printer and zero heater targets before and after syncing.
+Cache refills can briefly increase CPU and disk activity. There is no
+scheduled clearing, clearing during printing or log batching.
 
-With option 5 on, a standard firmware reset leaves a one-time request in
-`/var/run/k2-memory-firmware-restart`. If reconnection fails and Klippy
-relaunches, the first instance to reach Ready within two minutes on the
-same boot can pick it up. From Ready, the worker checks every ten seconds
-for up to one minute for the motors to be ready and the printer to be
-quiet. A print detected during this window cancels the request. A verified
-clear appears as `firmware-restart` in option 6. Power-on and host-only
-restarts do not create requests. The installer handles protected resets
-itself after its final checks, so they clear only once.
+Use **Update installer / apply updates** while idle with heater targets at
+zero. Existing users who enabled restart clearing or installed the experimental
+package receive a verified restart hook. The original restart setting is
+preserved. A failed refresh stays pending. The separate memory diagnostics
+recorder is unchanged. New OTA settings backups on this firmware include
+the preference. Review prompts before restoring a changed choice.
+Older backups leave the setting alone.
 
-The first idle clear is due 15 minutes after Klipper starts. An idle,
-manual or restart clear resets that interval. All three require
-ten quiet seconds with no active or paused print, pending motion, busy
-G-code handler or probing. Manual heating is allowed. Printing clears
-leave an overdue idle clear pending for cooldown.
-
-Option 8 requires at least 15 minutes of printing and 15 minutes since
-the last clear. The printer must report an active, unpaused file between
-the first and last layers. Missing layer data defers clearing. The helper
-checks heater stability, camera capture activity, at least two seconds
-of buffered motion and two recent Klipper statistics samples for stalls
-and communication errors. It checks again after syncing writes.
-
-The 15-minute timers wait for at least 64 MiB in Buffers, less than 4 MiB dirty
-and no active writeback. The worker retries an overdue check every ten
-seconds while eligible. Missed intervals never accumulate. No separate
-UDISK flush runs. Manual and restart clears do not require the buffer
-threshold. History labels clears as `scheduled` (idle), `printing`,
-`firmware-restart` (standard) or `manual/restart` (manual or protected).
-
-Print status and Stats freshness use Klipper's own reactor clock. Creality's
-clock can be slightly ahead of Python's monotonic clock; this no longer falsely
-defers otherwise eligible maintenance. Stale and future readings are still
-rejected in the correct clock domain.
-
-**View maintenance history this boot** also shows why an attempt was deferred,
-including writeback, dirty/buffer thresholds, camera activity, timing, heater
-stability and print eligibility. Deferrals are recorded at most once per minute
-and retain the last 20 entries in `/var/run/k2-memory-deferred`. Successful clears
-remain in `/var/run/k2-memory-history`; deferred attempts never reset the cooldown.
-Both logs describe the current boot and are bounded. A logging failure leaves
-maintenance retries running.
-
-These checks sample printer activity. A new move could start after the
-last check. Rebuilding cache can briefly increase CPU and disk activity.
-This experiment does not guarantee defragmentation or prevent OOMs.
-The independent memory diagnostics recorder and camera options are unchanged.
-For an existing installation, use **Update installer / apply updates**
-while idle with heater targets at zero and apply the recommended Memory
-management refresh. It performs a protected restart and verifies the
-running 15-minute timer, standard restart support and clock/deferral-history
-revision. Check for **Active**. Existing installations receive this refresh via
-the new `k2-plus-memory-status-clock-v7` migration; completed older migrations
-remain recorded. Failed refreshes stay pending for retry.
-All three settings are preserved. If option 5 was on, it now covers
-standard firmware restarts too.
+For a read-only five-second check of the stock chamber camera, open
+**Kernel and firmware > Advanced diagnostics > Measure stock chamber camera performance**.
 
 ### Page cache maintenance on other supported firmware
 

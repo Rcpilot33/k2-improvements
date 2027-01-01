@@ -37,8 +37,6 @@ class PageCacheTest(unittest.TestCase):
         (base / "buddyinfo").write_text("Node 0, zone Normal 572 356 119 44 16 4 1 2 0 0 0\n")
         (base / "vmstat").write_text("drop_pagecache 1\ndrop_slab 0\n")
         for mock in (patch.object(cache, "PROC", base),
-                     patch.object(cache, "STATUS_CLOCK", None),
-                     patch.object(cache, "DEFERRED_HISTORY", base / "deferred"),
                      patch.object(cache, "HISTORY", base / "history"),
                      patch.object(cache.os, "sysconf", return_value=4096, create=True),
                      patch.object(cache.os, "sync", create=True),
@@ -114,137 +112,39 @@ class PageCacheTest(unittest.TestCase):
                     self.assertFalse(self.drop.exists())
 
     def managed(self, **changes):
-        defaults = dict(k2_memory=dict(stationary=True, quiet_seconds=11, monitor=True,
-                                       batching=True),
-                        motion_report=dict(live_velocity=0., live_extruder_velocity=0.),
-                        heater_bed=dict(target=100), extruder=dict(target=250),
-                        **{"heater_generic chamber_heater": {"target": 50}})
+        defaults = dict(k2_memory=dict(stationary=True, quiet_seconds=11, restart_only=True),
+                        motion_report=dict(live_velocity=0., live_extruder_velocity=0.))
         defaults.update(changes)
         return reply(**defaults)
 
-    def test_managed_preheat_is_allowed_and_history_resets_deadline(self):
-        with patch.object(cache, "HISTORY", cache.PROC / "history"), \
-                patch.object(cache, "page_drops", side_effect=[4, 5]), \
-                patch.object(cache.time, "monotonic", return_value=1200.):
-            cache.urlopen.side_effect = [self.managed(), self.managed()]
-            self.assertTrue(cache.clear_once(True))
-            self.assertEqual(cache.last_clear(), 1200.)
-            self.assertEqual(self.drop.read_text(), "1\n")
-            for _ in range(40):
-                cache.record(100, 200, "scheduled")
-            self.assertEqual(len(cache.history()), 20)
+    def test_managed_rejects_every_heater_before_and_after_sync(self):
+        for heater in cache.HEATERS:
+            for order in (0, 1):
+                cache.urlopen.side_effect = [self.managed()] * order + [self.managed(**{heater: dict(target=1)})]
+                with self.assertRaisesRegex(RuntimeError, "heater targets"):
+                    cache.clear_once(True)
+                self.assertFalse(self.drop.exists())
 
-    def test_managed_rechecks_every_guard_after_sync(self):
-        for change in (dict(motion_report=dict(live_velocity=1, live_extruder_velocity=0)),
-                       dict(motion_report=dict(live_velocity=0, live_extruder_velocity=-2)),
-                       dict(k2_memory={}), dict(motion_report={}),
-                       dict(k2_memory=dict(stationary=False, quiet_seconds=12, monitor=True, batching=True)),
-                       dict(k2_memory=dict(stationary=True, quiet_seconds=9, monitor=True, batching=True)),
-                       dict(print_stats=dict(state="printing")), dict(pause_resume=dict(is_paused=True)),
-                       dict(virtual_sdcard=dict(is_active=True)), dict(idle_timeout=dict(state="Printing"))):
-            cache.urlopen.side_effect = [self.managed(), self.managed(**change)]
-            with self.assertRaises((RuntimeError, KeyError)):
-                cache.clear_once(True)
-            self.assertFalse(self.drop.exists())
-
-    def test_scheduled_guard_and_shutdown_during_sync(self):
-        stop = Event()
-        mem = cache.PROC / "meminfo"
-        with patch.object(cache, "STATE", cache.PROC), \
-                patch.object(cache, "HISTORY", cache.PROC / "history"), \
-                patch.object(cache.time, "monotonic", return_value=4000.):
-            (cache.PROC / "selected").mkdir()
-            for dirty, writeback, buffers in [(4096, 0, 70000), (0, 1, 70000), (0, 0, 50000)]:
-                mem.write_text(f"Dirty: {dirty} kB\nWriteback: {writeback} kB\nBuffers: {buffers} kB\n")
-                with self.assertRaises(RuntimeError):
-                    cache.clear_once(True, stop)
-            cache.os.sync.assert_not_called()
-            mem.write_text("Dirty: 0 kB\nWriteback: 0 kB\nBuffers: 70000 kB\n")
-            cache.urlopen.side_effect = [self.managed(), self.managed()]
-            cache.os.sync.side_effect = stop.set
-            cache.clear_once(True, stop)
-            self.assertFalse(self.drop.exists())
-
-    def test_verify_rejects_missing_or_old_running_timer(self):
-        for interval in (None, 1800, 900):
-            status = dict(monitor=True, batching=True, print_buffer=None, restart_window=60,
-                          restart_handoff=120, maintenance_revision=7)
-            if interval is not None:
-                status["idle_interval"] = interval
-            cache.urlopen.return_value = reply(k2_memory=status)
-            with self.subTest(interval=interval):
-                if interval == 900:
-                    cache.verify()
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "running idle interval"):
-                        cache.verify()
-        del status["restart_handoff"]
-        cache.urlopen.return_value = reply(k2_memory=status)
-        with self.assertRaisesRegex(RuntimeError, "restart handoff"):
-            cache.verify()
-        del status["restart_window"]
-        cache.urlopen.return_value = reply(k2_memory=status)
-        with self.assertRaisesRegex(RuntimeError, "restart clear window"):
-            cache.verify()
-
-    def test_verify_rejects_running_v6_worker_after_new_files_are_installed(self):
-        status = dict(monitor=True, batching=True, print_buffer=None, idle_interval=900,
-                      restart_window=60, restart_handoff=120)
-        cache.urlopen.return_value = reply(k2_memory=status)
-        with self.assertRaisesRegex(RuntimeError, "Klipper-clock"):
-            cache.verify()
-
-    def test_print_uses_klipper_clock_without_accepting_stale_or_future_status(self):
-        self.prepare_print()
-        self.flag.mkdir()
-        cache.STATUS_CLOCK = lambda: 1100.075
-        def shifted(eventtime):
-            data = json.load(self.printing())
-            data['result']['eventtime'] = eventtime
-            data['result']['status']['print_stats']['total_duration'] = eventtime - self.job[1]
-            return BytesIO(json.dumps(data).encode())
-        cache.urlopen.side_effect = [shifted(1100.065), shifted(1100.065)]
-        with patch.object(cache, 'page_drops', side_effect=[1, 2]):
-            cache.clear_once(True, self.stop, self.job)
-        self.assertEqual(self.drop.read_text(), '1\n')
-        for eventtime in (1099., 1100.2):
-            cache.urlopen.side_effect = [shifted(eventtime)]
-            with self.assertRaisesRegex(RuntimeError, 'status age'):
-                cache.require_print(self.job)
-        cache.STATUS_CLOCK = None
-        with self.assertRaisesRegex(RuntimeError, 'clock unavailable'):
-            cache.print_timing()
-
-    def test_deferrals_are_rate_limited_and_do_not_postpone_the_next_clear(self):
-        now = [1000.]
-        class Clock:
-            def wait(self, seconds):
-                now[0] += seconds
-                return now[0] > 2030
-        with patch.object(cache.time, 'monotonic', side_effect=lambda: now[0]), \
-             patch.object(cache, 'print_enabled', return_value=True), \
-             patch.object(cache, 'locked_clear', side_effect=RuntimeError('writeback active: 4 KiB')) as clear:
-            cache.monitor(Clock(), lambda: False, lambda: ('job', 0.))
-        rows = cache.DEFERRED_HISTORY.read_text().splitlines()
-        self.assertEqual([float(row.split()[0]) for row in rows], [1900., 1960., 2020.])
-        self.assertTrue(all('writeback active: 4 KiB' in row for row in rows))
-        self.assertGreater(clear.call_count, len(rows))
-        self.assertFalse(cache.HISTORY.exists())
-        self.assertEqual(cache.last_clear(True), 0.)
-
-    def test_deferral_history_is_bounded_and_log_failure_does_not_stop_retries(self):
-        for number in range(25):
-            cache.record_deferred('reason %d\nextra line' % number)
-        rows = cache.DEFERRED_HISTORY.read_text().splitlines()
-        self.assertEqual(len(rows), 20)
-        self.assertIn('reason 5 extra line', rows[0])
+    def test_protected_setting_rechecked_after_sync(self):
         self.prepare_restart()
-        (cache.STATE / 'disabled').rmdir()
-        for failure in (OSError('log unavailable'), UnicodeError('invalid log encoding')):
-            with patch.object(cache, 'record_deferred', side_effect=failure), \
-                 patch.object(cache, 'locked_clear', side_effect=RuntimeError('busy')) as clear:
-                self.run_monitor(duration=930, firmware=False)
-            self.assertGreater(clear.call_count, 1)
+        cache.os.sync.side_effect = self.restart.rmdir
+        cache.urlopen.side_effect = [self.managed(), self.managed()]
+        self.assertFalse(cache.clear_once(True, protected=True))
+        self.assertFalse(self.drop.exists())
+
+    def test_persisted_restart_hook_requires_known_model_and_current_firmware(self):
+        log = cache.PROC / "upgrade.log"
+        with patch.object(cache, "UPGRADE_LOG", log), \
+                patch.object(cache.subprocess, "check_output") as model:
+            model.return_value = b"F008"
+            log.write_text("sys = 1.1.8.0\n")
+            self.assertTrue(cache.restart_supported())
+            for version in ("1.1.8.2", "1.1.8.0-test", "1.1.8.0.1", "1.1.7.0"):
+                log.write_text("sys = 1.1.8.0\nsys = " + version)
+                self.assertFalse(cache.restart_supported())
+            log.write_text("sys = 1.1.8.0\n")
+            model.return_value = b"F012"
+            self.assertFalse(cache.restart_supported())
 
     def prepare_restart(self):
         state = cache.PROC / "memory-management"
@@ -253,51 +153,43 @@ class PageCacheTest(unittest.TestCase):
         (state / "selected").mkdir(parents=True)
         (state / "disabled").mkdir()
         for mock in (patch.object(cache, "STATE", state),
+                     patch.object(cache, "restart_supported", return_value=True),
                      patch.object(cache, "HISTORY", cache.PROC / "history"),
                      patch.object(cache, "locked_clear", wraps=cache.clear_once),
                      patch.object(cache.time, "monotonic", return_value=1000.)):
             mock.start()
             self.addCleanup(mock.stop)
 
-    def run_monitor(self, duration=100, firmware=True, job=lambda: None, quiet=lambda: True):
+    def run_monitor(self, duration=100):
         now = cache.time.monotonic
         now.return_value = 1000.
         class Clock(Event):
             def wait(self, seconds):
                 now.return_value += seconds
                 return now.return_value > 1000 + duration
-        cache.monitor(Clock(), quiet, job, firmware_restart=firmware)
+        cache.monitor(Clock())
 
     def test_standard_restart_waits_for_motors_and_quiet_then_clears_once(self):
         self.prepare_restart()
         # No meminfo fixture. The restart path does not use the timer threshold.
         cache.urlopen.side_effect = [
             self.managed(motor_control=dict(motor_ready=False)),
-            self.managed(k2_memory=dict(monitor=True, batching=True, stationary=True, quiet_seconds=9)),
+            self.managed(k2_memory=dict(restart_only=True, stationary=True, quiet_seconds=9)),
             self.managed(), self.managed()]
         with patch.object(cache, "page_drops", side_effect=[4, 5]):
-            self.run_monitor(quiet=lambda: cache.time.monotonic() > 1010)
-        self.assertEqual(cache.last_clear(), 1040.)
+            self.run_monitor()
+        self.assertEqual(cache.last_clear(), 1030.)
         self.assertIn(" firmware-restart ", cache.history()[0])
         self.assertEqual(self.drop.read_text(), "1\n")
         cache.os.sync.assert_called_once()
         self.assertEqual(cache.locked_clear.call_count, 3)
 
-    def test_standard_restart_resets_idle_deadline(self):
-        self.prepare_restart()
-        (cache.STATE / "disabled").rmdir()
-        (cache.PROC / "meminfo").write_text("Dirty: 0 kB\nWriteback: 0 kB\nBuffers: 70000 kB\n")
-        cache.urlopen.side_effect = lambda *a, **kw: self.managed()
-        with patch.object(cache, "page_drops", side_effect=[4, 5, 5, 6]):
-            self.run_monitor(duration=930)
-        self.assertEqual([line.split()[0] for line in cache.history()], ["1010.000", "1910.000"])
-        self.assertIn(" scheduled ", cache.history()[-1])
-
     def test_standard_restart_requires_opt_in_and_expires(self):
         self.prepare_restart()
-        self.run_monitor(firmware=False)
-        self.run_monitor(quiet=lambda: cache.time.monotonic() > 1060)
-        self.run_monitor(job=lambda: ("cube", 1000) if cache.time.monotonic() == 1010 else None)
+        cache.urlopen.side_effect = TimeoutError()
+        self.run_monitor()
+        self.assertEqual(cache.locked_clear.call_count, 6)
+        cache.locked_clear.reset_mock()
         self.restart.rmdir()
         self.run_monitor()
         self.restart.mkdir()
@@ -327,46 +219,11 @@ class PageCacheTest(unittest.TestCase):
     def test_standard_restart_does_not_repeat_unverified_drop(self):
         self.prepare_restart()
         cache.urlopen.side_effect = [self.managed(), self.managed()]
-        self.run_monitor()
+        with self.assertRaises(cache.UnverifiedClear):
+            self.run_monitor()
         self.assertEqual(self.drop.read_text(), "1\n")
         self.assertFalse(cache.history())
         cache.locked_clear.assert_called_once()
-
-    def test_idle_timer_first_deadline_and_repeat(self):
-        now = [1230]
-        attempts = []
-        class Clock:
-            def wait(self, seconds):
-                now[0] += seconds
-                return now[0] > 3030
-        def action(managed, stop):
-            attempts.append(now[0])
-            return True
-        with patch.object(cache, "enabled", return_value=True), \
-                patch.object(cache, "last_clear", return_value=0), \
-                patch.object(cache.time, "monotonic", side_effect=lambda: now[0]), \
-                patch.object(cache, "locked_clear", side_effect=action):
-            cache.monitor(Clock(), lambda: True)
-        self.assertEqual(attempts, [2130, 3030])
-
-    def test_timer_defers_coalesces_and_honors_manual_clear(self):
-        now = [0]
-        attempts = []
-        class Clock:
-            def wait(self, seconds):
-                now[0] += seconds
-                return now[0] > 9010
-        def action(managed, stop):
-            attempts.append(now[0])
-            if len(attempts) == 1:
-                raise RuntimeError("writeback")
-            return True
-        with patch.object(cache, "enabled", return_value=True), \
-                patch.object(cache, "last_clear", side_effect=lambda: 7200 if now[0] >= 7200 else 0), \
-                patch.object(cache.time, "monotonic", side_effect=lambda: now[0]), \
-                patch.object(cache, "locked_clear", side_effect=action):
-            cache.monitor(Clock(), lambda: now[0] >= 5400)
-        self.assertEqual(attempts, [5400, 5410, 6310, 8100, 9000])
 
     def test_offline_or_sync_error_leaves_cache_untouched(self):
         cache.urlopen.side_effect = [TimeoutError(), reply()]
@@ -382,194 +239,6 @@ class PageCacheTest(unittest.TestCase):
             cache.clear_once()
         cache.os.sync.assert_called_once_with()
         self.assertNotIn("cleared once", self.output.getvalue())
-
-    def prepare_print(self):
-        self.job = ("cube.gcode", 100.)
-        self.stop = Event()
-        self.flag = cache.PROC / "print-enabled"
-        (cache.PROC / "selected").mkdir()
-        (cache.PROC / "meminfo").write_text("Dirty: 48 kB\nWriteback: 0 kB\nBuffers: 90000 kB\n")
-        for mock in (patch.object(cache, "STATE", cache.PROC),
-                     patch.object(cache, "HISTORY", cache.PROC / "history"),
-                     patch.object(cache, "KLIPPY_LOG", cache.PROC / "klippy.log"),
-                     patch.object(cache.time, "monotonic", return_value=1100.),
-                     patch.object(cache.subprocess, "run")):
-            mock.start()
-            self.addCleanup(mock.stop)
-        cache.subprocess.run.return_value.returncode = 1
-        cache.STATUS_CLOCK = cache.time.monotonic
-        self.timing()
-
-    def timing(self, carto=True, change=None):
-        mcus = ["mcu", "nozzle_mcu", "rpi"] + (["cartographer"] if carto else [])
-        counters = " ".join(f"{name}: mcu_awake=0.01 bytes_retransmit=9 bytes_invalid=0 "
-                            "stalled_bytes=0" for name in mcus)
-        rows = [f"[INFO] Stats {t}: {counters} print_stats: printing sd_pos=123 "
-                "buffer_time=2.10 print_stall=2 extruder: target=220\n" for t in (1096, 1099)]
-        if change:
-            rows[-1] = rows[-1].replace(*change, 1)
-        cache.KLIPPY_LOG.write_bytes("".join(rows).encode())
-
-    def printing(self, **changes):
-        status = json.load(reply())["result"]["status"]
-        status.update(print_stats=dict(state="printing", filename=self.job[0],
-                                       total_duration=1000., print_duration=925.,
-                                       info=dict(current_layer=35, total_layer=150)),
-                      virtual_sdcard=dict(is_active=True), idle_timeout=dict(state="Printing"),
-                      k2_memory=dict(monitor=True, batching=True, stationary=False, print_buffer=2.25))
-        for heater, target in zip(cache.HEATERS, (220, 55, 0)):
-            status[heater] = dict(temperature=target or 30, target=target)
-        for key, value in changes.items():
-            status[key].update(value)
-        return BytesIO(json.dumps({"result": {"status": status, "eventtime": 1100.}}).encode())
-
-    def test_print_requires_its_own_opt_in_and_keeps_cooldown_pending(self):
-        self.prepare_print()
-        cache.clear_once(True, self.stop, self.job)
-        cache.urlopen.assert_not_called()
-        self.flag.mkdir()
-        (cache.PROC / "disabled").mkdir()
-        cache.clear_once(True, self.stop, ("new.gcode", 900.))
-        cache.os.sync.assert_not_called()
-        cache.urlopen.side_effect = [self.printing(), self.printing(), self.printing()]
-        with patch.object(cache, "page_drops", side_effect=[4, 5]):
-            self.assertTrue(cache.clear_once(True, self.stop, self.job))
-        self.assertEqual(self.drop.read_text(), "1\n")
-        self.assertIn(" printing ", cache.history()[-1])
-        self.assertEqual(cache.last_clear(), 0)
-        self.assertEqual(cache.last_clear(True), 1100.)
-        cache.clear_once(True, self.stop, self.job)
-        # A manual or protected-restart call never opts into motion.
-        with self.assertRaises(RuntimeError):
-            cache.clear_once(True)
-        cache.os.sync.assert_called_once()
-
-    def test_print_rechecks_same_active_job_and_safety_after_sync(self):
-        self.prepare_print()
-        self.flag.mkdir()
-        self.timing(carto=False)
-        for change in (dict(webhooks=dict(state="shutdown")), dict(motor_control=dict(motor_ready=False)),
-                       dict(print_stats=dict(state="complete")), dict(print_stats=dict(state="paused")),
-                       dict(pause_resume=dict(is_paused=True)), dict(virtual_sdcard=dict(is_active=False)),
-                       dict(idle_timeout=dict(state="Ready")), dict(print_stats=dict(filename="other.gcode")),
-                       dict(print_stats=dict(total_duration=950)), dict(print_stats=dict(print_duration=899)),
-                       dict(print_stats=dict(info=dict(current_layer=1, total_layer=10))),
-                       dict(print_stats=dict(info=dict(current_layer=10, total_layer=10))),
-                       dict(print_stats=dict(info={})), dict(k2_memory=dict(print_buffer=1.8)),
-                       dict(k2_memory=dict(monitor=False)), dict(k2_memory=dict(batching=False)),
-                       dict(extruder=dict(temperature=192)), dict(heater_bed=dict(target=80))):
-            for after in (False, True):
-                with self.subTest(change=change, after=after):
-                    cache.os.sync.reset_mock()
-                    cache.urlopen.side_effect = ([self.printing()] if after else []) + [self.printing(**change)]
-                    with self.assertRaises((RuntimeError, KeyError)):
-                        cache.clear_once(True, self.stop, self.job)
-                    self.assertEqual(cache.os.sync.call_count, int(after))
-                    self.assertFalse(self.drop.exists())
-
-    def test_camera_disable_shutdown_and_missing_status_during_sync(self):
-        self.prepare_print()
-        self.flag.mkdir()
-        for during in ("capture", "disable", "stop", "offline", "disk"):
-            with self.subTest(during=during):
-                self.stop.clear()
-                self.flag.mkdir(exist_ok=True)
-                cache.subprocess.run.return_value.returncode = 1
-                def interrupt():
-                    if during == "capture":
-                        cache.subprocess.run.return_value.returncode = 0
-                    elif during == "disable":
-                        self.flag.rmdir()
-                    elif during == "stop":
-                        self.stop.set()
-                    elif during == "disk":
-                        (cache.PROC / "meminfo").write_text("Writeback: 4 kB\n")
-                cache.os.sync.side_effect = interrupt
-                cache.urlopen.side_effect = [self.printing(), TimeoutError() if during == "offline" else self.printing()]
-                if during in ("stop", "disable"):
-                    self.assertFalse(cache.clear_once(True, self.stop, self.job))
-                else:
-                    with self.assertRaises((RuntimeError, TimeoutError)):
-                        cache.clear_once(True, self.stop, self.job)
-                self.assertFalse(self.drop.exists())
-                self.assertEqual(cache.history(), [])
-
-    def test_unstable_or_incomplete_timing_defers_print(self):
-        self.prepare_print()
-        self.flag.mkdir()
-        for change in (("1099:", "1080:"), ("print_stall=2", "print_stall=3"),
-                       ("buffer_time=2.10", "buffer_time=1.99"), ("stalled_bytes=0", "stalled_bytes=1"),
-                       ("bytes_retransmit=9", "bytes_retransmit=10"), ("bytes_invalid=0", "bytes_invalid=2"),
-                       ("nozzle_mcu:", "unknown:"), ("bytes_retransmit=9", "")):
-            self.timing(change=change)
-            with self.subTest(change=change), self.assertRaises(RuntimeError):
-                cache.clear_once(True, self.stop, self.job)
-        self.timing()
-        content = cache.KLIPPY_LOG.read_bytes()
-        cache.KLIPPY_LOG.write_bytes(content.rstrip())
-        with self.assertRaisesRegex(RuntimeError, "missing"):
-            cache.clear_once(True, self.stop, self.job)
-        cache.KLIPPY_LOG.write_bytes(content)
-        cache.time.monotonic.return_value = 1110.
-        with self.assertRaisesRegex(RuntimeError, "stale"):
-            cache.clear_once(True, self.stop, self.job)
-        cache.os.sync.assert_not_called()
-
-    def test_unverified_print_clear_waits_a_full_interval(self):
-        self.prepare_print()
-        self.flag.mkdir()
-        cache.urlopen.side_effect = [self.printing(), self.printing()]
-        with self.assertRaises(cache.UnverifiedClear):
-            cache.clear_once(True, self.stop, self.job)
-        self.assertEqual(self.drop.read_text(), "1\n")
-        self.assertFalse(cache.history())
-        now = [0]
-        attempts = []
-        class Clock:
-            def wait(self, seconds):
-                now[0] += seconds
-                return now[0] > 1910
-        def action(*args):
-            attempts.append(now[0])
-            raise cache.UnverifiedClear("history unavailable")
-        with patch.object(cache, "locked_clear", side_effect=action):
-            cache.time.monotonic.side_effect = lambda: now[0]
-            cache.monitor(Clock(), lambda: False, lambda: self.job, status_clock=cache.time.monotonic)
-        self.assertEqual(attempts, [1000, 1900])
-
-    def test_print_rechecks_counters_across_sync(self):
-        self.prepare_print()
-        self.flag.mkdir()
-        cache.urlopen.side_effect = [self.printing(), self.printing()]
-        def stall():
-            log = cache.KLIPPY_LOG
-            log.write_bytes(log.read_bytes().replace(b"print_stall=2", b"print_stall=3"))
-        cache.os.sync.side_effect = stall
-        with self.assertRaisesRegex(RuntimeError, "timing changed while syncing"):
-            cache.clear_once(True, self.stop, self.job)
-        cache.os.sync.assert_called_once()
-        self.assertFalse(self.drop.exists())
-
-    def test_print_timer_retries_then_spaces_clears_and_returns_to_idle(self):
-        self.prepare_print()
-        self.flag.mkdir()
-        now = [0]
-        attempts = []
-        class Clock:
-            def wait(self, seconds):
-                now[0] += seconds
-                return now[0] > 2110
-        def action(managed, stop, job=None):
-            attempts.append((now[0], job))
-            if len(attempts) == 1:
-                raise RuntimeError("capture")
-            return True
-        with patch.object(cache, "locked_clear", side_effect=action):
-            cache.time.monotonic.side_effect = lambda: now[0]
-            cache.monitor(Clock(), lambda: now[0] >= 2100,
-                          lambda: self.job if 100 <= now[0] < 2100 else None)
-        self.assertEqual(attempts, [(1000, self.job), (1010, self.job),
-                                    (1910, self.job), (2100, None)])
 
 
 @unittest.skipUnless(Path(BASH).is_file(), "bash required")
@@ -598,7 +267,7 @@ export MIGRATION_STATE_DIR="$PWD/state"
 . "$INSTALLER_DIR/installer/lib/common.sh"
 . "$INSTALLER_DIR/installer/detect/features.sh"
 . "$INSTALLER_DIR/installer/menus/workflows.sh"
-detect_printer_fw() { echo 1.1.8.0; }
+detect_installed_firmware() { echo 1.1.8.0; }
 clear() { :; }
 migration_pending_component_count() { echo 0; }
 is_cartographer() { test "$CARTO" = 1; }
@@ -610,54 +279,25 @@ if [ "$ACTIVE" = 1 ]; then is_memory_management() { return 0; }; fi
 menu_maintenance
 """, answers, CARTO=str(int(carto)), K2_PRINTER_MODEL=model, ACTIVE=str(int(active)))
 
-    def test_print_clear_is_separate_and_requires_an_active_package(self):
-        state = self.base / "state/memory-management"
-        setting = state / "print-enabled"
-        self.menu("7\n8\n\n0\n0\n", True, "F008")
-        self.assertFalse(state.exists())
-        (state / "selected").mkdir(parents=True)
-        (state / "disabled").mkdir()
-        self.menu("7\n8\n\n0\n0\n", True, "F008")
-        self.assertFalse(setting.exists())
-        for carto in (True, False):
+    def test_plus_single_toggle_and_history(self):
+        for carto in (False, True):
             option = 7 if carto else 6
-            self.menu(f"{option}\n8\nn\n\n0\n0\n", carto, "F008", True)
-            self.assertFalse(setting.exists())
-            out = self.menu(f"{option}\n8\ny\n\n0\n0\n", carto, "F008", True)
-            self.assertIn("8. Disable clearing during prints", out)
-            self.assertTrue(setting.is_dir())
-            self.assertTrue((state / "disabled").is_dir())
+            out = self.menu(f"{option}\n3\nn\n0\n0\n", carto, "F008")
+            self.assertIn("install the hook", out)
             self.assertFalse(self.flag.exists())
-            self.menu(f"{option}\n8\n\n0\n0\n", carto, "F008")
-            self.assertFalse(setting.exists())
+            self.assertNotIn("15 minutes", out)
+            self.assertNotIn("during prints", out)
+            out = self.menu(f"{option}\n3\ny\n\n4\n\n0\n0\n", carto, "F008", True)
+            self.assertTrue(self.flag.is_dir())
+            self.assertIn("page_cache.py --history", out)
+            self.menu(f"{option}\n3\n\n0\n0\n", carto, "F008", True)
+            self.assertFalse(self.flag.exists())
 
-    def test_plus_memory_menu_and_independent_persistent_modes(self):
-        state = self.base / "state/memory-management"
+    def test_option_one_reads_stats_without_install_or_restart(self):
         for carto in (False, True):
             option = 7 if carto else 6
-            output = self.menu(f"{option}\n1\nn\n\n0\n0\n", carto, "F008")
-            self.assertIn(f"{option}. Memory management", output)
-            self.assertIn("Automatic idle clear (15 minutes)", output)
-            self.assertIn("Clear during printing (15 minutes)", output)
-            self.assertIn("option 5 covers protected restarts only", output)
-            self.assertNotIn("called", output)
-            self.assertFalse(state.exists())
-        (state / "selected").mkdir(parents=True)
-        output = self.menu("7\n4\ny\n\n5\ny\n\n0\n0\n", True, "F008")
-        self.assertIn("Enable automatic idle clearing", output)
-        self.assertIn("standard and protected resets", output)
-        self.assertIn("Disable clearing after firmware restarts", output)
-        self.assertTrue((state / "disabled").is_dir())
-        self.assertTrue(self.flag.is_dir())
-        self.menu("7\n4\ny\n\n0\n0\n", True, "F008")
-        self.assertFalse((state / "disabled").exists())
-        self.assertTrue(self.flag.is_dir())
-
-    def test_option_two_reads_stats_without_install_or_restart(self):
-        for carto in (False, True):
-            option = 7 if carto else 6
-            out = self.menu(f"{option}\n2\n\n0\n0\n", carto, "F008")
-            self.assertIn("2. View memory, fragmentation and allocation stalls", out)
+            out = self.menu(f"{option}\n1\n\n0\n0\n", carto, "F008")
+            self.assertIn("1. View memory, fragmentation and allocation stalls", out)
             self.assertIn("page_cache.py --stats", out)
             self.assertEqual(out.count("called "), 1)
             self.assertFalse((self.base / "state/memory-management").exists())
@@ -703,7 +343,7 @@ menu_maintenance
             "klipper": "echo host >> trace",
             "python3": r"""
 if [ "$1" = -c ]; then exec "$TEST_PYTHON" "$@"; fi
-[ "$1" = -B ] && [ "$3" = --clear-once ] || exit 2
+[ "$1" = -B ] && [ "$3" = --protected-restart ] || exit 2
 echo clear >> trace
 exit "$CLEAR_ERROR"
 """,

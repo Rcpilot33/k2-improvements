@@ -144,21 +144,8 @@ check_3do_camera_installable() {
     fi
     "${K2_PYTHON:-python3}" -B "$source/camera.py" device >/dev/null
 }
-chamber_camera_supported_model() {
-    [ "${K2_PRINTER_MODEL:-}" = F008 ] &&
-        [ -f "$INSTALLER_DIR/installer/extras/stock-chamber-camera/manage.py" ]
-}
-
-chamber_camera_action() {
-    chamber_camera_supported_model || return 1
-    # Match the boot service. Entware's python3 can lack pidfds and use a
-    # different libc from the stock camera adapter.
-    "${K2_PYTHON:-/usr/bin/python3}" -B "$INSTALLER_DIR/installer/extras/stock-chamber-camera/manage.py" "$1"
-}
-
-is_stock_chamber_camera() {
-    chamber_camera_action current
-}
+# Retired experimental catalog entries must never claim a camera install.
+is_stock_chamber_camera() { return 1; }
 
 reporting_photos_supported() {
     [ "${K2_PRINTER_MODEL:-}" = F008 ] &&
@@ -258,11 +245,16 @@ memory_diagnostics_selected() {
         "$PRINTER_CFG_DIR/custom/main.cfg" 2>/dev/null
 }
 memory_management_supported() {
-    [ "${K2_PRINTER_MODEL:-}" = F008 ] && [ "$(detect_printer_fw)" = 1.1.8.0 ]
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] && [ "$(detect_installed_firmware)" = 1.1.8.0 ]
 }
 
 memory_management_selected() {
     [ -d "$MIGRATION_STATE_DIR/memory-management/selected" ]
+}
+
+memory_restart_requested() {
+    memory_management_supported &&
+        { memory_management_selected || [ -d "$MIGRATION_STATE_DIR/clear-page-cache-after-restart" ]; }
 }
 
 memory_management_configure() {

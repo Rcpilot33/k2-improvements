@@ -17,6 +17,9 @@ ota_firmware_repair_supported() {
 ota_settings() {
     local action="$1" setup="$2"
     shift 2
+    if command -v memory_management_supported >/dev/null && memory_management_supported; then
+        set -- "$@" --restart-setting
+    fi
     python3 "$INSTALLER_DIR/installer/migrations/ota_settings.py" "$action" \
         "$PRINTER_CFG_DIR/custom" "$MIGRATION_STATE_DIR/settings-$setup.zip" "$@"
 }
@@ -92,6 +95,7 @@ ota_record_option() {
 ota_component_ready() {
     local name="$1" file
     case "$name" in
+        memory-management) memory_restart_ready ;;
         better-init)
             is_better_init || return 1
             for file in klipper klipper_mcu webrtc; do
@@ -144,6 +148,9 @@ ota_scan() {
     if [ "$setup" = cartographer ]; then components="$components cartographer prtouch-cleanup"; fi
     components="$components abort_homing save-config-restart virtual-sdcard-guard macros"
     if [ "$setup" = cartographer ]; then components="$components cartographer-registration"; fi
+    if command -v memory_restart_requested >/dev/null && memory_restart_requested; then
+        components="$components memory-management"
+    fi
     if is_start_print_fast_stop_eligible; then components="$components start-print-fast-stop"; fi
     for name in $components $options; do
         if ! ota_component_ready "$name" >/dev/null 2>&1; then echo "$name"; fi
@@ -176,6 +183,13 @@ ota_write_snapshot() {
     mkdir -p "$MIGRATION_STATE_DIR" || return 1
     {
         printf 'firmware=%s\nmodel=%s\nsetup=%s\nstate=%s\n' "$fw" "$model" "$setup" "$state"
+        if command -v memory_management_supported >/dev/null && memory_management_supported; then
+            if [ -d "$MIGRATION_STATE_DIR/clear-page-cache-after-restart" ]; then
+                echo 'restart_clear=on'
+            else
+                echo 'restart_clear=off'
+            fi
+        fi
         for option in $options; do printf 'option=%s\n' "$option"; done
     } > "$tmp" || return 1
     if [ "$state" = captured ] || [ ! -f "$MIGRATION_STATE_DIR/settings-$setup.zip" ]; then
