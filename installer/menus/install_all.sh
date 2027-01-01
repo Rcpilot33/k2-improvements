@@ -61,6 +61,22 @@ menu_install_all() {
 
     if ! confirm "Proceed with Cartographer setup installation?"; then return 0; fi
     migration_require_idle || return 1
+    # Capture a first-time stock user's settings before any component writes.
+    local stock_baseline=0
+    if [ -f "${OTA_SNAPSHOT:-}" ] && grep -Fxq 'setup=stock-probe' "$OTA_SNAPSHOT"; then
+        stock_baseline=1
+    fi
+    if [ "${K2_PRINTER_MODEL:-}" = F008 ] && ! has_cartographer_configuration; then
+        case "$(detect_installed_firmware)" in
+            1.1.8.0|1.1.8.2)
+                if [ "$stock_baseline" = 1 ]; then
+                    probe_conversion save-stock || { warn 'Stock profile backup failed. Conversion stopped.'; return 1; }
+                elif [ "$(detect_install_profile)" = 'stock probe / no-Cartographer' ]; then
+                    warn 'Review the installed stock setup in Update installer before converting.'
+                    return 1
+                fi ;;
+        esac
+    fi
     if [ "${bootstrap_needs_review:-0}" = 1 ]; then
         ota_repair_bootstrap || return 1
     fi
@@ -159,6 +175,10 @@ menu_install_all() {
         fi
     fi
 
+    if [ "${K2_PRINTER_MODEL:-}" = F008 ] && [ "$stock_baseline" = 1 ] &&
+       [ -f "$MIGRATION_STATE_DIR/../probe-profiles/stock-probe.zip" ]; then
+        probe_conversion finish-first || { warn 'Review stock profile before restarting.'; return 1; }
+    fi
     printf '\n--- final protected restart ---\n'
     if [ -f /tmp/k2-klippy-code-restart-required ]; then
         final_restart="$INSTALLER_DIR/scripts/klippy_code_restart.sh"

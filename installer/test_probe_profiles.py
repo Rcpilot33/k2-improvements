@@ -1,0 +1,230 @@
+"""Rehearse complete profile switches with synthetic stock firmware."""
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import probe_profiles as profiles
+import stock_probe as app
+import stock_probe_plan as p
+import stock_probe_store as storage
+import test_stock_probe as fixtures
+
+
+class ProfileTests(unittest.TestCase):
+    setUp = fixtures.Conversion.setUp
+    put = fixtures.Conversion.put
+    link = fixtures.Conversion.link
+    shell = fixtures.Conversion.shell
+
+    def switch(self, source, answer, backup=False):
+        with patch.object(app.kernel, 'guard', return_value='idle'), \
+                patch.object(app.kernel, 'digest', return_value=app.kernel.STOCK_PAIRS[fixtures.VERSION][1]), \
+                patch('builtins.input', return_value=answer):
+            app.prepare(self.root, self.store, fixtures.INFO, fixtures.VERSION, 'first', source, backup)
+
+    def finish(self, setup):
+        record, phase = self.store.load()
+        self.assertEqual(phase.split()[0], setup)
+        self.store.check(record['changes'], 1)
+        self.put(storage.BASELINE, fixtures.BASELINE.replace('setup=cartographer', 'setup=' + setup))
+        self.store.archive()
+
+    def to_stock(self):
+        self.switch(profiles.CARTO, 'RETURN PR TOUCH')
+        self.finish(profiles.STOCK)
+
+    def test_round_trip_full_save_config_material_offsets_and_shared_settings(self):
+        self.put(profiles.KAMP, 'carto purge')
+        self.put(profiles.SLICERS, '{"slicers":"orca"}')
+        original = {name: p.snapshot(self.root / name) for name in profiles.SETTINGS}
+        self.to_stock()
+        with zipfile.ZipFile(profiles.path_for(self.root, profiles.CARTO)) as z:
+            self.assertEqual(z.read('printer.cfg'), fixtures.PRINTER.encode())
+            self.assertTrue(z.read('SAVE_CONFIG.cfg').endswith(b'pid_kp = 23\n'))
+            self.assertIn(b'cartographer touch_model default', z.read('SAVE_CONFIG.cfg'))
+        self.put(profiles.KAMP, 'stock purge')
+        self.put(profiles.OVERRIDES, self.plan.text(profiles.OVERRIDES).replace('111', '109'))
+        stock = self.plan.text(p.PRINTER) + '#*# [bed_mesh Stock]\n#*# points = 4,5\n'
+        self.put(p.PRINTER, stock)
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.finish(profiles.CARTO)
+        self.assertEqual(original, {name: p.snapshot(self.root / name) for name in profiles.SETTINGS})
+        self.switch(profiles.CARTO, 'RESTORE PR TOUCH')
+        self.finish(profiles.STOCK)
+        self.assertEqual(self.plan.text(p.PRINTER), stock)
+        self.assertEqual(self.plan.text(profiles.KAMP), 'stock purge')
+        self.assertIn('109', self.plan.text(profiles.OVERRIDES))
+
+    def test_cancel_and_incompatible_profile_never_change_printer(self):
+        self.to_stock()
+        before = self.plan.text(p.PRINTER)
+        self.switch(profiles.STOCK, '')
+        self.assertFalse(profiles.path_for(self.root, profiles.STOCK).exists())
+        for firmware, printer in (('1.1.8.2', 'printer'), (fixtures.VERSION, 'different')):
+            with self.assertRaisesRegex(ValueError, 'another printer'):
+                profiles.load(self.root, profiles.CARTO, firmware, printer)
+        profiles.path_for(self.root, profiles.CARTO).write_bytes(b'broken')
+        with self.assertRaises(zipfile.BadZipFile):
+            self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.assertFalse(self.store.pending.exists())
+        self.assertEqual(before, self.plan.text(p.PRINTER))
+
+    def test_first_conversion_saves_verified_stock_without_a_carto_profile(self):
+        self.to_stock()
+        profiles.path_for(self.root, profiles.CARTO).unlink()
+        name = p.CUSTOM + 'plate_aware_mesh.cfg'
+        self.link(name, profiles.STOCK_LINKS[name] + 'plate_aware_mesh.cfg')
+        self.put(profiles.MAIN, self.plan.text(profiles.MAIN) + '[include plate_aware_mesh.cfg]\n')
+        self.put(p.PRINTER, self.plan.text(p.PRINTER) + '#*# [bed_mesh stock]\n#*# points = 4,5\n')
+        self.switch(profiles.STOCK, '', backup=True)
+        self.assertFalse(self.store.pending.exists())
+        profile = profiles.load(self.root, profiles.STOCK, fixtures.VERSION, 'printer')
+        self.assertEqual(profile['files'][p.PRINTER], p.snapshot(self.root / p.PRINTER))
+        self.put(profiles.MAIN, fixtures.MAIN + '[include plate_aware_mesh.cfg]\n')
+        self.put(p.PRINTER, self.plan.text(p.PRINTER).replace(fixtures.PROBE, ''))
+        for _ in range(2):
+            profiles.finish_first_install(self.root, profile)
+        self.assertIsNone(p.snapshot(self.root / name))
+        self.assertNotIn('plate_aware_mesh', self.plan.text(profiles.MAIN))
+        self.assertNotIn('[bed_mesh stock]', self.plan.text(p.PRINTER))
+        self.assertIn('[input_shaper]', self.plan.text(p.PRINTER))
+        self.assertEqual(profiles.load(self.root, profiles.STOCK, fixtures.VERSION, 'printer'), profile)
+
+    def test_first_install_resets_custom_materials_only_in_start_print(self):
+        extra = '[gcode_macro unrelated]\nvariable_offset_HYPER_PLA: 0.2\n'
+        self.put(profiles.OVERRIDES, fixtures.OVERRIDES + extra)
+        subprocess.run([sys.executable, '-B', p.REPO / 'features/macros/overrides/reset_probe_offsets.py',
+                        self.root / profiles.OVERRIDES], check=True)
+        text = self.plan.text(profiles.OVERRIDES)
+        self.assertIn('variable_offset_PETG_HS: 0 # custom', text)
+        self.assertIn('variable_offset_HYPER_PLA: 0\n', text)
+        self.assertIn('variable_bed_assist_bed_target: 111', text)
+        self.assertTrue(text.endswith(extra))
+
+    def test_saved_native_offset_restores_commented_factory_line(self):
+        self.to_stock()
+        stock = self.plan.text(p.PRINTER).replace('z_offset:', '#z_offset:')
+        self.put(p.PRINTER, stock)
+        with self.assertRaisesRegex(ValueError, 'hardware settings changed'):
+            self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        stock += '#*# [prtouch_v3]\n#*# z_offset = 0.012\n'
+        self.put(p.PRINTER, stock)
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.finish(profiles.CARTO)
+        self.switch(profiles.CARTO, 'RESTORE PR TOUCH')
+        self.assertEqual(self.plan.text(p.PRINTER), stock)
+
+    def test_changed_installer_sources_stop_before_overwriting_the_printer(self):
+        self.to_stock()
+        with patch.object(profiles, 'copied_sources', return_value={'start_print.cfg': 'different'}):
+            with self.assertRaisesRegex(ValueError, 'Installer files changed'):
+                self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.assertFalse(self.store.pending.exists())
+
+    def test_rollback_to_stock_after_wrong_scanner_and_interruption(self):
+        self.to_stock()
+        stock = self.plan.text(p.PRINTER)
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.put('sys/bus/usb/devices/1-2/serial', 'other-scanner')
+        with patch.object(app.kernel, 'guard'), self.assertRaisesRegex(ValueError, 'scanner differs'):
+            app.check_pending(self.store, fixtures.VERSION, 'second', fixtures.INFO, profiles.CARTO)
+        self.store.phase('restoring')
+        self.store.rollback('second')
+        self.assertEqual(self.store.load()[1], 'stock-probe second')
+        self.assertEqual(self.plan.text(p.PRINTER), stock)
+        with self.assertRaisesRegex(ValueError, 'power cycle'):
+            app.check_pending(self.store, fixtures.VERSION, 'second', fixtures.INFO, profiles.STOCK)
+
+    def test_stock_extras_do_not_carry_to_cartographer(self):
+        self.to_stock()
+        name = p.CUSTOM + 'plate_aware_mesh.cfg'
+        self.link(name, profiles.STOCK_LINKS[name] + 'plate_aware_mesh.cfg')
+        self.put(profiles.MAIN, self.plan.text(profiles.MAIN) + '[include plate_aware_mesh.cfg]\n')
+        self.put(profiles.SLICERS, '{"slicers":"both"}')
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.finish(profiles.CARTO)
+        self.assertIsNone(p.snapshot(self.root / name))
+        self.assertNotIn('plate_aware_mesh.cfg', self.plan.text(profiles.MAIN))
+        self.switch(profiles.CARTO, 'RESTORE PR TOUCH')
+        self.assertTrue((self.root / name).is_symlink())
+        self.assertIn('[include plate_aware_mesh.cfg]', self.plan.text(profiles.MAIN))
+        self.assertEqual(self.plan.text(profiles.SLICERS), '{"slicers":"both"}')
+
+    def test_repeat_save_keeps_previous_and_rejects_changed_hardware(self):
+        self.to_stock()
+        self.switch(profiles.STOCK, '', backup=True)
+        path = profiles.path_for(self.root, profiles.STOCK)
+        first = path.read_bytes()
+        self.put(profiles.KAMP, 'updated')
+        self.switch(profiles.STOCK, '', backup=True)
+        self.switch(profiles.STOCK, '', backup=True)
+        self.assertEqual(path.with_suffix('.previous.zip').read_bytes(), first)
+        self.put(p.PRINTER, self.plan.text(p.PRINTER).replace('position_min: -3', 'position_min: -4'))
+        with self.assertRaisesRegex(ValueError, 'hardware settings changed'):
+            self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.assertFalse(self.store.pending.exists())
+
+    def test_menu_sends_verified_stock_to_profile_when_present(self):
+        self.to_stock()
+        result = self.shell("""
+            K2_PRINTER_MODEL=F008
+            clear() { :; }
+            c_cyan() { :; }
+            state_available() { :; }
+            state_installed() { :; }
+            ui_menu_item() { echo "$2"; }
+            detect_install_profile() { echo 'stock probe / no-Cartographer'; }
+            has_cartographer_configuration() { return 1; }
+            run_logged_install() { echo "$*"; }
+            press_enter() { :; }
+            menu_install_paths
+        """, '2\n0\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Restore saved Cartographer setup', result.stdout)
+        self.assertIn('probe_conversion restore-carto', result.stdout)
+        self.assertNotIn('menu_install_all', result.stdout)
+
+    def test_stock_conversion_requires_backup_before_install_but_fresh_setup_does_not(self):
+        script = """
+            . installer/menus/install_all.sh
+            _INSTALL_ALL_ORDER='first|false|missing'
+            K2_PRINTER_MODEL=F008
+            clear() { :; }
+            c_yellow() { :; }
+            state_pending() { :; }
+            confirm() { return 0; }
+            migration_require_idle() { :; }
+            has_cartographer_configuration() { return 1; }
+            detect_installed_firmware() { echo 1.1.8.0; }
+            detect_install_profile() { echo "$profile"; }
+            probe_conversion() { echo "$1"; return 1; }
+            bootstrap_needs_review=1
+            ota_repair_bootstrap() { echo 'start install'; return 1; }
+            menu_install_all
+        """
+        for name, baseline, message in (
+                ('fresh', '', 'start install'),
+                ('stock probe / no-Cartographer', '', 'Review the installed stock setup'),
+                ('stock probe / no-Cartographer', 'setup=stock-probe', 'Stock profile backup failed')):
+            self.put(storage.BASELINE, baseline)
+            result = self.shell("profile='%s'\n" % name + script)
+            self.assertIn(message, result.stdout, result.stderr)
+            self.assertEqual('save-stock' in result.stdout, bool(baseline))
+            self.assertEqual('start install' in result.stdout, name == 'fresh')
+
+    def test_only_matching_stock_mesh_and_native_offset_accepted(self):
+        self.to_stock()
+        config = self.plan.text(p.PRINTER) + '#*# [bed_mesh Stock]\n#*# points = 4,5\n'
+        expected = p.regular(config.encode())
+        status = dict(configfile=dict(config={'prtouch_v3': {'z_offset': '0'}}), probe=dict(z_offset=0),
+                      k2_prtouch_safe_xy=dict(conversion_guard=True),
+                      bed_mesh=dict(profile_name='', mesh_matrix=[[]], profiles={'Stock': {}}),
+                      gcode_move=dict(homing_origin=[0, 0, 0, 0]))
+        app.check_runtime(status, expected)
+        with self.assertRaises(ValueError):
+            app.check_runtime(status)
+        status['bed_mesh']['profiles'] = {'unrelated': {}}
+        with self.assertRaises(ValueError):
+            app.check_runtime(status, expected)

@@ -10,7 +10,7 @@ import tempfile
 
 SECTION_RE = re.compile(r"^\s*\[gcode_macro\s+_START_PRINT_VARS\]\s*$", re.I)
 OFFSET_RE = re.compile(
-    r"^(\s*)(variable_offset_(PLA|PETG|ABS|ASA|DEFAULT))"
+    r"^(\s*)(variable_offset_([A-Z0-9_]+))"
     r"(\s*:\s*)([^#\r\n]*?)([ \t]*(?:#.*)?)$",
     re.I,
 )

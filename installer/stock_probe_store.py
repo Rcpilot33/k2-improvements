@@ -67,10 +67,12 @@ class Store:
                 parent == self.root / 'mnt/UDISK/opt/etc/init.d'), 'Unexpected linked directory: ' + name)
         return path
 
-    def create(self, changes, version, slot, boot):
+    def create(self, changes, version, slot, boot, source='cartographer', probe=None, restored=False):
+        require(source in ('cartographer', 'stock-probe'), 'Unknown probe setup')
         require(not os.path.lexists(self.pending), 'Finish the pending conversion first')
         self.check(changes, 0)
         record = dict(changes=changes, version=version, slot=slot, boot=boot,
+                      source=source, probe=probe, restored=restored,
                       baseline=snapshot(self.root / BASELINE))
         data = json.dumps(record).encode()
         self.pending.parent.mkdir(parents=True, exist_ok=True)
@@ -78,6 +80,7 @@ class Store:
         replace(tmp / 'files.json', regular(data, 0o600))
         replace(tmp / 'sha256', regular(hashlib.sha256(data).hexdigest().encode(), 0o600))
         replace(tmp / 'phase', regular(b'applying', 0o600))
+        replace(tmp / 'source', regular(source.encode(), 0o600))
         tmp.rename(self.pending)
         sync_dir(self.pending.parent)
         require(self.load() == (record, 'applying'), 'Backup verification failed')
@@ -88,7 +91,10 @@ class Store:
         data = (self.pending / 'files.json').read_bytes()
         require(hashlib.sha256(data).hexdigest() == (self.pending / 'sha256').read_text(),
                 'Backup checksum mismatch. Leave the printer stopped.')
-        return json.loads(data), (self.pending / 'phase').read_text()
+        record = json.loads(data)
+        if 'source' in record:
+            require(record['source'] == (self.pending / 'source').read_text(), 'Backup source mismatch')
+        return record, (self.pending / 'phase').read_text()
 
     def phase(self, value):
         replace(self.pending / 'phase', regular(value.encode(), 0o600))
@@ -129,7 +135,8 @@ class Store:
         require(phase == 'applying', 'Conversion already started')
         try:
             self.write(record['changes'], 1)
-            self.phase('stock-probe')
+            self.phase('stock-probe' if record.get('source', 'cartographer') == 'cartographer'
+                       else 'cartographer ' + record['boot'])
         except Exception:
             print('Write failed. Restoring the verified backup.')
             self.rollback(record['boot'])
@@ -137,23 +144,28 @@ class Store:
 
     def rollback(self, boot):
         record, phase = self.load()
-        require(phase in ('applying', 'stock-probe', 'restoring'), 'Rollback already staged')
+        source = record.get('source', 'cartographer')
+        require(phase in ('applying', 'restoring') or
+                (source == 'cartographer' and phase == 'stock-probe') or
+                (source == 'stock-probe' and phase.startswith('cartographer ')), 'Rollback already staged')
         require(snapshot(self.root / BASELINE) == record['baseline'],
                 'OTA baseline already changed. Retry verification.')
         self.check(record['changes'])
         self.phase('restoring')
         self.write(record['changes'], 0)
-        self.phase('cartographer ' + boot)
+        self.phase(source + ' ' + boot)
 
     def archive(self):
         _, phase = self.load()
-        require(phase == 'stock-probe' or phase.startswith('cartographer '), 'File changes incomplete')
+        setup = phase.split()[0]
+        require(setup in ('stock-probe', 'cartographer'), 'File changes incomplete')
         # This file can keep removed extras eligible for future migrations.
         # Only retire the three outgoing choices after verification succeeds.
         previous = self.root / STATE / 'updater/installed-before-update'
-        if phase == 'stock-probe' and previous.exists():
+        if previous.exists():
             require(not previous.is_symlink(), 'Unexpected linked update snapshot')
-            removed = {b'cartographer', b'cartographer-plate-workflow', b'global-touch-offsets'}
+            removed = ({b'cartographer', b'cartographer-plate-workflow', b'global-touch-offsets'}
+                       if setup == 'stock-probe' else {b'global-prtouch-offsets', b'plate-aware-mesh'})
             original = previous.read_bytes()
             filtered = b''.join(line for line in original.splitlines(True) if line.strip() not in removed)
             if filtered != original:

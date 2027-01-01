@@ -435,6 +435,8 @@ class PrinterHoming:
         self.resume_adjustment()
 
     def cmd_G28(self, gcmd):
+        if os.path.lexists('/mnt/UDISK/root/.k2-improvements/installer-state/stock-probe-pending'):
+            raise gcmd.error('Verify the probe conversion in the installer before homing')
         # leave flush area
         if self.printer.lookup_object('box').has_flushing_sign():
             self.run_gcmd('LEAVE_FLUSH_AREA')

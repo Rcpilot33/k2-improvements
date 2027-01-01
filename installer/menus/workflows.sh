@@ -17,7 +17,11 @@ menu_install_paths() {
             case "$profile" in
                 'stock probe / no-Cartographer')
                     ui_menu_item 1 'Repair stock probe / no-Cartographer setup' "$(state_installed)"
-                    ui_menu_item 2 'Convert stock setup to Cartographer' "$(state_available)"
+                    if saved_cartographer_profile; then
+                        ui_menu_item 2 'Restore saved Cartographer setup' "$(state_available)"
+                    else
+                        ui_menu_item 2 'Convert stock setup to Cartographer' "$(state_available)"
+                    fi
                     ;;
                 *)
                     ui_menu_item 1 'Install stock probe / no-Cartographer setup' "$(state_available)"
@@ -32,20 +36,35 @@ menu_install_paths() {
             1)
                 if has_cartographer_configuration; then
                     run_logged_install return-to-stock menu_return_to_stock
-                    if [ -e "$MIGRATION_STATE_DIR/../stock-probe-pending" ]; then
-                        warn 'Probe change pending. Do not home or print. Reopen the installer to verify or roll back.'
-                        exit 0
-                    fi
-                    press_enter
+                    probe_change_result
                 else
                     run_logged_install stock-probe menu_install_no_carto
                 fi
                 ;;
-            2) run_logged_install cartographer menu_install_all ;;
+            2)
+                if ! has_cartographer_configuration && saved_cartographer_profile; then
+                    run_logged_install restore-cartographer probe_conversion restore-carto
+                    probe_change_result
+                else
+                    run_logged_install cartographer menu_install_all
+                fi ;;
             0|b|B|q|Q) return ;;
             *) ;;
         esac
     done
+}
+
+saved_cartographer_profile() {
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] &&
+        [ -f "$MIGRATION_STATE_DIR/../probe-profiles/cartographer.zip" ]
+}
+
+probe_change_result() {
+    if [ -e "$MIGRATION_STATE_DIR/../stock-probe-pending" ]; then
+        warn 'Probe change pending. Do not home or print. Reopen the installer to verify or roll back.'
+        exit 0
+    fi
+    press_enter
 }
 
 probe_conversion() {
@@ -66,23 +85,26 @@ menu_return_to_stock() {
 }
 
 menu_probe_recovery() {
-    local phase setup answer rollback=1
+    local phase setup answer rollback=1 source=cartographer
     ui_heading 'PROBE CHANGE PENDING - DO NOT HOME OR PRINT'
     phase=$(cat "$MIGRATION_STATE_DIR/../stock-probe-pending/phase") || return 1
+    if [ -f "$MIGRATION_STATE_DIR/../stock-probe-pending/source" ]; then
+        source=$(cat "$MIGRATION_STATE_DIR/../stock-probe-pending/source") || return 1
+    fi
     case "$phase" in
-        stock-probe) setup=stock-probe
-            if grep -Fxq 'setup=stock-probe' "$OTA_SNAPSHOT" 2>/dev/null; then rollback=0; fi
+        stock-probe|stock-probe\ *) setup=stock-probe
             printf 'Power off fully and disconnect Cartographer while off. Check stock PR Touch, then power on.\n' ;;
-        cartographer\ *) setup=cartographer rollback=0
+        cartographer\ *) setup=cartographer
             printf 'Power off fully and reconnect Cartographer while off, then power on.\n' ;;
         applying|restoring) setup=
             warn 'Interrupted file changes. Restore the backup before continuing.' ;;
         *) warn 'Unknown backup state. Inspect the installer log.'; return 1 ;;
     esac
     if [ -n "$setup" ]; then
+        if [ "$setup" = "$source" ] || grep -Fxq "setup=$setup" "$OTA_SNAPSHOT" 2>/dev/null; then rollback=0; fi
         printf '1. Confirm full power cycle and verify %s\n' "$setup"
     fi
-    [ "$rollback" = 0 ] || printf '2. Roll back to the Cartographer backup\n'
+    [ "$rollback" = 0 ] || printf '2. Roll back to the %s backup\n' "$source"
     printf '0. Exit and leave pending\nSelect > '
     read_prompt answer
     case "$answer" in

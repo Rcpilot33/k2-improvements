@@ -10,6 +10,7 @@ from unittest.mock import patch
 import zipfile
 
 import stock_probe as app
+import probe_profiles as profiles
 import stock_probe_plan as plan
 import stock_probe_store as store
 
@@ -41,6 +42,12 @@ class Conversion(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        device = patch.object(app, 'printer_id', return_value='printer')
+        device.start()
+        self.addCleanup(device.stop)
+        for field, value in (('idVendor', '1d50'), ('idProduct', '614e'),
+                             ('product', 'stm32g431xx'), ('serial', 'test-scanner')):
+            self.put('sys/bus/usb/devices/1-2/' + field, value)
         self.store = store.Store(self.root)
         self.plan = plan.Plan(self.root)
         self.put(store.BASELINE, BASELINE)

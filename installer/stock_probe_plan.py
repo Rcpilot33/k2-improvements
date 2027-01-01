@@ -67,6 +67,15 @@ def section(text, name):
     return found[0]
 
 
+def shared_calibration(saved):
+    if not saved:
+        return ''
+    require(saved.startswith('#*# <---------------------- SAVE_CONFIG'), 'Unknown SAVE_CONFIG format')
+    return saved[:next((m.start() for m in SAVE.finditer(saved)), len(saved))] + ''.join(
+        block for name, block in sections(saved, SAVE)
+        if not name.startswith(('cartographer', 'bed_mesh', 'prtouch', 'probe', 'axis_twist_compensation')))
+
+
 def printer_config(text, template):
     # Keep hardware changes (including R3men), heater tuning and input shaping.
     # Never reuse a mesh or Z reference from the outgoing probe.
@@ -82,13 +91,8 @@ def printer_config(text, template):
     probe = section(template, 'prtouch_v3')
     require(re.search(r'(?m)^z_offset:\s*0(?:\.0+)?\s*$', probe) and 'pres_swap_pin:' in probe,
             'Unexpected factory PR Touch section')
-    if saved:
-        require(saved.startswith('#*# <---------------------- SAVE_CONFIG'), 'Unknown SAVE_CONFIG format')
-        saved = saved[:next((m.start() for m in SAVE.finditer(saved)), len(saved))] + ''.join(
-            block for name, block in sections(saved, SAVE)
-            if not name.startswith(('cartographer', 'bed_mesh', 'prtouch', 'probe', 'axis_twist_compensation')))
     body = body.replace(section(body, 'bed_mesh'), probe.rstrip() + '\n\n' + section(body, 'bed_mesh'), 1)
-    return body + saved
+    return body + shared_calibration(saved)
 
 
 def overrides(text):
