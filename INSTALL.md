@@ -43,11 +43,20 @@ Inside `rootfs`, `DISTRIB_TARGET` in `/etc/openwrt_release` identifies the board
 `CR0CN240110C10` for the Plus or `CR0CN200400C10` for the Pro.
 
 On the K2 Plus, the installer is expected to work from `1.1.3.13` through
-`1.1.8.0`, inclusive. OTA review offers repairs that replace firmware files
-throughout that range. For a new Plus installation, choose `1.1.5.2` or later
+`1.1.8.0`, inclusive. For a new Plus installation, choose `1.1.5.2` or later
 within the range for the stock firmware fixes introduced in `1.1.5.2`.
-On the Pro, OTA review offers these repairs on `1.1.5.5` and `1.1.8.3`.
-See [firmware compatibility by model](./README.md#validated-firmware).
+
+OTA review can offer repairs on Plus and Pro releases outside the
+[tested versions](./README.md#validated-firmware). Verify your backup and
+review the list before confirming changes to Creality files. The installer
+still checks the model and installed version. Pro firmware `1.1.8.9` and
+`1.1.8.16` require board `CR0CN200400C10`. The custom kernel and optional
+features keep their own compatibility checks.
+
+If an older installer stopped after restoring settings, open **Update
+installer / apply updates → Update installer files only**. After the menu
+reloads, choose **Review installed setup and firmware change** to resume
+with the existing backup.
 
 ## Before installation
 

@@ -139,8 +139,64 @@ ota_component_ready() { [ "$1" != memory-management ]; }
         self.assertIn("firmware=1.1.8.0", self.snapshot.read_text())
         self.assertIn("option=kamp-adaptive-purge", self.snapshot.read_text())
 
-    def test_core_repairs_require_a_supported_model_and_firmware_pair(self):
+    def test_fresh_setup_on_unlisted_firmware_records_only_the_selected_probe(self):
+        for setup in ("stock-probe", "cartographer"):
+            with self.subTest(setup=setup):
+                self.snapshot.unlink(missing_ok=True)
+                result = self.shell('ota_detect_options() { :; }; ota_setup_installed "$SETUP"',
+                                    FW="1.1.8.2", SETUP=setup)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.snapshot.read_text().splitlines(), [
+                    "firmware=1.1.8.2", "model=K2 Plus", "setup=" + setup, "state=verified"])
+
+    def test_unlisted_ota_retry_keeps_settings_and_completed_migrations(self):
+        completed = self.state / "completed-migrations"
+        completed.write_text("k2-plus-memory-restart-only-v8\n")
+        pending = self.state / "settings-restart-pending"
         script = """
+has_cartographer_configuration() { return 0; }
+extra_line() { :; }
+ota_component_ready() {
+    case "$1" in
+        better-init|macros|global-prtouch-offsets|3do-camera)
+            [ -f "$MIGRATION_STATE_DIR/repaired" ] ;;
+        *) return 0 ;;
+    esac
+}
+migration_apply_components() {
+    cat "$1" >> "$MIGRATION_STATE_DIR/repaired"
+    rm -f "$MIGRATION_STATE_DIR/settings-restart-pending"
+}
+ota_review
+"""
+        original = ("firmware=1.1.8.0\nmodel=K2 Plus\nsetup=cartographer\n"
+                    "option=kamp-adaptive-purge\noption=global-prtouch-offsets\n")
+        self.snapshot.write_text(original)
+        archive = self.state / "settings-cartographer.zip"
+        archive.write_bytes(b"saved settings")
+        pending.touch()
+        repaired = self.state / "repaired"
+        for answer in ("\n", "n\n"):
+            result = self.shell(script, answer, FW="1.1.8.2")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Firmware 1.1.8.2 may have untested changes", result.stdout)
+            self.assertTrue(pending.exists())
+            self.assertFalse(repaired.exists())
+            self.assertEqual(self.snapshot.read_text(), original)
+        for answer in ("y\n", ""):
+            result = self.shell(script, answer, FW="1.1.8.2")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(repaired.read_text().splitlines(), ["better-init", "macros"])
+            self.assertFalse(pending.exists())
+            self.assertEqual(self.snapshot.read_text().splitlines(), [
+                "firmware=1.1.8.2", "model=K2 Plus", "setup=cartographer",
+                "state=verified", "option=kamp-adaptive-purge"])
+            self.assertEqual(archive.read_bytes(), b"saved settings")
+            self.assertEqual(completed.read_text(), "k2-plus-memory-restart-only-v8\n")
+
+    def test_core_repairs_allow_unlisted_versions_after_confirmation(self):
+        script = """
+get_sn_mac.sh() { echo "$BOARD"; }
 extra_line() { :; }
 ota_component_ready() { [ "$1" != macros ] || [ -f "$MIGRATION_STATE_DIR/repaired" ]; }
 migration_apply_components() {
@@ -155,21 +211,28 @@ ota_review
             ("F008", "1.1.5.5", True), ("F008", "1.1.8.0", True),
             ("F008", "1.1.3.13", True), ("F008", "1.1.4.8", True),
             ("F008", "1.1.4.11", True), ("F008", "1.1.6.4", True),
-            ("F008", "1.1.7.0", True), ("F008", "1.1.3.12", False),
+            ("F008", "1.1.7.0", True), ("F008", "1.1.3.12", True),
             ("F008", "1.1.8.0.1", False), ("F008", "1.1.6.beta", False),
             ("F008", "1.1.6.4.1", False), ("F008", "1.1.8.0.0", False),
-            ("F012", "1.1.4.11", False),
-            ("F008", "1.1.8.3", False), ("F012", "1.1.8.0", False),
+            ("F012", "1.1.4.11", True), ("F021", "1.1.8.2", False),
+            ("F008", "1.1.8.2", True), ("F008", "1.1.9.0", True),
+            ("F008", "1.1.8.3", True), ("F012", "1.1.8.0", True),
+            ("F012", "1.1.8.9", False), ("F012", "1.1.8.16", False),
             ("", "1.1.5.5", False), ("F012", "9.9.9", False),
         ):
             with self.subTest(model=model, fw=fw):
                 self.snapshot.write_bytes(original)
                 repaired.unlink(missing_ok=True)
-                result = self.shell(script, "y\n", K2_PRINTER_MODEL=model, FW=fw)
+                result = self.shell(script, "y\n", K2_PRINTER_MODEL=model, FW=fw, BOARD="unknown")
                 self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
                 self.assertEqual(repaired.exists(), allowed)
                 if not allowed:
                     self.assertEqual(self.snapshot.read_bytes(), original)
+        for fw in ("1.1.8.9", "1.1.8.16"):
+            repaired.unlink(missing_ok=True)
+            result = self.shell(script, "y\n", K2_PRINTER_MODEL="F012", FW=fw, BOARD="CR0CN200400C10")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(repaired.exists())
 
     def test_erased_option_stays_in_repair_plan_after_failure(self):
         original = self.snapshot.read_bytes()

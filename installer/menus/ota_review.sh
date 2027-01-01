@@ -5,13 +5,23 @@ OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-to
 
 ota_baseline_firmware() { sed -n 's/^firmware=//p' "$OTA_SNAPSHOT" 2>/dev/null; }
 
-ota_firmware_repair_supported() {
+# Check the printer before restoring settings. Tested versions are guidance.
+ota_check_printer() {
+    local board
     case "$1:$2" in
-        F008:*.*.*.*.*) return 1 ;;
-        F008:1.1.*.*) printer_fw_at_least "$2" 1.1.3.13 && printer_fw_at_least 1.1.8.0 "$2" ;;
-        F012:1.1.5.5|F012:1.1.8.3) return 0 ;;
-        *) return 1 ;;
+        F012:1.1.8.9|F012:1.1.8.16)
+            board=$(get_sn_mac.sh board 2>/dev/null) || board=
+            if [ "$board" != CR0CN200400C10 ]; then
+                warn "Cannot verify the K2 Pro board for firmware $2."
+                return 1
+            fi ;;
+        F008:*|F012:*) ;;
+        *) warn "Unsupported printer model: ${1:-unknown}"; return 1 ;;
     esac
+    if ! printf '%s\n' "$2" | grep -Eq '^[0-9]+(\.[0-9]+){3}$'; then
+        warn "Cannot verify the installed firmware version: ${2:-unknown}."
+        return 1
+    fi
 }
 
 ota_settings() {
@@ -274,6 +284,7 @@ ota_review() (
     fw=$(detect_installed_firmware)
     printf 'Reviewing local setup. Installed firmware: %s, saved baseline: %s\n' \
         "${fw:-unknown}" "$(ota_baseline_firmware || echo 'none')"
+    ota_check_printer "${K2_PRINTER_MODEL:-}" "$fw" || return 1
     if ! ota_bootstrap_check; then
         confirm 'Repair bootstrap prerequisites first?' && migration_require_idle && ota_repair_bootstrap || return 1
     fi
@@ -351,10 +362,8 @@ ota_review() (
             esac
         done
         if [ -s "$tmp" ]; then
-            if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp" &&
-               ! ota_firmware_repair_supported "${K2_PRINTER_MODEL:-}" "$fw"; then
-                warn "The plan replaces firmware files. Check compatibility with printer model ${K2_PRINTER_MODEL:-unknown} on firmware ${fw:-unknown} before applying it."
-                return 1
+            if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp"; then
+                info "These repairs modify files supplied by Creality. Firmware $fw may have untested changes."
             fi
             if [ "$offsets_after_restart" = 1 ]; then
                 info 'Global No-Carto Z Offsets will be repaired after the first restart, then activated with a second restart.'
