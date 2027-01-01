@@ -653,6 +653,23 @@ boot settings or a pending update block switching. Two stock slots keep
 the existing probe setup, including No-Carto. Only custom B needs the
 native Cartographer launcher. A verified image does not guarantee startup.
 
+**9. Check for custom kernel updates** refreshes the indicator beside option 1.
+It reads bootB (p5) even when A is running. For the current custom image it
+checks the selected K2 Improvements branch on GitHub for compatible release
+metadata. It never downloads an image, changes slots or restarts the printer.
+The result lasts for this visit to the kernel menu. Reopening the menu or
+changing installer revision or firmware requires a fresh check.
+
+| Option 1 status | Meaning |
+|---|---|
+| NOT CHECKED | No result yet, or the firmware or image could not be identified. |
+| INSTALLED | B matches the custom image supported by this installer. An offline warning means the remote release could not be confirmed. |
+| NOT INSTALLED | B contains the recognized stock kernel. |
+| UPDATE AVAILABLE | B contains a recognized older custom build. If prompted, update the installer through main menu 6 and check again. |
+
+Use **2. Verify both slots and the probe** to check the full setup before
+switching. The option 1 indicator covers the kernel image only.
+
 1. Keep the printer powered, cool, idle and unhomed. **Verify both slots and
    the probe** checks the two kernel images, both root filesystems, saved
    settings and live probe connection.

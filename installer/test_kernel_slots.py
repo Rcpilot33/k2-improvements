@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -131,6 +132,45 @@ class SlotTests(unittest.TestCase):
         self.assertIn('p5 verified as stock', self.console.getvalue())
         self.launcher.assert_not_called()
         k.relink.assert_not_called()
+
+    def test_release_metadata_matches_local_pins_and_check_reads_only_boot_b(self):
+        release = json.loads((ROOT / 'installer/kernel_release.json').read_text())
+        self.assertEqual(release['boot_b_sha256'], k.PARTITIONS[5])
+        self.assertIn(writer.PREVIOUS, release['replaces'])
+        with patch.object(k, 'remote_release', return_value=release) as remote:
+            for active, build in [('A', k.STOCK), ('B', k.CUSTOM)]:
+                self.info = active, active, build
+                k.run('check', '1.1.8.0')
+                self.assertEqual(self.console.getvalue().splitlines()[-1], 'installed')
+            self.assertEqual(remote.call_count, 2)
+            remote.reset_mock()
+            for image, expected in [(k.PARTITIONS[4], 'not_installed'), (writer.PREVIOUS, 'available'),
+                                    ('unrecognized', 'unknown')]:
+                self.hashes.side_effect = lambda p: image
+                self.assertEqual(k.kernel_update_status('1.1.8.0', True), expected)
+            self.assertEqual(k.kernel_update_status('1.1.8.2', True), 'unsupported')
+            remote.assert_not_called()
+        self.assertTrue(all(c.args == (k.part(5),) for c in self.hashes.call_args_list))
+        self.writer.assert_not_called()
+        self.prompt.assert_not_called()
+        k.guard.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_remote_check_is_metadata_only_and_requires_a_compatible_successor(self):
+        new = dict(model='F008', firmware='1.1.8.0', boot_b_sha256='a' * 64, replaces=[k.PARTITIONS[5]])
+        with patch.object(k, 'output', return_value=b'test/plus'), \
+                patch.object(k, 'urlopen', return_value=io.BytesIO(json.dumps(new).encode())) as get:
+            self.assertEqual(k.kernel_update_status('1.1.8.0', True), 'new_installer')
+            get.assert_called_once_with('https://raw.githubusercontent.com/Rcpilot33/k2-improvements/'
+                                        'refs/heads/test/plus/installer/kernel_release.json', timeout=5)
+        for bad in [dict(new, model='F012'), dict(new, firmware='1.1.8.2'), dict(new, replaces=[]),
+                    dict(new, boot_b_sha256=writer.PREVIOUS), dict(new, boot_b_sha256=k.PARTITIONS[4]),
+                    dict(new, boot_b_sha256='invalid'), None, TimeoutError(), ValueError()]:
+            with patch.object(k, 'remote_release', side_effect=[bad]) as remote:
+                self.assertEqual(k.kernel_update_status('1.1.8.0', False), 'installed')
+                remote.assert_not_called()
+                self.assertEqual(k.kernel_update_status('1.1.8.0', True), 'installed_offline')
+        self.writer.assert_not_called()
 
     def test_incompatible_or_unknown_b_never_offered(self):
         original = self.hashes.side_effect
@@ -356,24 +396,35 @@ class SlotTests(unittest.TestCase):
 
 
 class MenuTests(unittest.TestCase):
-    def menu(self, path, choices, model='F008', probe='yes', backup='0'):
+    def menu(self, path, choices, model='F008', probe='yes', backup='0', check='installed'):
         script = r'''
 set -eu
 . installer/menus/workflows.sh
 . installer/menus/kernel.sh
 INSTALLER_DIR=$PWD
 K2_PYTHON=mock_python
-mock_python() { echo "kernel $4 $6"; }
+mock_python() {
+    case "$4" in
+        check) echo checking >&2; [ "$CHECK" != failed ] || return 1; echo "$CHECK" ;;
+        check-local) echo installed ;;
+        *) echo "kernel $4 $6" ;;
+    esac
+}
+detect_installer_branch() { echo test; }
+detect_installer_commit() { echo test123; }
 detect_installed_firmware() { echo 1.1.8.0; }
 clear() { :; }
 ui_heading() { echo "$1"; }
-ui_menu_item() { echo "$1. $2"; }
+ui_menu_item() { echo "$1. $2 ${3:-}"; }
 read_prompt() { read -r "$1"; }
 press_enter() { :; }
 warn() { echo "$1"; }
 c_cyan() { echo "$1"; }
 c_green() { echo "$1"; }
 c_yellow() { echo "$1"; }
+c_dim() { echo "$1"; }
+state_installed() { echo INSTALLED; }
+state_not_installed() { echo 'NOT INSTALLED'; }
 state_available() { :; }
 state_destructive() { :; }
 is_prtouch_clean() { return 1; }
@@ -384,10 +435,29 @@ run_logged_install() { echo "logged $*"; return "$BACKUP"; }
 menu_review_setup() { echo review-setup; }
 menu_maintenance
 '''
-        return subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
+        result = subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
                               cwd=ROOT, capture_output=True, env=dict(os.environ,
                               K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
-                              MIGRATION_STATE_DIR=str(path))).stdout
+                              CHECK=check, MIGRATION_STATE_DIR=str(path)))
+        self.assertEqual(result.stderr.count('checking'), choices.splitlines().count('9'))
+        return result.stdout
+
+    def test_manual_kernel_check_updates_option_one_without_installing_or_switching(self):
+        for check, label in [('installed', 'INSTALLED'), ('not_installed', 'NOT INSTALLED'),
+                             ('available', 'UPDATE AVAILABLE'), ('new_installer', 'UPDATE AVAILABLE'),
+                             ('installed_offline', 'INSTALLED'), ('failed', 'NOT CHECKED'),
+                             ('unknown', 'NOT CHECKED'), ('unsupported', 'NOT CHECKED')]:
+            out = self.menu(ROOT, '8\n9\n6\n0\n0\n', check=check)
+            labels = [line.split('(Cartographer) ')[1] for line in out.splitlines()
+                      if '1. Install or update custom kernel' in line]
+            self.assertEqual(labels, ['NOT CHECKED', label, label])
+            self.assertIn('9. Check for custom kernel updates', out)
+            if check == 'installed_offline':
+                self.assertIn('Could not verify', out)
+            if check == 'new_installer':
+                self.assertIn('main menu 6', out)
+            for call in ('kernel install', 'kernel A', 'kernel B', 'logged'):
+                self.assertNotIn(call, out)
 
     def test_fresh_existing_and_completed_installations(self):
         with tempfile.TemporaryDirectory() as d:
@@ -396,7 +466,7 @@ menu_maintenance
                 if marker != 'fresh':
                     (path / marker).write_text('preserve')
                 before = {p.name: p.read_bytes() for p in path.iterdir()}
-                out = self.menu(path, '8\n0\n0\n')
+                out = self.menu(path, '8\n9\n0\n0\n')
                 self.assertIn('8. Kernel and firmware', out)
                 self.assertIn('kernel status', out)
                 self.assertNotIn('logged', out)

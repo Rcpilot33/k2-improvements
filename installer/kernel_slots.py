@@ -8,9 +8,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 from urllib.request import urlopen
 import zlib
 
@@ -397,6 +399,49 @@ def verify_base():
         print('  p%d verified' % n)
 
 
+def remote_release():
+    # Read metadata only. The writer and slot guards exclusively use local pins.
+    repo = Path(__file__).resolve().parents[1]
+    branch = output('git', '-C', str(repo), 'symbolic-ref', '--quiet', '--short', 'HEAD')
+    require(branch, 'Missing installer branch.')
+    url = ('https://raw.githubusercontent.com/Rcpilot33/k2-improvements/refs/heads/'
+           + quote(branch, safe='/') + '/installer/kernel_release.json')
+    with urlopen(url, timeout=5) as response:
+        data = response.read(8193)
+    require(len(data) <= 8192, 'Kernel release information too large.')
+    return json.loads(data)
+
+
+def kernel_update_status(version, online):
+    import kernel_install as writer
+    if version != '1.1.8.0':
+        return 'unsupported'
+    image = digest(part(5))
+    if image == PARTITIONS[4]:
+        return 'not_installed'
+    if image == writer.PREVIOUS:
+        return 'available'
+    if image != PARTITIONS[5]:
+        return 'unknown'
+    if not online:
+        return 'installed'
+    try:
+        release = remote_release()
+        if (isinstance(release, dict) and release.get('model') == 'F008'
+                and release.get('firmware') == version
+                and isinstance(release.get('boot_b_sha256'), str)
+                and re.fullmatch('[0-9a-f]{64}', release['boot_b_sha256'])
+                and release['boot_b_sha256'] != PARTITIONS[4]):
+            if release['boot_b_sha256'] == image:
+                return 'installed'
+            if (release['boot_b_sha256'] != writer.PREVIOUS
+                    and isinstance(release.get('replaces'), list) and image in release['replaces']):
+                return 'new_installer'
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        pass
+    return 'installed_offline'
+
+
 def install(info, before):
     import kernel_install as writer
     require(info == ('A', 'A', STOCK), 'Boot and save stock A before installing.')
@@ -443,6 +488,9 @@ def install(info, before):
 
 def run(action, version, mode='cartographer'):
     info = state()
+    if action in ('check', 'check-local'):
+        print(kernel_update_status(version, action == 'check'))
+        return
     active, selected, notes = info
     show(info, version)
     if action == 'status':
