@@ -699,9 +699,9 @@ def install(info, before, version):
     hashes, build = verify_images(info, version, allow_mixed=True)
     prior = hashes[boot]
     sync = hashes[root] != hashes[writer.SLOTS[active][1]]
-    # Retain the original, tested B image on its native release. A always
-    # needs the dual-root wait fix, even with an otherwise identical config.
-    legacy = target == 'B' and version == '1.1.8.0' and build != DUAL
+    # Preserve a verified B-only installation on its native firmware.
+    # Every new write uses the same dual-slot image, including B on 1.1.8.0.
+    legacy = target == 'B' and version == '1.1.8.0' and build == CUSTOM
     expected = PARTITIONS[5] if legacy else writer.DUAL_PADDED
     desired = CUSTOM if legacy else DUAL
     current = prior == expected
@@ -716,7 +716,7 @@ def install(info, before, version):
     launcher_data = launcher_image(target, desired)
     image = None if current else writer.load_image(expected)
     if desired == DUAL:
-        print('  Experimental dual-slot build. Offline checks only. No automatic rollback.')
+        print('  Experimental dual-slot build. No automatic rollback.')
     if sync:
         print('  Back up p%d on UDISK. Replace the %s fallback root with %s from stock %s.' %
               (root, ROOT_RELEASES[hashes[root]], version, active))

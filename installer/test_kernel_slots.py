@@ -258,11 +258,15 @@ class SlotTests(unittest.TestCase):
         self.prompt.assert_not_called()
 
     def test_opt_in_install_fresh_upgrade_and_repeat_without_selection(self):
-        for initial in (k.PARTITIONS[4], writer.PREVIOUS, k.PARTITIONS[5]):
+        for initial in (k.PARTITIONS[4], writer.PREVIOUS, k.PARTITIONS[5], writer.DUAL_PADDED):
             with tempfile.TemporaryDirectory() as d, patch.object(writer, 'check_storage'), \
                     patch.object(k, 'ROUTE', Path(d) / 'launcher'), \
+                    patch.dict(k.DUAL_ROUTES, {'B': Path(d) / 'dual-p7'}), \
                     patch.object(k, 'launcher_image', return_value=b'launcher'), \
                     patch.object(writer, 'load_image', return_value=b'image') as load:
+                legacy = initial == k.PARTITIONS[5]
+                route = k.ROUTE if legacy else k.DUAL_ROUTES['B']
+                expected = initial if legacy else writer.DUAL_PADDED
                 images = dict(k.PARTITIONS)
                 images[5] = initial
                 self.hashes.side_effect = lambda p: next(v for n, v in images.items() if k.part(n) == p)
@@ -272,25 +276,26 @@ class SlotTests(unittest.TestCase):
                     self.assertEqual(prior, initial)
                     self.assertEqual(data, b'image')
                     recheck()
-                    images[5] = k.PARTITIONS[5]
+                    images[5] = writer.DUAL_PADDED
 
                 with patch.object(writer, 'flash', side_effect=write_b) as flash:
                     self.prompt.return_value = 'SWITCH B'
                     k.run('install', '1.1.8.0')
-                    if initial == k.PARTITIONS[5]:
+                    if initial == expected:
                         load.assert_not_called()
                     else:
-                        load.assert_called_once_with(writer.LEGACY_PADDED)
+                        load.assert_called_once_with(writer.DUAL_PADDED)
                     flash.assert_not_called()
-                    self.assertFalse(k.ROUTE.exists())
+                    self.assertFalse(route.exists())
                     self.prompt.return_value = 'INSTALL B'
                     k.run('install', '1.1.8.0')
-                    self.assertEqual(k.ROUTE.read_bytes(), b'launcher')
-                    self.assertTrue(os.access(k.ROUTE, os.X_OK))
+                    self.assertEqual(route.read_bytes(), b'launcher')
+                    self.assertTrue(os.access(route, os.X_OK))
                     load.reset_mock()
                     k.run('install', '1.1.8.0')
                     load.assert_not_called()
-                    self.assertEqual(flash.call_count, int(initial != k.PARTITIONS[5]))
+                    self.assertEqual(flash.call_count, int(initial != expected))
+                    self.assertEqual(images[5], expected)
         self.writer.assert_not_called()
         k.relink.assert_not_called()
 
@@ -332,16 +337,55 @@ class SlotTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             k.inspect_pair((record(181, records[0]), self.data[1]), 'B')
 
-    def setup_downgrade(self):
+    def setup_downgrade(self, active='B'):
         current = k.select({b'version': b'1.1.8.0', b'old_version': b'1.1.8.2',
-                            b'unrelated': b'preserve=this'}, 'B', True)
+                            b'unrelated': b'preserve=this'}, active, True)
         canonical = k.select(current, 'A', True)
         self.mock('BASELINE_180_FROM_182', hashlib.sha256(b'\0'.join(
             sorted(a + b'=' + b for a, b in canonical.items()))).hexdigest())
         previous = {**current, b'swu_next': b'reboot'}
         self.data = record(195, current), record(194, previous)
-        self.info = 'B', 'B', k.STOCK
+        self.info = active, active, k.STOCK
         return current, previous
+
+    def test_stock_a_downgrade_uses_local_dual_for_b_without_download(self):
+        self.setup_downgrade('A')
+        images = dict(zip((4, 6), k.STOCK_PAIRS['1.1.8.0']))
+        images.update(zip((5, 7), k.STOCK_PAIRS['1.1.8.2']))
+        self.hashes.side_effect = lambda p: next(v for n, v in images.items() if p == k.part(n))
+        payload = b'dual'
+        padded = payload.ljust(512, b'\0')
+        pin = writer.sha(padded)
+
+        def copy(source, hashes, data, expected, recheck):
+            self.assertEqual((source, hashes, data, expected), ('A', images, padded, pin))
+            self.assertTrue(k.prepared(k.inspect_pair(self.data, 'A')[1], 'A'))
+            recheck()
+            images[5], images[7] = pin, images[6]
+
+        with tempfile.TemporaryDirectory() as d, patch.multiple(
+                writer, UDISK=Path(d), SIZE=512, DUAL_SIZE=len(payload),
+                DUAL_HASH=writer.sha(payload), DUAL_PADDED=pin), \
+                patch.dict(k.BUILDS, {pin: (None, k.DUAL)}), \
+                patch.dict(k.DUAL_ROUTES, {'B': Path(d) / 'dual-p7'}), \
+                patch.object(writer, 'check_storage'), patch.object(writer, 'download_image') as download, \
+                patch.object(k, 'launcher_image', return_value=b'launcher') as launcher, \
+                patch.object(k.kernel_sync, 'install_pair', side_effect=copy) as sync:
+            (Path(d) / 'k2-plus-dual-8ms.img').write_bytes(payload)
+            k.run('install', '1.1.8.0')
+            self.writer.assert_not_called()
+            sync.assert_not_called()
+            self.prompt.return_value = 'INSTALL B'
+            k.run('install', '1.1.8.0')
+            k.run('install', '1.1.8.0')
+            k.run('verify', '1.1.8.0')
+            sync.assert_called_once()
+            launcher.assert_called_with('B', k.DUAL)
+            download.assert_not_called()
+            self.assertEqual(self.info, ('A', 'A', k.STOCK))
+            self.assertEqual(k.kernel_update_status('1.1.8.0', False), 'installed')
+        self.reboot.assert_not_called()
+        k.relink.assert_not_called()
 
     def test_downgrade_requires_matching_history_and_completed_update(self):
         current, previous = self.setup_downgrade()

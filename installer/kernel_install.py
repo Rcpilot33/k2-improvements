@@ -14,9 +14,7 @@ from kernel_progress import MIB, report, track_blocks
 
 UDISK = Path('/mnt/UDISK')
 RELEASE = 'https://github.com/Rcpilot33/k2-improvements/releases/download/k2-plus-8ms-rc1/'
-IMAGE = UDISK / 'k2-plus-1.1.8.0-8ms.img'
-IMAGE_SIZE = 5392384
-IMAGE_HASH = '49e5906d2c11e31e7cd8ec0200ba570ca0d23ffaf28bef96bc47fdbaf5dc8e33'
+# Recognize existing B-only installations without distributing the old image.
 LEGACY_PADDED = 'dd004df0080045fb79c005e25616dfecb0393b65afb8843a9bdf45292947cc9b'
 PREVIOUS = '4c45f5b5fea01d63415c2bed45c5d743dc383ba8442ec77184c8130d58e8e17d'
 SIZE = 16 * 1024 * 1024
@@ -71,18 +69,15 @@ def download_image(name, size):
 
 
 def load_image(expected):
-    if expected == DUAL_PADDED:
-        path, size, fingerprint = UDISK / 'k2-plus-dual-8ms.img', DUAL_SIZE, DUAL_HASH
-    elif expected == LEGACY_PADDED:
-        path, size, fingerprint = IMAGE, IMAGE_SIZE, IMAGE_HASH
-    else:
+    if expected != DUAL_PADDED:
         raise RuntimeError('No pinned release for this kernel.')
+    path = UDISK / 'k2-plus-dual-8ms.img'
     if os.path.lexists(path):
         report('  Checking local kernel image %s...' % path)
-        data = read_file(path, size)
+        data = read_file(path, DUAL_SIZE)
     else:
-        data = download_image(path.name, size)
-    if len(data) != size or sha(data) != fingerprint:
+        data = download_image(path.name, DUAL_SIZE)
+    if len(data) != DUAL_SIZE or sha(data) != DUAL_HASH:
         raise RuntimeError('Custom kernel image SHA-256 mismatch.')
     image = data.ljust(SIZE, b'\0')
     if sha(image) != expected:

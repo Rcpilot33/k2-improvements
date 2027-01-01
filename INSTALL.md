@@ -687,16 +687,16 @@ switches and firmware updates do not schedule this check.
 
 Start on the **stock** slot you intend to keep. Confirm it is the saved
 default, the printer is cool, idle and unhomed, and Cartographer V4 6.2.0
-is working on the tested nozzle USB port. This is experimental. The dual-slot
-build and copy procedure have only been tested offline.
+is working on the tested nozzle USB port. This is experimental. Keep UART
+and FEL recovery equipment available. There is no automatic rollback.
 
 1. Choose **1. Install or update custom kernel**. Stock A targets B. Stock B
-   targets A. The original `k2-plus-1.1.8.0-8ms.img` is restricted to B on
-   1.1.8.0 because it only waits for p7. The separate `k2-plus-dual-8ms.img`
-   candidate handles p6 and p7 on 1.1.8.0 and 1.1.8.2.
+   targets A. New installs on either slot use `k2-plus-dual-8ms.img` for
+   both 1.1.8.0 and 1.1.8.2. The installer preserves a verified original
+   B-only kernel on 1.1.8.0. It never downloads that older image.
 
-   **Both images are currently private.** For offline
-   installation, place the required file in `/mnt/UDISK/`. The installer
+   **The image is currently private.** For offline installation, place
+   `k2-plus-dual-8ms.img` in `/mnt/UDISK/`. The installer
    checks the exact length, file SHA-256 and padded boot partition SHA-256
    before making changes. An invalid local copy stops installation.
 
@@ -710,7 +710,6 @@ build and copy procedure have only been tested offline.
 
    | Image | File SHA-256 |
    |---|---|
-   | `k2-plus-1.1.8.0-8ms.img` | `49e5906d2c11e31e7cd8ec0200ba570ca0d23ffaf28bef96bc47fdbaf5dc8e33` |
    | `k2-plus-dual-8ms.img` | `19a475eeb28747badb00b7ee17b34bb40b70ab97b71f0a3a430415a9a1bd36ee` |
 
 2. Review the source, destination and proposed writes. Type `INSTALL A`

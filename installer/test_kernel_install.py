@@ -109,10 +109,9 @@ class WriterTests(unittest.TestCase):
         self.backup = self.base / ('k2-bootB-%s.img' % self.hash)
         self.device = self.stack.enter_context(tempfile.TemporaryFile())
         self.device.write(self.old)
+        self.image = self.base / 'k2-plus-dual-8ms.img'
         self.stack.enter_context(patch.multiple(
-            w, SIZE=512, UDISK=self.base, IMAGE=self.base / w.IMAGE.name,
-            IMAGE_SIZE=100, IMAGE_HASH=w.sha(self.new[:100]),
-            LEGACY_PADDED=w.sha(self.new[:100].ljust(512, b'\0')),
+            w, SIZE=512, UDISK=self.base,
             DUAL_SIZE=100, DUAL_HASH=w.sha(self.old[:100]),
             DUAL_PADDED=w.sha(self.old[:100].ljust(512, b'\0'))))
         self.opener = self.stack.enter_context(patch.object(w, 'build_opener')).return_value
@@ -132,30 +131,31 @@ class WriterTests(unittest.TestCase):
         w.replace(self.device, self.hash, self.new, recheck)
 
     def test_source_hash_length_and_zero_padding(self):
-        expected = self.new[:100].ljust(512, b'\0')
-        for bad in (self.old[:100], self.new[:99], self.new):
-            w.IMAGE.write_bytes(bad)
+        expected = self.old[:100].ljust(512, b'\0')
+        for bad in (self.new[:100], self.old[:99], self.old):
+            self.image.write_bytes(bad)
             with self.assertRaises(RuntimeError):
                 w.load_image(w.sha(expected))
-        w.IMAGE.write_bytes(self.new[:100])
+        self.image.write_bytes(self.old[:100])
         self.assertEqual(w.load_image(w.sha(expected)), expected)
-        with patch.object(w, 'LEGACY_PADDED', self.hash), self.assertRaisesRegex(RuntimeError, 'Padded'):
+        with patch.object(w, 'DUAL_PADDED', self.hash), self.assertRaisesRegex(RuntimeError, 'Padded'):
             w.load_image(self.hash)
         self.opener.open.assert_not_called()
 
     def test_missing_local_file_fetches_only_selected_image_and_reports_progress(self):
-        for pin, name, data in [(w.LEGACY_PADDED, 'k2-plus-1.1.8.0-8ms.img', self.new[:100]),
-                                (w.DUAL_PADDED, 'k2-plus-dual-8ms.img', self.old[:100])]:
-            self.opener.open.reset_mock()
-            stream = self.response(data, length=100)
-            log = io.StringIO()
-            with contextlib.redirect_stderr(log):
-                self.assertEqual(w.load_image(pin), data.ljust(512, b'\0'))
-            self.opener.open.assert_called_once_with(w.RELEASE + name, timeout=30)
-            self.assertTrue(stream.closed)
-            self.assertIn('100%', log.getvalue())
-            self.assertIn('padded boot SHA-256', log.getvalue())
-            self.assertEqual(list(self.base.iterdir()), [])
+        with self.assertRaisesRegex(RuntimeError, 'No pinned release'):
+            w.load_image(w.LEGACY_PADDED)
+        self.opener.open.assert_not_called()
+        data = self.old[:100]
+        stream = self.response(data, length=100)
+        log = io.StringIO()
+        with contextlib.redirect_stderr(log):
+            self.assertEqual(w.load_image(w.DUAL_PADDED), data.ljust(512, b'\0'))
+        self.opener.open.assert_called_once_with(w.RELEASE + self.image.name, timeout=30)
+        self.assertTrue(stream.closed)
+        self.assertIn('100%', log.getvalue())
+        self.assertIn('padded boot SHA-256', log.getvalue())
+        self.assertEqual(list(self.base.iterdir()), [])
 
     def test_wrong_image_bad_response_and_interrupted_download_leave_no_files(self):
         with self.assertRaisesRegex(RuntimeError, 'No pinned release'):
@@ -205,8 +205,8 @@ class WriterTests(unittest.TestCase):
             self.update()
         self.assertEqual(self.backup.read_bytes(), self.new)
         self.backup.unlink()
-        w.IMAGE.write_bytes(self.old)
-        self.backup.symlink_to(w.IMAGE)
+        self.image.write_bytes(self.old)
+        self.backup.symlink_to(self.image)
         with self.assertRaises(OSError):
             self.update()
         self.assertEqual(self.contents(), self.old)
