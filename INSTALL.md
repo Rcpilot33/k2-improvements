@@ -665,11 +665,26 @@ build and copy procedure have only been tested offline.
 1. Choose **1. Install or update custom kernel**. Stock A targets B. Stock B
    targets A. The original `k2-plus-1.1.8.0-8ms.img` is restricted to B on
    1.1.8.0 because it only waits for p7. The separate `k2-plus-dual-8ms.img`
-   candidate handles p6 and p7 on 1.1.8.0 and 1.1.8.2. When an image is
-   required, put the named file in `/mnt/UDISK/`. The installer checks its
-   exact length, file hash and padded partition hash before making changes.
-   The dual-slot candidate file SHA-256 is
-   `19a475eeb28747badb00b7ee17b34bb40b70ab97b71f0a3a430415a9a1bd36ee`.
+   candidate handles p6 and p7 on 1.1.8.0 and 1.1.8.2.
+
+   **Both images are currently private.** For offline
+   installation, place the required file in `/mnt/UDISK/`. The installer
+   checks the exact length, file SHA-256 and padded boot partition SHA-256
+   before making changes. An invalid local copy stops installation.
+
+   If the kernel needs writing and the local file is absent, option 1
+   requests the matching asset from the pinned `k2-plus-8ms-rc1` GitHub
+   release of `Rcpilot33/k2-improvements`. Downloads stay in memory.
+   An unavailable release, interrupted transfer or checksum failure stops
+   the operation before any changes to partitions, boot settings or probe
+   routing. Retry option 1 after addressing the problem. Matching kernels
+   skip the download even when the filesystem needs copying.
+
+   | Image | File SHA-256 |
+   |---|---|
+   | `k2-plus-1.1.8.0-8ms.img` | `49e5906d2c11e31e7cd8ec0200ba570ca0d23ffaf28bef96bc47fdbaf5dc8e33` |
+   | `k2-plus-dual-8ms.img` | `19a475eeb28747badb00b7ee17b34bb40b70ab97b71f0a3a430415a9a1bd36ee` |
+
 2. Review the source, destination and proposed writes. Type `INSTALL A`
    or `INSTALL B` for the **destination**. Press Enter to cancel. Copying
    replaces the older fallback. Keep power connected and the printer idle.

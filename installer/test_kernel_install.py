@@ -6,6 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.request import Request
 
 import kernel_install as w
 import kernel_progress as progress
@@ -76,8 +77,19 @@ class WriterTests(unittest.TestCase):
         self.device = self.stack.enter_context(tempfile.TemporaryFile())
         self.device.write(self.old)
         self.stack.enter_context(patch.multiple(
-            w, SIZE=512, UDISK=self.base, IMAGE=self.base / 'test.img',
-            IMAGE_SIZE=100, IMAGE_HASH=w.sha(self.new[:100])))
+            w, SIZE=512, UDISK=self.base, IMAGE=self.base / w.IMAGE.name,
+            IMAGE_SIZE=100, IMAGE_HASH=w.sha(self.new[:100]),
+            LEGACY_PADDED=w.sha(self.new[:100].ljust(512, b'\0')),
+            DUAL_SIZE=100, DUAL_HASH=w.sha(self.old[:100]),
+            DUAL_PADDED=w.sha(self.old[:100].ljust(512, b'\0'))))
+        self.opener = self.stack.enter_context(patch.object(w, 'build_opener')).return_value
+
+    def response(self, data, status=200, length=None):
+        stream = io.BytesIO(data)
+        stream.status = status
+        stream.headers = {} if length is None else {'Content-Length': str(length)}
+        self.opener.open.return_value = stream
+        return stream
 
     def contents(self):
         self.device.seek(0)
@@ -88,16 +100,56 @@ class WriterTests(unittest.TestCase):
 
     def test_source_hash_length_and_zero_padding(self):
         expected = self.new[:100].ljust(512, b'\0')
-        with self.assertRaisesRegex(RuntimeError, 'Copy'):
-            w.load_image(w.sha(expected))
         for bad in (self.old[:100], self.new[:99], self.new):
             w.IMAGE.write_bytes(bad)
             with self.assertRaises(RuntimeError):
                 w.load_image(w.sha(expected))
         w.IMAGE.write_bytes(self.new[:100])
         self.assertEqual(w.load_image(w.sha(expected)), expected)
-        with self.assertRaisesRegex(RuntimeError, 'Padded'):
+        with patch.object(w, 'LEGACY_PADDED', self.hash), self.assertRaisesRegex(RuntimeError, 'Padded'):
             w.load_image(self.hash)
+        self.opener.open.assert_not_called()
+
+    def test_missing_local_file_fetches_only_selected_image_and_reports_progress(self):
+        for pin, name, data in [(w.LEGACY_PADDED, 'k2-plus-1.1.8.0-8ms.img', self.new[:100]),
+                                (w.DUAL_PADDED, 'k2-plus-dual-8ms.img', self.old[:100])]:
+            self.opener.open.reset_mock()
+            stream = self.response(data, length=100)
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                self.assertEqual(w.load_image(pin), data.ljust(512, b'\0'))
+            self.opener.open.assert_called_once_with(w.RELEASE + name, timeout=30)
+            self.assertTrue(stream.closed)
+            self.assertIn('100%', log.getvalue())
+            self.assertIn('padded boot SHA-256', log.getvalue())
+            self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_wrong_image_bad_response_and_interrupted_download_leave_no_files(self):
+        with self.assertRaisesRegex(RuntimeError, 'No pinned release'):
+            w.load_image(self.hash)
+        self.opener.open.assert_not_called()
+        for data, status, length in [(self.new[:100], 200, 100), (self.old[:99], 200, None),
+                                     (self.old[:101], 200, None), (self.old[:100], 206, 100),
+                                     (self.old[:100], 200, 999)]:
+            stream = self.response(data, status, length)
+            with self.assertRaises(RuntimeError):
+                w.load_image(w.DUAL_PADDED)
+            self.assertTrue(stream.closed)
+        self.opener.open.side_effect = [w.HTTPError('https://github.com', 404, 'missing', {}, None),
+                                        TimeoutError(), w.HTTPException()]
+        for message in ('404', 'interrupted', 'interrupted'):
+            with self.assertRaisesRegex(RuntimeError, message):
+                w.load_image(w.DUAL_PADDED)
+        self.assertEqual(list(self.base.iterdir()), [])
+
+    def test_github_asset_redirect_requires_known_https_host(self):
+        redirect = w.ReleaseRedirect()
+        request = Request(w.RELEASE + 'k2-plus-dual-8ms.img')
+        url = 'https://release-assets.githubusercontent.com/test'
+        self.assertEqual(redirect.redirect_request(request, None, 302, '', {}, url).full_url, url)
+        for bad in ('http://github.com/test', 'https://github.com.example.org/test', 'file:///tmp/x'):
+            with self.assertRaisesRegex(RuntimeError, 'redirect'):
+                redirect.redirect_request(request, None, 302, '', {}, bad)
 
     def test_backup_before_write_and_reuse(self):
         def check():

@@ -241,6 +241,10 @@ class SlotTests(unittest.TestCase):
                 with patch.object(writer, 'flash', side_effect=write_b) as flash:
                     self.prompt.return_value = 'SWITCH B'
                     k.run('install', '1.1.8.0')
+                    if initial == k.PARTITIONS[5]:
+                        load.assert_not_called()
+                    else:
+                        load.assert_called_once_with(writer.LEGACY_PADDED)
                     flash.assert_not_called()
                     self.assertFalse(k.ROUTE.exists())
                     self.prompt.return_value = 'INSTALL B'
@@ -402,6 +406,10 @@ class SlotTests(unittest.TestCase):
                         flash.assert_not_called()
                         if matching:
                             load.assert_not_called()
+                        else:
+                            self.assertTrue(load.called)
+                            self.assertTrue(all(call.args == (writer.DUAL_PADDED,)
+                                                for call in load.call_args_list))
                         self.assertEqual(k.kernel_update_status('1.1.8.2', False), 'installed')
                         release = json.loads((ROOT / 'installer/kernel_release.json').read_text())
                         with patch.object(k, 'remote_release', return_value=release):
@@ -425,6 +433,28 @@ class SlotTests(unittest.TestCase):
             copy.assert_not_called()
         self.writer.assert_not_called()
         self.prompt.assert_not_called()
+
+    def test_download_failure_leaves_post_ota_stock_and_settings_untouched(self):
+        images = self.setup_182('B')
+        original = images.copy()
+        with tempfile.TemporaryDirectory() as d, patch.object(writer, 'UDISK', Path(d)), \
+                patch.object(writer, 'check_storage'), patch.object(k, 'launcher_image'), \
+                patch.object(writer, 'build_opener') as opener, patch.object(writer, 'flash') as flash, \
+                patch.object(k.kernel_sync, 'install_pair') as copy, patch.object(writer, 'store_once') as store:
+            opener.return_value.open.side_effect = TimeoutError()
+            for action in ('summary', 'check-local', 'verify'):
+                k.run(action, '1.1.8.2')
+            with self.assertRaisesRegex(RuntimeError, 'Cartographer'):
+                k.run('install', '1.1.8.2', 'stock')
+            opener.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                k.run('install', '1.1.8.2')
+            opener.return_value.open.assert_called_once_with(
+                writer.RELEASE + 'k2-plus-dual-8ms.img', timeout=30)
+            self.assertEqual(list(Path(d).iterdir()), [])
+            self.assertEqual(images, original)
+            for action in (copy, flash, store, self.writer, self.prompt, self.reboot, k.relink):
+                action.assert_not_called()
 
     def test_custom_a_switch_and_return(self):
         images = self.setup_182('B')

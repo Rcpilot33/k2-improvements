@@ -1,17 +1,23 @@
-"""Offline, fixed-image writer for the K2 Plus inactive boot partition."""
+"""Fetch and verify pinned K2 Plus images before writing the inactive slot."""
 import hashlib
+from http.client import HTTPException
 import os
 from pathlib import Path
 import stat
 import tempfile
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 
 from kernel_progress import MIB, report, track_blocks
 
 
 UDISK = Path('/mnt/UDISK')
+RELEASE = 'https://github.com/Rcpilot33/k2-improvements/releases/download/k2-plus-8ms-rc1/'
 IMAGE = UDISK / 'k2-plus-1.1.8.0-8ms.img'
 IMAGE_SIZE = 5392384
 IMAGE_HASH = '49e5906d2c11e31e7cd8ec0200ba570ca0d23ffaf28bef96bc47fdbaf5dc8e33'
+LEGACY_PADDED = 'dd004df0080045fb79c005e25616dfecb0393b65afb8843a9bdf45292947cc9b'
 PREVIOUS = '4c45f5b5fea01d63415c2bed45c5d743dc383ba8442ec77184c8130d58e8e17d'
 SIZE = 16 * 1024 * 1024
 DEVICE = Path('/dev/mmcblk0p5')
@@ -36,19 +42,52 @@ def read_file(path, size):
         return f.read(size + 1)
 
 
+class ReleaseRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urlsplit(newurl)
+        if url.scheme != 'https' or url.netloc not in (
+                'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'):
+            raise RuntimeError('Unexpected kernel download redirect.')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_image(name, size):
+    # Keep only the bounded asset in RAM. No partial file can survive a failed transfer.
+    report('  Downloading %s from GitHub Releases...' % name)
+    try:
+        with build_opener(ReleaseRedirect()).open(RELEASE + name, timeout=30) as response:
+            if response.status != 200 or response.headers.get('Content-Length') not in (None, str(size)):
+                raise RuntimeError('Unexpected kernel download response or size.')
+            blocks = iter(lambda: response.read(128 * 1024), b'')
+            return b''.join(track_blocks('Download kernel', size, blocks))
+    except HTTPError as exc:
+        if exc.code == 404:
+            raise RuntimeError('Kernel release unavailable (HTTP 404). For offline installation, '
+                               'place the verified image at %s.' % (UDISK / name)) from exc
+        raise RuntimeError('Kernel download failed (HTTP %d). Check the release for %s.' %
+                           (exc.code, name)) from exc
+    except (OSError, HTTPException) as exc:
+        raise RuntimeError('Kernel download interrupted. Check the connection and retry.') from exc
+
+
 def load_image(expected):
     if expected == DUAL_PADDED:
         path, size, fingerprint = UDISK / 'k2-plus-dual-8ms.img', DUAL_SIZE, DUAL_HASH
-    else:
+    elif expected == LEGACY_PADDED:
         path, size, fingerprint = IMAGE, IMAGE_SIZE, IMAGE_HASH
-    if not path.exists():
-        raise RuntimeError('Copy the verified 8 ms image to %s and try again.' % path)
-    data = read_file(path, size)
-    if sha(data) != fingerprint:
+    else:
+        raise RuntimeError('No pinned release for this kernel.')
+    if os.path.lexists(path):
+        report('  Checking local kernel image %s...' % path)
+        data = read_file(path, size)
+    else:
+        data = download_image(path.name, size)
+    if len(data) != size or sha(data) != fingerprint:
         raise RuntimeError('Custom kernel image SHA-256 mismatch.')
     image = data.ljust(SIZE, b'\0')
     if sha(image) != expected:
         raise RuntimeError('Padded boot image SHA-256 mismatch.')
+    report('  Verified kernel size, file SHA-256 and padded boot SHA-256.')
     return image
 
 
