@@ -21,10 +21,15 @@ kernel_check_revision() {
     printf '%s:%s:%s\n' "$(detect_installer_branch)" "$(detect_installer_commit)" "$(detect_installed_firmware)"
 }
 
+kernel_header() {
+    # EX_TEMPFAIL (75) already printed a retry message. No boot data was read.
+    kernel_action "$1" || [ "$?" -eq 75 ] || warn 'Cannot determine boot state. Leave firmware and boot settings alone.'
+}
+
 kernel_prepare_firmware() {
     local slot
     slot=$(kernel_action preparation-slot) || {
-        warn 'Check the current and next boot selections before preparing firmware.'
+        [ "$?" -eq 75 ] || warn 'Check the current and next boot selections before preparing firmware.'
         return 1
     }
     case "$slot" in
@@ -48,7 +53,7 @@ menu_kernel_diagnostics() {
         clear
         ui_heading 'ADVANCED KERNEL DIAGNOSTICS'
         printf '\n'
-        kernel_action status || warn 'Cannot determine boot state. Leave boot settings alone.'
+        kernel_header status
         printf '\n  Manual selection offers a Linux reboot or a power cycle.\n\n'
         ui_menu_item 1 'Verify both slots and the probe'
         ui_menu_item 2 'Select slot A for the next boot'
@@ -81,7 +86,7 @@ menu_kernel() {
         clear
         ui_heading 'K2 PLUS CUSTOM KERNEL'
         printf '\n'
-        kernel_action summary || warn 'Cannot determine boot state. Leave firmware and boot settings alone.'
+        kernel_header summary
         printf '\n'
         if [ -n "$checked_revision" ]; then
             revision="$(kernel_check_revision)"

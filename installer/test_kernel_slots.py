@@ -482,9 +482,45 @@ class SlotTests(unittest.TestCase):
                 k.idle({**s, key: {**s[key], field: value}})
 
 
+@unittest.skipUnless(os.name == 'posix', 'Printer file locking requires POSIX')
+class KernelLockTests(unittest.TestCase):
+    def test_verification_allows_status_but_excludes_boot_changes(self):
+        with tempfile.NamedTemporaryFile() as file, patch.object(k, '__file__', file.name), \
+                patch.object(k, 'run') as invoke, contextlib.redirect_stderr(io.StringIO()) as errors:
+            def during_verify(action, version):
+                if action != 'verify':
+                    return
+                for reader in ('summary', 'status', 'check', 'check-local', 'ota'):
+                    self.assertEqual(k.locked_run(reader, version), 0)
+                self.assertEqual(errors.getvalue(), '')
+                for action_name in ('switch', 'A', 'B', 'install', 'prepare', 'prepare-check',
+                                    'preparation-slot', 'return-for-ota', 'unknown'):
+                    self.assertEqual(k.locked_run(action_name, version), os.EX_TEMPFAIL)
+
+            invoke.side_effect = during_verify
+            self.assertEqual(k.locked_run('verify', '1.1.8.0'), 0)
+            self.assertEqual([c.args[0] for c in invoke.call_args_list],
+                             ['verify', 'summary', 'status', 'check', 'check-local', 'ota'])
+            self.assertIn('Another kernel operation', errors.getvalue())
+            self.assertEqual(k.locked_run('switch', '1.1.8.0'), 0)
+
+    def test_writer_blocks_readers_and_only_lock_contention_is_busy(self):
+        import fcntl
+        with tempfile.NamedTemporaryFile() as file, patch.object(k, '__file__', file.name), \
+                patch.object(k, 'run') as invoke, contextlib.redirect_stderr(io.StringIO()):
+            fcntl.flock(file, fcntl.LOCK_EX)
+            for action in ('summary', 'status', 'verify', 'switch'):
+                self.assertEqual(k.locked_run(action, '1.1.8.0'), os.EX_TEMPFAIL)
+            invoke.assert_not_called()
+            fcntl.flock(file, fcntl.LOCK_UN)
+            invoke.side_effect = BlockingIOError('device error')
+            with self.assertRaisesRegex(BlockingIOError, 'device error'):
+                k.locked_run('summary', '1.1.8.0')
+
+
 class MenuTests(unittest.TestCase):
     def menu(self, path, choices, model='F008', probe='yes', backup='0', check='installed',
-             checks=0, slot='A'):
+             checks=0, slot='A', header=0):
         script = r'''
 set -eu
 . installer/menus/workflows.sh
@@ -493,6 +529,7 @@ INSTALLER_DIR=$PWD
 K2_PYTHON=mock_python
 mock_python() {
     case "$4" in
+        summary|status) echo "kernel $4 $6"; return "$HEADER" ;;
         check) echo checking >&2; [ "$CHECK" != failed ] || return 1; echo "$CHECK" ;;
         check-local) echo installed ;;
         preparation-slot) echo "$SLOT" ;;
@@ -527,9 +564,15 @@ menu_maintenance
         result = subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
                               cwd=ROOT, capture_output=True, env=dict(os.environ,
                               K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
-                              CHECK=check, SLOT=slot, MIGRATION_STATE_DIR=str(path)))
+                              CHECK=check, SLOT=slot, HEADER=str(header), MIGRATION_STATE_DIR=str(path)))
         self.assertEqual(result.stderr.count('checking'), checks)
         return result.stdout
+
+    def test_busy_header_and_invalid_boot_state_have_different_warnings(self):
+        for header, warnings in [(75, 0), (1, 3)]:
+            out = self.menu(ROOT, '8\n5\n0\n0\n0\n', header=header)
+            self.assertEqual(out.count('Cannot determine boot state'), warnings)
+            self.assertNotIn('kernel switch', out)
 
     def test_manual_kernel_check_updates_option_one_without_installing_or_switching(self):
         for check, label in [('installed', 'INSTALLED'), ('not_installed', 'NOT INSTALLED'),

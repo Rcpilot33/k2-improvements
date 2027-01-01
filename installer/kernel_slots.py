@@ -627,12 +627,26 @@ def run(action, version, mode='cartographer'):
         offer_reboot(info, target, verified, next_route)
 
 
+def locked_run(action, *args):
+    import fcntl
+
+    # A status refresh can overlap verification. New actions default to exclusive.
+    readers = ('summary', 'status', 'verify', 'check', 'check-local', 'ota')
+    mode = fcntl.LOCK_SH if action in readers else fcntl.LOCK_EX
+    with open(__file__, 'rb') as lock:
+        try:
+            fcntl.flock(lock, mode | fcntl.LOCK_NB)
+        except BlockingIOError:
+            print('  Another kernel operation is in progress. Wait for it to finish and try again.',
+                  file=sys.stderr)
+            return os.EX_TEMPFAIL
+        run(action, *args)
+    return 0
+
+
 if __name__ == '__main__':
     try:
-        import fcntl
-        with open(__file__, 'rb') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            run(*sys.argv[1:])
+        sys.exit(locked_run(*sys.argv[1:]))
     except (OSError, ValueError, KeyError, IndexError, TypeError, RuntimeError,
             EOFError, subprocess.SubprocessError) as exc:
         print('  Stopped. %s' % exc)
