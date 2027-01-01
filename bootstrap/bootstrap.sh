@@ -116,6 +116,12 @@ if ! bootstrap_home_ready; then
     if [ "$START_MENU" != yes ]; then echo 'I: reconnect to use the persistent root home.'; fi
 fi
 
+if install_menu_command "$MODEL"; then
+    echo 'I: Type k2 from any directory after SSH login to open K2 Improvements.'
+else
+    echo 'W: Could not install the k2 shortcut. The installer menu is still available by full path.' >&2
+fi
+
 if [ "$START_MENU" = "yes" ]; then
     export HOME=/mnt/UDISK/root
     export PATH=/opt/bin:/opt/sbin:/mnt/UDISK/root/bin:$PATH

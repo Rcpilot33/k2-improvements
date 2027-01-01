@@ -72,3 +72,28 @@ bootstrap_checkout_ready() {
     missing=$(/opt/bin/git -C "$1" ls-files --deleted -- menu.sh bootstrap installer) || return 1
     [ -z "$missing" ] || { echo "Missing installer files: $missing"; return 1; }
 }
+
+# Entware puts /opt/bin on the SSH login path for both probe setups.
+is_menu_command() {
+    [ -f /opt/bin/k2 ] && [ ! -L /opt/bin/k2 ] && [ -x /opt/bin/k2 ] &&
+        [ -r /mnt/UDISK/root/k2-improvements/menu.sh ] &&
+        cmp -s /mnt/UDISK/root/k2-improvements/installer/k2.sh /opt/bin/k2 &&
+        [ "$(command -v k2)" = /opt/bin/k2 ]
+}
+
+install_menu_command() (
+    case "$1" in F008|F012) ;; *) return 1 ;; esac
+    PATH="/mnt/UDISK/bin:/opt/bin:$PATH"
+    source_file=/mnt/UDISK/root/k2-improvements/installer/k2.sh
+    [ -s "$source_file" ] && [ -r /mnt/UDISK/root/k2-improvements/menu.sh ] || return 1
+    if is_menu_command; then return 0; fi
+    if command -v k2 >/dev/null 2>&1 || [ -e /opt/bin/k2 ] || [ -L /opt/bin/k2 ]; then
+        echo 'W: Keeping the existing k2 command or file. Use sh /mnt/UDISK/root/k2-improvements/menu.sh.' >&2
+        return 1
+    fi
+    # Publish only a complete executable. A competing install cannot be overwritten.
+    tmp=$(mktemp /opt/bin/.k2-menu.XXXXXX) || return 1
+    trap 'rm -f "$tmp"' EXIT
+    cp "$source_file" "$tmp" && chmod 755 "$tmp" &&
+        cmp -s "$source_file" "$tmp" && ln "$tmp" /opt/bin/k2 && is_menu_command
+)

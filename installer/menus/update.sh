@@ -10,6 +10,7 @@ REPOSITORY_RECOVERY_ROOT="${REPOSITORY_RECOVERY_ROOT:-/mnt/UDISK/root/.k2-improv
 
 migration_component_label() {
     case "$1" in
+        menu-command) echo 'SSH menu command (k2)' ;;
         moonraker-source) echo 'Moonraker maintained K2 fork' ;;
         cartographer) echo 'Cartographer' ;;
         macros) echo 'Macros (START_PRINT / M191 / bed mesh)' ;;
@@ -42,6 +43,7 @@ migration_component_label() {
 
 migration_component_installed() {
     case "$1" in
+        menu-command) is_menu_command ;;
         moonraker-source)
             python3 "$INSTALLER_DIR/features/moonraker/source.py" \
                 "${HOME:-/mnt/UDISK/root}/moonraker" --check
@@ -76,6 +78,11 @@ migration_component_installed() {
 }
 
 migration_component_applicable() {
+    if [ "$1" = menu-command ]; then
+        case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+        [ "${INSTALLER_DIR:-}" = /mnt/UDISK/root/k2-improvements ] && ! is_menu_command
+        return
+    fi
     # Only the exact installed guard proves opt-in. Ignore old snapshots.
     if [ "$1" = reporting-photos ]; then
         is_reporting_photos_blocked 2>/dev/null
@@ -298,7 +305,7 @@ migration_pending_components() {
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
                 "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
-                "stock-chamber-camera reporting-photos start-print-fast-stop memory-management", components, " ")
+                "stock-chamber-camera reporting-photos start-print-fast-stop memory-management menu-command", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)
                     print components[i]
@@ -450,6 +457,10 @@ migration_repair_component() {
     [ -n "$pwd_home" ] || pwd_home=/mnt/UDISK/root
 
     case "$component" in
+        menu-command)
+            [ "$INSTALLER_DIR" = /mnt/UDISK/root/k2-improvements ] &&
+                install_menu_command "${K2_PRINTER_MODEL:-}"
+            ;;
         skip-setup|prtouch-cleanup|cartographer-registration)
             case "$component" in
                 skip-setup) script=features/skip-setup/install.sh ;;
@@ -603,6 +614,7 @@ migration_repair_component() {
 
 migration_component_restart_kind() {
     case "$1" in
+        menu-command) echo none ;;
         stock-chamber-camera) echo none ;;
         reporting-photos) echo none ;;
         memory-management) echo code ;;

@@ -17,6 +17,9 @@ calibration, and maintenance workflows for both printers.
 
 ## Start here
 
+After installation, type `k2` from any directory in an SSH login session to
+open the [installer menu](./INSTALL.md#open-the-menu-over-ssh).
+
 | What do you want to do? | Guide |
 |---|---|
 | Install K2 Improvements | [Prepare the printer](./INSTALL.md#before-installation), then [run the installer for your model](./INSTALL.md#bootstrap) |

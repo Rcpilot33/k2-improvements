@@ -4,6 +4,7 @@
 
 migration_catalog() {
     cat <<'EOF'
+installer-menu-command-v1|menu-command|is_menu_command|Install the k2 SSH command to open the installer from any directory
 cartographer-last-known-status-v1|cartographer|is_cartographer|Reload the probe reader to retain hardware and firmware identification during prints
 cartographer-firmware-variant-v1|cartographer|is_cartographer|Reload the Cartographer reader to identify 6.3.0 Full and Lite builds
 cartographer-chip-id-v1|cartographer|is_cartographer|Install the Cartographer accelerometer ID reader and enable it for firmware selection

@@ -149,8 +149,22 @@ python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githu
 
 The default when no menu flag is supplied is also `--no-menu`.
 
-Bootstrap keeps the SSH connection open. Reconnect to start a login shell with the
-new root home, then open the menu with the following command.
+### Open the menu over SSH
+
+Reconnect after bootstrap so the shell loads the new root home and Entware
+command path. From any directory, type
+
+```sh
+k2
+```
+
+Exiting the menu returns you to the same directory. The shortcut opens the
+current checkout on both K2 Plus and K2 Pro, with either probe setup.
+
+On an existing installation, use **Update installer / apply updates** and
+apply **SSH menu command (k2)**. This action needs no restart. The installer
+preserves an existing command named `k2`. You can always open the menu by
+its full path, including before applying the update.
 
 ```sh
 sh /mnt/UDISK/root/k2-improvements/menu.sh
