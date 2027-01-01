@@ -50,7 +50,26 @@ class RuntimeTests(unittest.TestCase):
             runtime.verify("cartographer", request=api.__getitem__)
         status["k2_cartographer_touchscreen"]["installed"] = True
         status["probe"]["z_offset"] = 0.0
-        runtime.verify("cartographer", request=api.__getitem__)
+        compat = {}
+        api["/printer/objects/query?k2_prtouch_version_compat"] = {
+            "status": {"k2_prtouch_version_compat": compat}}
+        with self.assertRaisesRegex(ValueError, "print preparation"):
+            runtime.verify("cartographer", request=api.__getitem__)
+        compat.update(installed=True, reported=True, config_reported=True,
+                      object_registered=True, native_section=False, driver_loaded=False)
+        for key, value in list(compat.items()):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "print preparation"):
+                compat[key] = not value
+                runtime.verify("cartographer", request=api.__getitem__)
+            compat[key] = value
+        for model in ("F008", "F012", "F021"):
+            with self.subTest(model=model), patch.dict(os.environ, K2_PRINTER_MODEL=model):
+                commands = api["/printer/gcode/help"].copy()
+                if model == "F021":
+                    del commands["bed_assist"]
+                    commands["m191"] = None
+                with patch.dict(api, {"/printer/gcode/help": commands}):
+                    runtime.verify("cartographer", request=api.__getitem__)
         api["/printer/info"]["state"] = "error"
         with self.assertRaisesRegex(ValueError, "Ready"):
             runtime.verify("stock-probe", request=api.__getitem__)
@@ -477,6 +496,93 @@ migration_apply_components "$MIGRATION_STATE_DIR/plan"
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual("current better-init" in result.stdout, status == 0)
                 self.assertEqual("Final protected restart" in result.stdout, status == 0)
+
+    def test_failed_ota_does_not_restart_with_partial_configuration(self):
+        plan = self.state / "plan"
+        plan.write_text("better-init\nmoonraker-service\nfluidd\nscrews_tilt_adjust\nmacros\n")
+        pending = self.state / "settings-restart-pending"
+        pending.touch()
+        script = """
+INSTALLER_DIR=$PWD
+OTA_REVIEW_ACTIVE=1
+migration_require_idle() { return 0; }
+migration_repair_component() { echo "repair $1"; [ "$1" != fluidd ] || [ "$RETRY" = yes ]; }
+migration_restart_moonraker() { echo 'restart moonraker'; }
+migration_reconcile_fluidd_layout() { return 0; }
+migration_mark_component_current() { echo "current $1"; }
+sh() { echo "restart $1"; }
+migration_apply_components "$MIGRATION_STATE_DIR/plan"
+"""
+        failed = self.shell(script, RETRY="no")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("repair fluidd", failed.stdout)
+        self.assertIn("[3/5] Refreshing Fluidd", failed.stdout)
+        self.assertNotIn("[4/5]", failed.stdout)
+        self.assertNotIn("repair screws_tilt_adjust", failed.stdout)
+        self.assertNotIn("restart ", failed.stdout)
+        self.assertNotIn("current ", failed.stdout)
+        self.assertTrue(pending.exists())
+        retry = self.shell(script, RETRY="yes")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertLess(retry.stdout.index("repair macros"), retry.stdout.index("Final protected restart"))
+        self.assertEqual(retry.stdout.count("klippy_code_restart.sh"), 1)
+        self.assertIn("[5/5] Refreshing Macros", retry.stdout)
+        self.assertIn("[1/5] Checking Improved Init", retry.stdout)
+        self.assertIn("[5/5] Checking Macros", retry.stdout)
+        self.assertIn("current fluidd", retry.stdout)
+        self.assertFalse(pending.exists())
+
+    def test_ota_restores_bridge_and_updater_around_existing_k2_ui(self):
+        home = self.state / "home"
+        ui = home / "fluidd"
+        ui.mkdir(parents=True)
+        config = home / "printer_data/config"
+        config.mkdir(parents=True)
+        components = home / "moonraker/moonraker/components"
+        components.mkdir(parents=True)
+        main = config / "moonraker.conf"
+        main.write_text("[server]\n# local setting\n")
+        version = "v1.39.0-k2.3"
+        (ui / ".version").write_text(version)
+        (ui / "release_info.json").write_text(json.dumps(dict(
+            version=version, project_owner="Rcpilot33", project_name="fluidd")))
+        (ui / "index.html").write_text("existing K2 UI")
+        for marker, value in (("k2-settings-api", "1"), ("k2-device-cards-api", "1"),
+                              ("k2-ui-overlay-support", "8")):
+            (ui / (marker + ".txt")).write_text(value)
+        completed = self.state / "completed-migrations"
+        receipts = "fluidd-stale-update-cache-v2\nfluidd-bridge-on-demand-v13\n"
+        completed.write_text(receipts)
+        fixture = self.state / "update.sh"
+        fixture.write_bytes((ROOT / "installer/menus/update.sh").read_bytes().replace(
+            b"/usr/share/fluidd", b"$HOME/fluidd"))
+        script = """
+. "$MIGRATION_STATE_DIR/update.sh"
+INSTALLER_DIR=$PWD
+export HOME="$MIGRATION_STATE_DIR/home"
+OTA_REVIEW_ACTIVE=1
+awk() { echo "$HOME"; }
+sh() { echo "would install $1"; return 1; }
+python3() { "$TEST_PYTHON" "$@"; }
+migration_repair_component fluidd
+"""
+        for _ in range(2):
+            result = self.shell(script, TEST_PYTHON=Path(sys.executable).as_posix())
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("would install", result.stdout)
+            self.assertEqual((ui / "index.html").read_text(), "existing K2 UI")
+            self.assertEqual((ui / ".version").read_text(), version)
+            self.assertEqual((components / "k2_device.py").read_bytes(),
+                             (ROOT / "features/fluidd/k2_device.py").read_bytes())
+            self.assertIn("# local setting", main.read_text())
+            for include in ("updates/fluidd.cfg", "k2_device.conf"):
+                self.assertTrue((config / include).is_file())
+                self.assertEqual(main.read_text().count("[include " + include + "]"), 1)
+            self.assertEqual(completed.read_text(), receipts)
+        (ui / "k2-settings-api.txt").unlink()
+        result = self.shell(script, TEST_PYTHON=Path(sys.executable).as_posix())
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("would install", result.stdout)
 
     def test_changed_firmware_and_manual_review_do_not_pull(self):
         dispatch = """

@@ -51,6 +51,13 @@ motors_ready() {
     printf '%s' "$info" | grep -qE '"motor_ready"[[:space:]]*:[[:space:]]*true'
 }
 
+# Report actual checks. The duration of an API request varies during startup.
+restart_progress() {
+    if [ "$(($2 % 5))" -eq 0 ]; then
+        printf 'I: Waiting for %s (check %s of %s)\n' "$1" "$2" "$3"
+    fi
+}
+
 wait_for_motor_ready() {
     MOTOR_COUNT=0
     while [ "$MOTOR_COUNT" -lt "$MOTOR_READY_TIMEOUT" ]; do
@@ -58,6 +65,7 @@ wait_for_motor_ready() {
             return 0
         fi
         MOTOR_COUNT=$((MOTOR_COUNT + 1))
+        restart_progress 'K2 motor initialization' "$MOTOR_COUNT" "$MOTOR_READY_TIMEOUT"
         sleep 1
     done
     return 1
@@ -81,6 +89,7 @@ wait_for_startup() {
             return
         fi
         count=$((count + 1))
+        restart_progress 'Klippy and the K2 motor controller' "$count" "$MOTOR_READY_TIMEOUT"
         case "$mode:$state" in
             initial:error|initial:shutdown)
                 if [ -n "$previous_fault" ]; then
@@ -204,6 +213,7 @@ while [ "$ATTEMPT" -le "$ATTEMPTS" ]; do
                 break
             fi
             COUNT=$((COUNT + 1))
+            restart_progress 'Klipper after firmware reset' "$COUNT" 60
             sleep 1
         done
     fi

@@ -30,6 +30,21 @@ class PreservedSetupTests(unittest.TestCase):
         return subprocess.run([BASH, "-c", script], cwd=ROOT, env=self.env,
                               input=stdin, capture_output=True, text=True, timeout=30)
 
+    def test_delayed_moonraker_reports_progress_without_a_second_restart(self):
+        common = (ROOT / "installer/lib/common.sh").read_text()
+        fixture = self.base / "common.sh"
+        fixture.write_bytes(common.replace("/etc/init.d/moonraker restart", "echo restarting").encode())
+        result = self.shell("""
+. "$PRINTER_CFG_DIR/../../common.sh"
+sleep() { :; }
+checks=0
+nc() { checks=$((checks + 1)); [ "$checks" -gt 6 ]; }
+restart_moonraker_and_wait
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "restarting", "I: Waiting for Moonraker (check 5 of 60)"])
+
     def test_install_log_shows_error_and_retains_status_and_input(self):
         result = self.shell("""
 . installer/lib/common.sh
@@ -237,10 +252,97 @@ test ! -e mnt/UDISK/tmp
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(config.read_bytes(), expected.encode())
 
+    def test_plus_preparation_migration_retries_until_live_and_skips_stock(self):
+        self.check_preparation_migration("F008")
+
+    def test_pro_preparation_migration_retries_until_live_and_skips_stock(self):
+        self.check_preparation_migration("F012")
+
+    def test_standard_preparation_migration_retries_until_live_and_skips_stock(self):
+        self.check_preparation_migration("F021")
+
+    def check_preparation_migration(self, model):
+        # Use only a disposable printer tree. Simulate the root home, protected
+        # restart and Moonraker response, not the update planner or repair.
+        klippy = self.base / "klipper/klippy"
+        (klippy / "extras").mkdir(parents=True)
+        (klippy / "extras/cartographer.py").touch()
+        (klippy / "mcu.py").write_text("class TriggerDispatch:\n")
+        (self.cfg / "printer.cfg").write_text("[include custom/main.cfg]\n")
+        (self.custom / "main.cfg").write_text("[include cartographer.cfg]\n[include overrides.cfg]\n")
+        overrides = self.custom / "overrides.cfg"
+        overrides.write_text("# keep my settings\n")
+        state = self.base / "state"
+        state.mkdir()
+        self.env.update(MIGRATION_STATE_DIR=state.as_posix(), K2_PRINTER_MODEL=model)
+        setup = r"""
+export INSTALLER_DIR="$PWD"
+. installer/lib/common.sh
+. installer/detect/features.sh
+. installer/migrations/catalog.sh
+. installer/menus/update.sh
+. installer/menus/ota_review.sh
+awk() {
+    if [ "${3:-}" = /etc/passwd ]; then (cd "$PRINTER_CFG_DIR/../.." && pwd)
+    else command awk "$@"; fi
+}
+sh() {
+    case "$1" in
+        */klippy_code_restart.sh) echo protected-restart; return 0 ;;
+        */install_prtouch_version_compat.sh)
+            [ "$HOME" = "$(cd "$PRINTER_CFG_DIR/../.." && pwd)" ] || return 1
+            command sh "$@" ;;
+        *) return 1 ;;
+    esac
+}
+python3() { [ "$2" = --preparation ] && [ -f "$MIGRATION_STATE_DIR/live" ]; }
+migration_require_idle() { return 0; }
+"""
+        migration = "cartographer-ota-preparation-v1"
+        initialize = setup + """
+migration_catalog | cut -d'|' -f1 | grep -vx cartographer-ota-preparation-v1 > "$MIGRATION_COMPLETED"
+echo cartographer-preparation > "$MIGRATION_INSTALLED_SNAPSHOT"
+"""
+        self.assertEqual(self.shell(initialize).returncode, 0)
+        plan = setup + "migration_pending_components"
+        self.assertEqual(self.shell(plan).stdout, "")  # No-Carto, even with a stale snapshot.
+        cfg = self.custom / "cartographer.cfg"
+        cfg.write_text("[cartographer]\nserial: /dev/cartographer\n")
+        self.assertEqual(self.shell(setup + "K2_PRINTER_MODEL=other migration_pending_components").stdout, "")
+        printer = self.cfg / "printer.cfg"
+        printer.write_text("[prtouch_v3]\n")
+        self.assertEqual(self.shell(plan).stdout, "")
+        self.assertNotEqual(self.shell(setup + "migration_repair_component cartographer-preparation").returncode, 0)
+        self.assertFalse((state / "cartographer-preparation-pending").exists())
+        printer.write_text("[include custom/main.cfg]\n")
+        self.assertEqual(self.shell(plan).stdout.strip(), "cartographer-preparation")
+        apply = setup + """
+migration_pending_components > "$MIGRATION_STATE_DIR/plan"
+migration_apply_components "$MIGRATION_STATE_DIR/plan"
+"""
+        failed = self.shell(apply)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("protected-restart", failed.stdout, failed.stderr)
+        self.assertNotIn(migration, (state / "completed-migrations").read_text().splitlines())
+        self.assertEqual(self.shell(plan).stdout.strip(), "cartographer-preparation")
+        (state / "live").touch()
+        result = self.shell(apply)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.count("protected-restart"), 1)
+        self.assertEqual((state / "completed-migrations").read_text().splitlines().count(migration), 1)
+        self.assertEqual(self.shell(plan).stdout, "")
+        self.assertFalse((state / "cartographer-preparation-pending").exists())
+        self.assertEqual((self.custom / "main.cfg").read_text().count("[include k2_prtouch_version_compat.cfg]"), 1)
+        self.assertEqual(overrides.read_text(), "# keep my settings\n")
+        self.assertEqual(cfg.read_text(), "[cartographer]\nserial: /dev/cartographer\n")
+
     def test_repair_missing_includes_and_updater_and_retry_failed_layout(self):
         # Run the real installers with only the service and HTTP call replaced.
         repo = self.base / "checkout"
         for relative in ("features/cartographer/register.sh", "features/cartographer/update-manager.cfg",
+                         "features/cartographer/install_prtouch_version_compat.sh",
+                         "features/cartographer/k2_prtouch_version_compat.cfg",
+                         "features/cartographer/k2_prtouch_version_compat.py",
                          "features/cartographer/install_touchscreen_compat.sh",
                          "features/cartographer/k2_cartographer_touchscreen.cfg",
                          "features/cartographer/k2_cartographer_touchscreen.py",
@@ -285,7 +387,7 @@ cd "$CHECKOUT" && sh features/cartographer/register.sh
         self.assertTrue((self.custom / ".cartographer-registration-pending").exists(), failed.stderr)
         self.assertNotEqual(self.shell(check).returncode, 0)
         self.env["LAYOUT_STATUS"] = "0"
-        for attempt in range(2):
+        for attempt in range(4):
             result = self.shell(script)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(self.shell(check).returncode, 0)
@@ -293,9 +395,38 @@ cd "$CHECKOUT" && sh features/cartographer/register.sh
                 main = self.custom / "main.cfg"
                 main.write_text(main.read_text().replace("[include k2_cartographer_touchscreen.cfg]", ""))
                 self.assertNotEqual(self.shell(check).returncode, 0)
+            elif attempt == 1:
+                # RC2 retained the Python module but lost its config and include.
+                (self.custom / "k2_prtouch_version_compat.cfg").unlink()
+                main.write_text(main.read_text().replace("[include k2_prtouch_version_compat.cfg]", ""))
+                self.assertNotEqual(self.shell(check).returncode, 0)
+            elif attempt == 2:
+                (klippy / "extras/k2_prtouch_version_compat.py").unlink()
+                self.assertNotEqual(self.shell(check).returncode, 0)
         self.assertEqual((self.custom / "overrides.cfg").read_bytes(), offsets)
         includes = (self.custom / "main.cfg").read_text().splitlines()
         self.assertEqual(includes.count("[include cartographer_macros.cfg]"), 1)
         self.assertEqual(includes.count("[include k2_cartographer_touchscreen.cfg]"), 1)
+        self.assertEqual(includes.count("[include k2_prtouch_version_compat.cfg]"), 1)
         self.assertEqual(includes[-1], "[include overrides.cfg]")
         self.assertEqual((self.cfg / "moonraker.conf").read_text().count("[include"), 1)
+        # A later OTA can drop the include even if the migration has a receipt.
+        state = self.base / "state"
+        state.mkdir()
+        self.env["MIGRATION_STATE_DIR"] = state.as_posix()
+        (state / "completed-migrations").write_text("cartographer-ota-preparation-v1\n")
+        check = """
+. installer/detect/features.sh
+. installer/menus/ota_review.sh
+ota_component_ready cartographer-registration
+"""
+        self.assertEqual(self.shell(check).returncode, 0)
+        compat = self.custom / "k2_prtouch_version_compat.cfg"
+        compat.unlink()
+        compat.write_text("# preserved\n[k2_prtouch_version_compat]\n")
+        main.write_text(main.read_text().replace("[include k2_prtouch_version_compat.cfg]", ""))
+        self.assertNotEqual(self.shell(check).returncode, 0)
+        retried = self.shell(script)
+        self.assertEqual(retried.returncode, 0, retried.stderr)
+        self.assertEqual(self.shell(check).returncode, 0)
+        self.assertEqual(compat.read_text(), "# preserved\n[k2_prtouch_version_compat]\n")

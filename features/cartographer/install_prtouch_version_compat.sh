@@ -15,15 +15,24 @@ if [ "${1:-}" = "--remove" ]; then
         ~/klipper/klippy/extras/__pycache__/k2_prtouch_version_compat.*.pyc
     echo "I: removed PR Touch version-reporting compatibility"
 else
-    if ! grep -q '^[[:space:]]*\[cartographer\][[:space:]]*$' \
-        ~/printer_data/config/custom/cartographer.cfg 2>/dev/null; then
+    if grep -q '^[[:space:]]*\[prtouch_v3\][[:space:]]*$' ~/printer_data/config/printer.cfg ||
+       ! grep -q '^[[:space:]]*\[cartographer\][[:space:]]*$' \
+        ~/printer_data/config/printer.cfg ~/printer_data/config/custom/cartographer.cfg 2>/dev/null; then
         echo "E: Cartographer configuration is not active; refusing compatibility install" >&2
         exit 1
     fi
 
-    ln -sfn ${SCRIPT_DIR}/k2_prtouch_version_compat.py \
+    # Keep operator-managed copies. A damaged or unrelated file needs review.
+    if [ -e "$COMPAT_CFG" ] && [ ! -L "$COMPAT_CFG" ]; then
+        grep -Fxq '[k2_prtouch_version_compat]' "$COMPAT_CFG" || {
+            echo "E: Review unrecognized configuration in $COMPAT_CFG" >&2
+            exit 1
+        }
+    else
+        ln -sfn "${SCRIPT_DIR}/k2_prtouch_version_compat.cfg" "$COMPAT_CFG"
+    fi
+    ln -sfn "${SCRIPT_DIR}/k2_prtouch_version_compat.py" \
         ~/klipper/klippy/extras/k2_prtouch_version_compat.py
-    ln -sfn ${SCRIPT_DIR}/k2_prtouch_version_compat.cfg "$COMPAT_CFG"
     python3 ${SCRIPT_DIR}/../../scripts/ensure_included.py \
         "$MAIN_CFG" k2_prtouch_version_compat.cfg
     rm -f ~/klipper/klippy/extras/k2_prtouch_version_compat.pyc \

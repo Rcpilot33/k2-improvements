@@ -96,10 +96,6 @@ else
         ~/printer_data/config/custom/main.cfg cartographer.cfg
 fi
 
-# Keep Creality's complete pre-file preparation path available after the real
-# PR Touch driver is removed. This only changes reported configuration status.
-sh "${SCRIPT_DIR}/install_prtouch_version_compat.sh" --no-restart
-
 # A standalone Cartographer install needs the same overrides seed as a full
 # install. Preserve existing settings, including the RC3 diagnostic section.
 ln -sf "${SCRIPT_DIR}/carto_chip_id.py" ~/klipper/klippy/extras/carto_chip_id.py

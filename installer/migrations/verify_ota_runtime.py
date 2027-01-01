@@ -19,6 +19,15 @@ OPTION_COMMANDS = {
 }
 
 
+def verify_preparation(request=query):
+    status = request("/printer/objects/query?k2_prtouch_version_compat")["status"]
+    compat = status.get("k2_prtouch_version_compat") or {}
+    if (any(compat.get(key) is not True
+            for key in ("installed", "reported", "config_reported", "object_registered"))
+            or compat.get("native_section") is not False or compat.get("driver_loaded") is not False):
+        raise ValueError("Cartographer print preparation is unavailable. Check k2_prtouch_version_compat.")
+
+
 def verify(setup, options=(), request=query):
     if request("/printer/info").get("state") != "ready":
         raise ValueError("Klipper has not reached Ready")
@@ -43,10 +52,14 @@ def verify(setup, options=(), request=query):
         if (status.get("k2_cartographer_touchscreen", {}).get("installed") is not True
                 or status.get("probe", {}).get("z_offset") is None):
             raise ValueError("Cartographer touchscreen live Z offset is unavailable. Check the active include and Klipper log.")
+        verify_preparation(request)
 
 
 if __name__ == "__main__":
     try:
-        verify(sys.argv[1], sys.argv[2:])
+        if sys.argv[1] == "--preparation":
+            verify_preparation()
+        else:
+            verify(sys.argv[1], sys.argv[2:])
     except (OSError, KeyError, ValueError, TypeError) as error:
         sys.exit("Verification pending: {}".format(error))

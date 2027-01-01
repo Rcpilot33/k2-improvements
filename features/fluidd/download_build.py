@@ -97,15 +97,24 @@ def download(build, destination):
     print('I: verified Fluidd ZIP SHA256')
 
 
+def compatible_ui_version(version):
+    # A newer K2 revision can survive an OTA that erased the bridge and
+    # updater config. Keep it without accepting arbitrary prereleases or
+    # relaxing the numeric-only pin for new downloads.
+    revision = re.fullmatch(r'(v?\d+\.\d+\.\d+)-k2\.[1-9]\d*', version)
+    if revision:
+        return version_tuple(revision[1]) > version_tuple(STABLE_BUILD['version'])
+    return version_tuple(version) >= version_tuple(STABLE_BUILD['minimum'])
+
+
 def check_installed(build, root):
     try:
         if build is None:
-            # Capability markers are shared by test and stable builds. Keep a
-            # compatible stable UI, but replace prereleases when leaving tests.
+            # The update action also checks all three K2 capabilities.
             version = (Path(root) / '.version').read_text().strip()
             release = json.loads((Path(root) / 'release_info.json').read_text())
             return (isinstance(release, dict)
-                    and version_tuple(version) >= version_tuple(STABLE_BUILD['minimum'])
+                    and compatible_ui_version(version)
                     and release.get('version') == version
                     and release.get('project_owner') == 'Rcpilot33'
                     and release.get('project_name') == 'fluidd')
