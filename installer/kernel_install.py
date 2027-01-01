@@ -1,9 +1,11 @@
-"""Offline, fixed-image writer for the K2 Plus inactive bootB partition only."""
+"""Offline, fixed-image writer for the K2 Plus inactive boot partition."""
 import hashlib
 import os
 from pathlib import Path
 import stat
 import tempfile
+
+from kernel_progress import MIB, report, track_blocks
 
 
 UDISK = Path('/mnt/UDISK')
@@ -13,7 +15,13 @@ IMAGE_HASH = '49e5906d2c11e31e7cd8ec0200ba570ca0d23ffaf28bef96bc47fdbaf5dc8e33'
 PREVIOUS = '4c45f5b5fea01d63415c2bed45c5d743dc383ba8442ec77184c8130d58e8e17d'
 SIZE = 16 * 1024 * 1024
 DEVICE = Path('/dev/mmcblk0p5')
-SYS = Path('/sys/class/block/mmcblk0p5')
+DUAL_HASH = '19a475eeb28747badb00b7ee17b34bb40b70ab97b71f0a3a430415a9a1bd36ee'
+DUAL_SIZE = 5392384
+DUAL_PADDED = 'a7599527bb1ddb26d850293897b883131f5d63cad8a24b64c2043fc56b824353'
+BLOCK = Path('/sys/class/block')
+START = {4: 94208, 5: 126976, 6: 159744, 7: 774144}
+SIZES = {4: SIZE, 5: SIZE, 6: 300 * MIB, 7: 300 * MIB}
+SLOTS = {'A': (4, 6), 'B': (5, 7)}
 
 
 def sha(data):
@@ -29,10 +37,14 @@ def read_file(path, size):
 
 
 def load_image(expected):
-    if not IMAGE.exists():
-        raise RuntimeError('Copy the verified 8 ms image to %s and try again.' % IMAGE)
-    data = read_file(IMAGE, IMAGE_SIZE)
-    if sha(data) != IMAGE_HASH:
+    if expected == DUAL_PADDED:
+        path, size, fingerprint = UDISK / 'k2-plus-dual-8ms.img', DUAL_SIZE, DUAL_HASH
+    else:
+        path, size, fingerprint = IMAGE, IMAGE_SIZE, IMAGE_HASH
+    if not path.exists():
+        raise RuntimeError('Copy the verified 8 ms image to %s and try again.' % path)
+    data = read_file(path, size)
+    if sha(data) != fingerprint:
         raise RuntimeError('Custom kernel image SHA-256 mismatch.')
     image = data.ljust(SIZE, b'\0')
     if sha(image) != expected:
@@ -40,15 +52,23 @@ def load_image(expected):
     return image
 
 
-def check_storage():
+def check_storage(target):
     mounts = [row.split() for row in Path('/proc/self/mountinfo').read_text().splitlines()]
-    if [r[2] for r in mounts if r[4] == str(UDISK)] != ['179:14']:
+    # Extended MMC partitions may have a dynamically assigned major/minor.
+    shared = BLOCK / 'mmcblk0p14'
+    dev = (shared / 'dev').read_text().strip()
+    if (int((shared / 'partition').read_text()) != 14 or
+            [(r[2], r[3]) for r in mounts if r[4] == str(UDISK)] != [(dev, '/')]):
         raise RuntimeError('Shared UDISK is not mounted on p14.')
-    if ((SYS / 'start').read_text().strip() != '126976'
-            or int((SYS / 'size').read_text()) * 512 != SIZE
-            or (SYS / 'dev').read_text().strip() != '179:5'
-            or any((SYS / 'holders').iterdir()) or any(r[2] == '179:5' for r in mounts)):
-        raise RuntimeError('Unexpected or busy bootB partition.')
+    for n in START:
+        node = BLOCK / ('mmcblk0p%d' % n)
+        if (int((node / 'start').read_text()) != START[n]
+                or int((node / 'size').read_text()) * 512 != SIZES[n]
+                or (node / 'dev').read_text().strip() != '179:%d' % n):
+            raise RuntimeError('Unexpected layout on p%d.' % n)
+        if n in SLOTS[target] and (any((node / 'holders').iterdir())
+                                   or any(r[2] == '179:%d' % n for r in mounts)):
+            raise RuntimeError('Busy destination p%d.' % n)
 
 
 def store_once(path, data, mode):
@@ -57,7 +77,15 @@ def store_once(path, data, mode):
         with tempfile.NamedTemporaryFile(dir=str(path.parent), prefix='.k2-stage-', delete=False) as f:
             tmp = Path(f.name)
             try:
-                f.write(data)
+                if len(data) >= MIB:
+                    view = memoryview(data)
+                    blocks = (view[i:i + MIB] for i in range(0, len(view), MIB))
+                    for block in track_blocks('Backup boot image', len(view), blocks):
+                        if f.write(block) != len(block):
+                            raise RuntimeError('Short boot backup write.')
+                    report('  Flushing backup to UDISK...')
+                else:
+                    f.write(data)
                 f.flush()
                 os.fchmod(f.fileno(), mode)
                 os.fsync(f.fileno())
@@ -69,6 +97,8 @@ def store_once(path, data, mode):
         os.fsync(directory)
     finally:
         os.close(directory)
+    if len(data) >= MIB:
+        report('  Checking backup against the original boot image...')
     if read_file(path, len(data)) != data:
         raise RuntimeError('Existing file differs or readback failed for %s' % path)
 
@@ -76,38 +106,52 @@ def store_once(path, data, mode):
 def write_checked(device, data):
     device.seek(0)
     if device.write(data) != SIZE:
-        raise RuntimeError('Short bootB write.')
+        raise RuntimeError('Short boot write.')
+    report('  Flushing boot image to storage...')
     device.flush()
     os.fsync(device.fileno())
+    report('  Checking boot image readback...')
     device.seek(0)
     if device.read(SIZE) != data:
-        raise RuntimeError('BootB readback mismatch.')
+        raise RuntimeError('Boot readback mismatch.')
 
 
-def replace(device, prior_hash, image, recheck):
+def replace(device, prior_hash, image, recheck, target='B'):
     device.seek(0)
     original = device.read(SIZE)
     if len(original) != SIZE or sha(original) != prior_hash or len(image) != SIZE:
-        raise RuntimeError('BootB changed. Check the images again.')
-    backup = UDISK / ('k2-bootB-%s.img' % prior_hash)
+        raise RuntimeError('Boot image changed. Check the images again.')
+    backup = UDISK / ('k2-boot%s-%s.img' % (target, prior_hash))
     store_once(backup, original, 0o600)
-    print('  Original bootB verified at %s' % backup)
+    print('  Original boot image verified at %s' % backup)
     recheck()
     try:
+        report('  Writing the custom kernel to slot %s...' % target)
         write_checked(device, image)
     except BaseException:
         try:
+            report('  Write or verification interrupted. Restoring the original boot image...')
             write_checked(device, original)
         except BaseException as exc:
-            raise RuntimeError('BootB restore failed. Stay on A. Preserve %s for recovery.' % backup) from exc
-        raise RuntimeError('Installation interrupted. Original bootB restored and verified.')
+            raise RuntimeError('Boot restore failed. Stay on the running slot. Preserve %s for recovery.' % backup) from exc
+        raise RuntimeError('Installation interrupted. Original boot image restored and verified.')
 
 
-def flash(prior_hash, image, recheck):
-    check_storage()
-    flags = os.O_RDWR | os.O_EXCL | os.O_NOFOLLOW
-    with os.fdopen(os.open(DEVICE, flags), 'r+b', buffering=0) as device:
+def open_partition(n, writable=False):
+    path = DEVICE if n == 5 else Path('/dev/mmcblk0p%d' % n)
+    flags = os.O_RDWR | os.O_EXCL if writable else os.O_RDONLY
+    device = os.fdopen(os.open(path, flags | os.O_NOFOLLOW), 'r+b' if writable else 'rb', buffering=0)
+    try:
         node = os.fstat(device.fileno())
-        if not stat.S_ISBLK(node.st_mode) or node.st_rdev != os.makedev(179, 5):
-            raise RuntimeError('Wrong bootB device.')
-        replace(device, prior_hash, image, recheck)
+        if not stat.S_ISBLK(node.st_mode) or node.st_rdev != os.makedev(179, n):
+            raise RuntimeError('Wrong block device for p%d.' % n)
+        return device
+    except BaseException:
+        device.close()
+        raise
+
+
+def flash(prior_hash, image, recheck, target):
+    check_storage(target)
+    with open_partition(SLOTS[target][0], True) as device:
+        replace(device, prior_hash, image, recheck, target)

@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -IBS
-"""F008 1.1.8.0 Cartographer launcher. Bound to the local probe at installation."""
+"""F008 Cartographer launcher. Bound to the local probe at installation."""
 import glob
 import gzip
 import hashlib
@@ -11,7 +11,9 @@ import time
 
 BIN = '/mnt/UDISK/bin/'
 LINK = BIN + 'usb_bridge_new'
-SELF = BIN + 'k2-kernel-probe'
+CUSTOM_ROOT = '7'
+DUAL = False
+SELF = BIN + ('k2-kernel-dual-p' + CUSTOM_ROOT if DUAL else 'k2-kernel-probe')
 ORIGINAL = '/mnt/UDISK/root/k2-improvements/features/cartographer/usb_bridge_new'
 ALIAS = '/dev/cartographer'
 UPDATER = '/rom/usr/bin/upgrade-server'
@@ -27,9 +29,13 @@ FINGERPRINTS = {
     '/etc/init.d/cartographer': '3ab041ac7cb0b85d5c956f8fda430c29632a30e8e22d9e233474da1be740368a',
 }
 BUILDS = {
-    '6': ('cf161844e5a0e1fdc8ebcccefa8fa411d2742cff6b3bc4786c91c19b3300a763',
+    'stock': ('cf161844e5a0e1fdc8ebcccefa8fa411d2742cff6b3bc4786c91c19b3300a763',
           'ed335cade2190519469c2cc005518edb6ff4be756b6676b0d4fd3e9a35ea3b34'),
-    '7': ('2369a367cc002e20ad51b1ed23bb121d0afebbd979f661bbcfee2a96f9103753',
+    'stock182': ('64f0b215f9646756c923b52733618b41a22341497ae2a2b9d7cf97b5a184ced2',
+                 'ed335cade2190519469c2cc005518edb6ff4be756b6676b0d4fd3e9a35ea3b34'),
+    'dual': ('5c0ffb3aa9f9326a9177ccf9af9cf188a1cca639e4d84e988b6f71531015f79d',
+             '4cad2dec0bf7f36cef168940429e3063a52a172621f8954d113daff190e2dc48'),
+    'custom': ('2369a367cc002e20ad51b1ed23bb121d0afebbd979f661bbcfee2a96f9103753',
           '4cad2dec0bf7f36cef168940429e3063a52a172621f8954d113daff190e2dc48')
 }
 
@@ -52,7 +58,7 @@ def digest(path, opener=open):
     return h.hexdigest()
 
 
-def identify(fingerprints=FINGERPRINTS):
+def identify(fingerprints=FINGERPRINTS, custom_root=CUSTOM_ROOT, dual=DUAL):
     model = subprocess.check_output(['/usr/bin/get_sn_mac.sh', 'model'], timeout=5)
     require(model.strip() == b'F008', 'model')
     mount = [r.split()[2] for r in text('/proc/self/mountinfo').splitlines()
@@ -62,7 +68,11 @@ def identify(fingerprints=FINGERPRINTS):
     for path in ('/proc/cmdline', '/proc/device-tree/chosen/bootargs'):
         roots = [s for s in text(path).split() if s.startswith('root=')]
         require(roots == ['root=/dev/mmcblk0p' + p], 'root mismatch')
-    require((digest('/sys/kernel/notes'), digest('/proc/config.gz', gzip.open)) == BUILDS[p],
+    if p == custom_root:
+        allowed = [BUILDS['dual' if dual else 'custom']]
+    else:
+        allowed = [BUILDS['stock'], BUILDS['stock182']] if dual else [BUILDS['stock']]
+    require((digest('/sys/kernel/notes'), digest('/proc/config.gz', gzip.open)) in allowed,
             'running kernel mismatch')
     for path, expected in fingerprints.items():
         require(digest(path) == expected, 'installation mismatch ' + path)
@@ -83,10 +93,10 @@ def exclusive():
 def choose(p):
     exclusive()
     ports = glob.glob(TTY + 'ttyACM*')
-    if p == '6':
+    require(p in ('6', '7'), 'unsupported partition')
+    if p != CUSTOM_ROOT:
         require(not ports and not os.path.lexists(ALIAS), 'stock probe conflict')
         return ORIGINAL
-    require(p == '7', 'unsupported partition')
     require(len(ports) <= 1, 'ambiguous ACM devices')
     if not ports or not os.path.exists(PROBE + '/idProduct'):
         return None
@@ -130,7 +140,7 @@ def launch():
     selected()
     require(choose(p) == dest, 'route changed')
     if dest == ORIGINAL:
-        tmp = LINK + '.p7-return'
+        tmp = LINK + '.p' + CUSTOM_ROOT + '-return'
         os.symlink(ORIGINAL, tmp)
         try:
             selected()

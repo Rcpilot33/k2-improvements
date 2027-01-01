@@ -129,6 +129,9 @@ restart_moonraker_and_wait() {
             return 1
         fi
         count=$((count + 1))
+        if [ "$((count % 5))" -eq 0 ]; then
+            printf 'I: Waiting for Moonraker (check %s of 60)\n' "$count"
+        fi
         sleep 1
     done
 }

@@ -443,6 +443,8 @@ migration_apply_components "$MIGRATION_STATE_DIR/plan"
         failed = self.shell(script, RETRY="no")
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("repair fluidd", failed.stdout)
+        self.assertIn("[3/5] Refreshing Fluidd", failed.stdout)
+        self.assertNotIn("[4/5]", failed.stdout)
         self.assertNotIn("repair screws_tilt_adjust", failed.stdout)
         self.assertNotIn("restart ", failed.stdout)
         self.assertNotIn("current ", failed.stdout)
@@ -451,6 +453,9 @@ migration_apply_components "$MIGRATION_STATE_DIR/plan"
         self.assertEqual(retry.returncode, 0, retry.stderr)
         self.assertLess(retry.stdout.index("repair macros"), retry.stdout.index("Final protected restart"))
         self.assertEqual(retry.stdout.count("klippy_code_restart.sh"), 1)
+        self.assertIn("[5/5] Refreshing Macros", retry.stdout)
+        self.assertIn("[1/5] Checking Improved Init", retry.stdout)
+        self.assertIn("[5/5] Checking Macros", retry.stdout)
         self.assertIn("current fluidd", retry.stdout)
         self.assertFalse(pending.exists())
 

@@ -8,7 +8,59 @@ import unittest
 from unittest.mock import patch
 
 import kernel_install as w
+import kernel_progress as progress
 import kernel_slots as k
+
+
+class ProgressTests(unittest.TestCase):
+    def test_root_hash_and_log_milestones_are_separate_from_menu_output(self):
+        data = bytes(range(256)) * 1200
+        result, log = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(result), contextlib.redirect_stderr(log), \
+                patch.object(k, 'MIB', 1024), patch.object(progress, 'MIB', 1024):
+            for n in (6, 7):
+                self.assertEqual(k.digest(k.part(n), lambda *_: io.BytesIO(data)), w.sha(data))
+        self.assertEqual(result.getvalue(), '')
+        self.assertIn('Reading root A (p6)', log.getvalue())
+        self.assertIn('Reading root B (p7)', log.getvalue())
+        self.assertNotIn('\r', log.getvalue())
+        self.assertEqual(log.getvalue().count('100%  300/300 MiB'), 2)
+
+    def test_terminal_updates_in_place_after_consumption_and_throttles(self):
+        console = io.StringIO()
+        console.isatty = lambda: True
+        with contextlib.redirect_stderr(console), patch.object(
+                progress.time, 'monotonic', side_effect=[0, .05, .5, .55, .6, 1]):
+            blocks = progress.track_blocks('Copy', 4 * progress.MIB, [bytes(progress.MIB)] * 4)
+            next(blocks)
+            self.assertNotIn('25%', console.getvalue())
+            self.assertEqual(len(list(blocks)), 3)
+        lines = console.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertIn('50%    2/4 MiB', lines[1])
+        self.assertTrue(console.getvalue().endswith('100%    4/4 MiB  1s\n'))
+        self.assertEqual(console.getvalue().count('\r'), 2)
+
+    def test_truncated_or_oversized_stream_never_reports_completion(self):
+        for blocks in ([b'a'], [b'ab', b'c']):
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log), self.assertRaises(RuntimeError):
+                list(progress.track_blocks('Copy', 2, blocks))
+            self.assertNotIn('100%', log.getvalue())
+
+    def test_backup_handles_ssh_output_failure_and_existing_backup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'boot.img'
+            data = bytes(progress.MIB * 2)
+            with patch.object(progress.sys, 'stderr') as output:
+                output.write.side_effect = BrokenPipeError()
+                w.store_once(path, data, 0o600)
+            self.assertEqual(path.read_bytes(), data)
+            log = io.StringIO()
+            with contextlib.redirect_stderr(log):
+                w.store_once(path, data, 0o600)
+            self.assertNotIn('Flushing backup', log.getvalue())
+            self.assertIn('Checking backup', log.getvalue())
 
 
 class WriterTests(unittest.TestCase):
@@ -80,8 +132,8 @@ class WriterTests(unittest.TestCase):
             self.update(lambda: self.reject())
         self.assertEqual(self.contents(), self.old)
         with patch.object(w, 'check_storage'), patch.object(w, 'DEVICE', self.backup):
-            with self.assertRaisesRegex(RuntimeError, 'Wrong bootB'):
-                w.flash(self.hash, self.new, lambda: None)
+            with self.assertRaisesRegex(RuntimeError, 'Wrong block device'):
+                w.flash(self.hash, self.new, lambda: None, 'B')
         self.assertEqual(self.backup.read_bytes(), self.old)
 
     def reject(self):
@@ -125,6 +177,16 @@ class WriterTests(unittest.TestCase):
             compile(source, 'probe', 'exec')
             w.store_once(route, source, 0o755)
             k.check_launcher()
+            for slot, root in [('A', '6'), ('B', '7')]:
+                with patch.dict(k.DUAL_ROUTES, {slot: self.base / ('probe-' + root)}):
+                    dual = k.launcher_image(slot, k.DUAL)
+                    namespace = {'__name__': 'fixture'}
+                    exec(compile(dual, 'launcher', 'exec'), namespace)
+                    self.assertEqual(namespace['CUSTOM_ROOT'], root)
+                    self.assertTrue(namespace['DUAL'])
+                    self.assertEqual(namespace['SELF'], str(k.BIN / ('k2-kernel-dual-p' + root)))
+                    w.store_once(k.DUAL_ROUTES[slot], dual, 0o755)
+                    k.check_launcher(slot, k.DUAL)
             (self.base / 'serial').write_text('different\n')
             with self.assertRaisesRegex(RuntimeError, 'mismatch'):
                 k.check_launcher()

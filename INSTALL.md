@@ -600,17 +600,21 @@ New installations include the menu. Existing installations get it through
 **Update installer / apply updates**. Neither path installs a kernel,
 selects a slot or enables an extra. The K2 Pro menu is unchanged.
 
-**Switching works without a custom kernel.** This experimental version
-recognizes two matching stock K2 Plus 1.1.8.0 images, or stock A paired
-with the tested 8 ms custom B. Both root filesystems must match the
-verified 1.1.8.0 image. Unknown images, mixed firmware versions, unfamiliar
-boot settings or a pending update block switching. Two stock slots keep
-the existing probe setup, including No-Carto. Only custom B needs the
-native Cartographer launcher. A verified image does not guarantee startup.
+**Switching works without a custom kernel.** Both slots must have the same
+verified firmware filesystems. The installer checks the entire boot and
+root images of A (p4 and p6) and B (p5 and p7) against known K2 Plus
+images. A mixed pair after an update is expected. Switching stays blocked
+until the firmware matches. Two matching stock slots work with No-Carto.
+Custom kernels require the supported Cartographer setup.
+
+During slot checks, each root filesystem has a progress bar showing MiB read
+and elapsed seconds. At 100% the read is complete. Wait for the checksum
+result before taking any action. Image backup, storage flush and readback
+are separate steps. Keep power connected throughout.
 
 **3. Check for kernel updates** refreshes the indicator beside option 1.
-It reads bootB (p5) even when A is running. For the current custom image it
-checks the selected K2 Improvements branch on GitHub for compatible release
+It reads both boot images and verifies the custom filesystem for a
+dual-slot build. For a current custom image, it checks the selected K2 Improvements branch on GitHub for compatible release
 metadata. It never downloads an image, changes slots or restarts the printer.
 The result lasts for this visit to the kernel menu. Reopening the menu or
 changing installer revision or firmware requires a fresh check.
@@ -618,9 +622,10 @@ changing installer revision or firmware requires a fresh check.
 | Option 1 status | Meaning |
 |---|---|
 | NOT CHECKED | No result yet, or the firmware or image could not be identified. |
-| INSTALLED | B matches the custom image supported by this installer. An offline warning means the remote release could not be confirmed. |
-| NOT INSTALLED | B contains the recognized stock kernel. |
-| UPDATE AVAILABLE | B contains a recognized older custom build. If prompted, update the installer through main menu 6 and check again. |
+| INSTALLED | A slot matches the custom image supported by this installer. An offline warning means the remote release could not be confirmed. |
+| NOT INSTALLED | Both kernels are recognized stock images. |
+| UPDATE AVAILABLE | A slot contains an older custom build. If prompted, update the installer through main menu 6 and check again. |
+| SYNC REQUIRED | The dual-slot kernel matches but its filesystem differs. Use option 1 after reviewing the fallback. |
 
 #### Switching kernels
 
@@ -642,51 +647,53 @@ cycle manually when ready. A Klipper restart leaves the Linux kernel running.
 
 #### Optional custom kernel installation
 
-Only use this on the qualified K2 Plus 1.1.8.0 setup with Cartographer V4
-6.2.0 on the tested nozzle USB port. Start on stock A with A saved. Keep
-the printer idle, cool, unhomed and powered throughout. This path has
-been tested offline with a simulated boot partition.
+Start on the **stock** slot you intend to keep. Confirm it is the saved
+default, the printer is cool, idle and unhomed, and Cartographer V4 6.2.0
+is working on the tested nozzle USB port. This is experimental. The dual-slot
+build and copy procedure have only been tested offline.
 
-1. Copy the separately supplied `k2-plus-1.1.8.0-8ms.img` to
-   `/mnt/UDISK/`. Its SHA-256 must be
-   `49e5906d2c11e31e7cd8ec0200ba570ca0d23ffaf28bef96bc47fdbaf5dc8e33`.
-2. Choose **1. Install or update custom kernel**. Confirm with
-   `INSTALL B` only after reviewing the checks. The installer stages the
-   launcher, verifies a backup of the existing boot image at
-   `/mnt/UDISK/k2-bootB-<sha256>.img`, then writes and reads back p5.
-   Stock A, both root filesystems, the current probe link and saved boot
-   selection stay unchanged. An already verified installation skips the write.
-3. On a write or readback error the installer attempts to restore and verify
-   the original p5. Power loss can prevent recovery. If interrupted, stay on
-   A and preserve the backup. Do not select B until verification passes.
-4. To use the new kernel, choose **2. Switch kernels** and follow the
-   boot checks above. Switching back to A leaves the B image in place.
+1. Choose **1. Install or update custom kernel**. Stock A targets B. Stock B
+   targets A. The original `k2-plus-1.1.8.0-8ms.img` is restricted to B on
+   1.1.8.0 because it only waits for p7. The separate `k2-plus-dual-8ms.img`
+   candidate handles p6 and p7 on 1.1.8.0 and 1.1.8.2. When an image is
+   required, put the named file in `/mnt/UDISK/`. The installer checks its
+   exact length, file hash and padded partition hash before making changes.
+   The dual-slot candidate file SHA-256 is
+   `19a475eeb28747badb00b7ee17b34bb40b70ab97b71f0a3a430415a9a1bd36ee`.
+2. Review the source, destination and proposed writes. Type `INSTALL A`
+   or `INSTALL B` for the **destination**. Press Enter to cancel. Copying
+   replaces the older fallback. Keep power connected and the printer idle.
+3. For different firmware, the installer ensures both boot settings copies
+   select the running stock slot with factory fastboot. It backs up changed
+   partitions on UDISK and verifies each backup before writing. It copies
+   the stock root filesystem to the other slot, verifies readback, and
+   writes the custom boot image only if needed. A matching custom kernel
+   stays in place even when the root needs copying. Matching roots skip
+   the copy. A fully matching setup skips both writes.
+4. If a write fails, the installer attempts to restore the original images.
+   Power loss can interrupt recovery. Keep the running slot selected and
+   preserve the UDISK backups. Unknown or damaged images block selection.
+5. After verification the stock slot is still selected. Use **2. Switch
+   kernels** separately when ready.
 
 #### Creality firmware changes
 
-**Advanced diagnostics → 4. Check firmware update destination** reports the
-behavior of the recognized local updater. It cannot control updates launched
-elsewhere. Direct updates from custom B would replace recovery slot A and
-remain unverified. To save settings separately, use **Advanced diagnostics →
-5. Save current setup before a firmware change**.
-
-Choose **4. Prepare for Creality firmware update** in the kernel menu.
-
-- On B, the menu offers to switch to stock A and reboot Linux. After startup,
-  verify A, then run **4. Prepare for Creality firmware update** again.
-- On A, the installer checks the setup and saves the existing settings.
-  When prompted, type `PREPARE A` to restore the factory fastboot handler
-  and select A in both settings copies. The installer verifies each save
-  and can resume after a partial preparation when both records remain valid.
-  This preparation has been tested on copies of the settings only.
-
-Select firmware using the printer or USB. Check compatibility with the exact
-package before proceeding. The menu leaves Creality firmware installation
-to the printer. Downgrades remain unverified. A Creality update from A can
-overwrite custom B, including its root filesystem. After any firmware change,
-use **Advanced diagnostics → 6. Review setup and restore saved settings**
-and verify the new installation.
-Do not assume the previous custom kernel still works with the new firmware.
+1. Use **4. Prepare for Creality firmware update** from the running slot,
+   stock or custom. It backs up K2 Improvements settings, verifies both
+   pairs and prepares the current slot. If prompted, confirm `PREPARE A`
+   or `PREPARE B` for the **current** slot. It does not switch or reboot.
+2. Choose the firmware on the printer or USB. The reviewed local updater
+   targets the opposite slot and can replace the shared bootloader. An update
+   from custom can overwrite the only stock copy. The previous custom slot
+   may survive, but boot settings, probe routing and other files are shared.
+   Automatic rollback is unavailable. Direct updates from custom, individual
+   packages and downgrades need supervised testing.
+3. After the update, run **Update installer / apply updates → Review installed
+   setup and firmware change**. Validate the restored setup on the new stock
+   firmware. Ordinary OTA recovery leaves the other slot alone.
+4. Only if you want a custom kernel, run **1. Install or update custom kernel**
+   again, even if the old custom boot image survived. This is the step that
+   brings the other filesystem up to the same firmware release.
 
 ### Recover after a firmware OTA
 
@@ -707,6 +714,9 @@ the setup inventory and the following files from `config/custom/` when present:
 `plate-workflow-slicers.json`, and `kamp_settings.cfg`.
 
 During recovery, the review compares those files before component repairs.
+The installer numbers repairs and verification checks separately. Long
+restarts report which service or controller is still starting every five
+checks. Wait for the final verification before using the printer.
 For each difference, choose **y** to restore the saved file, **k** to keep the
 current state, or **Enter** to return and review later. Accepted restores take
 effect with a protected restart. Recovery keeps the pre-OTA archive. An explicit

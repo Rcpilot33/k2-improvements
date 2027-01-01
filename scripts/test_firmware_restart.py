@@ -51,7 +51,7 @@ class MoonrakerStub(BaseHTTPRequestHandler):
 
 
 class ProtectedRestartTests(unittest.TestCase):
-    def run_sequence(self, sequence, *, success=False, host_reload=True):
+    def run_sequence(self, sequence, *, success=False, host_reload=True, motor_timeout=4):
         with tempfile.TemporaryDirectory() as temp, HTTPServer(("127.0.0.1", 0), MoonrakerStub) as server:
             sleep = Path(temp, "sleep")
             sleep.write_bytes(b"#!/bin/sh\nexit 0\n")
@@ -60,7 +60,7 @@ class ProtectedRestartTests(unittest.TestCase):
                        MOONRAKER_URL="http://127.0.0.1:%d" % server.server_port,
                        K2_CURL="curl", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
                        K2_WAIT_FOR_KLIPPY_STARTUP=str(int(host_reload)),
-                       K2_FIRMWARE_RESTART_ATTEMPTS="1", K2_MOTOR_READY_TIMEOUT="4",
+                       K2_FIRMWARE_RESTART_ATTEMPTS="1", K2_MOTOR_READY_TIMEOUT=str(motor_timeout),
                        K2_DEFER_FIRMWARE_RESTART="0")
             server.calls = []
             server.responses = list(sequence)
@@ -77,6 +77,16 @@ class ProtectedRestartTests(unittest.TestCase):
         self.assertEqual(server.calls, expected, run.stdout)
         self.assertEqual(run.returncode, 0 if success else 1, run.stdout)
         return run.stdout
+
+    def test_long_waits_show_progress_without_extra_requests_or_resets(self):
+        starting = (INFO, 200, {"result": {"state": "startup"}})
+        output = self.run_sequence(
+            [starting] * 5 + [READY, motor(True), job("standby"), ACCEPTED] +
+            [starting] * 5 + [READY] + [motor(False)] * 5 + [motor(True), READY],
+            success=True, motor_timeout=6)
+        self.assertIn("Waiting for Klippy and the K2 motor controller (check 5 of 6)", output)
+        self.assertIn("Waiting for Klipper after firmware reset (check 5 of 60)", output)
+        self.assertIn("Waiting for K2 motor initialization (check 5 of 6)", output)
 
     def test_transient_fault_clears_before_first_reset(self):
         # The initial fault arrives on the very last startup poll.

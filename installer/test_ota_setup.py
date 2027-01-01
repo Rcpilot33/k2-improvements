@@ -30,6 +30,21 @@ class PreservedSetupTests(unittest.TestCase):
         return subprocess.run([BASH, "-c", script], cwd=ROOT, env=self.env,
                               input=stdin, capture_output=True, text=True, timeout=30)
 
+    def test_delayed_moonraker_reports_progress_without_a_second_restart(self):
+        common = (ROOT / "installer/lib/common.sh").read_text()
+        fixture = self.base / "common.sh"
+        fixture.write_bytes(common.replace("/etc/init.d/moonraker restart", "echo restarting").encode())
+        result = self.shell("""
+. "$PRINTER_CFG_DIR/../../common.sh"
+sleep() { :; }
+checks=0
+nc() { checks=$((checks + 1)); [ "$checks" -gt 6 ]; }
+restart_moonraker_and_wait
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "restarting", "I: Waiting for Moonraker (check 5 of 60)"])
+
     def test_install_log_shows_error_and_retains_status_and_input(self):
         result = self.shell("""
 . installer/lib/common.sh

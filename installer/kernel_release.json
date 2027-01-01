@@ -2,6 +2,11 @@
   "model": "F008",
   "firmware": "1.1.8.0",
   "boot_b_sha256": "dd004df0080045fb79c005e25616dfecb0393b65afb8843a9bdf45292947cc9b",
+  "dual": {
+    "firmware": ["1.1.8.0", "1.1.8.2"],
+    "boot_sha256": "a7599527bb1ddb26d850293897b883131f5d63cad8a24b64c2043fc56b824353",
+    "replaces": []
+  },
   "replaces": [
     "4c45f5b5fea01d63415c2bed45c5d743dc383ba8442ec77184c8130d58e8e17d"
   ]

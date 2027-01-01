@@ -321,6 +321,7 @@ ota_review() (
             *) return 1 ;;
         esac
     fi
+    info 'Checking installed components against the saved setup...'
     missing=$(ota_scan "$setup" "$options")
     if [ "$setup" = cartographer ] && ! has_cartographer_configuration; then
         warn "Restore the saved Cartographer configuration from backup before repairing these components: $missing"
@@ -376,6 +377,7 @@ ota_review() (
             fi
         fi
         if [ "$repair_nozzle_usb" = 1 ] && ! ota_component_ready nozzle-usb-cartographer; then
+            info 'Checking Cartographer wiring and restoring nozzle USB protection...'
             # The hardware installer checks live print status. Recover Moonraker
             # and Klipper first when they were part of the automatic repairs.
             K2_DEFER_FIRMWARE_RESTART=0 sh "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/install.sh" --ota-repair || {
@@ -396,6 +398,7 @@ ota_review() (
         migration_require_idle && K2_DEFER_FIRMWARE_RESTART=0 sh "$INSTALLER_DIR/scripts/firmware_restart.sh" || return 1
         rm -f "$MIGRATION_STATE_DIR/settings-restart-pending" || return 1
     fi
+    info 'Final checks: installed components, Klipper, Moonraker and Fluidd...'
     ota_verify_setup "$setup" "$options" || return 1
     info "Verified $setup on firmware $fw. Saved the installed options."
 )

@@ -5,7 +5,7 @@ kernel_action() {
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || return 1
     probe_mode=cartographer
     case "$1" in
-        install|switch|return-for-ota|A|B|verify|prepare-check|prepare)
+        install|switch|A|B|verify|prepare-check|prepare)
             if ! is_cartographer; then
                 if [ "$1" = install ] || has_cartographer_configuration; then
                     warn 'This action requires a complete Cartographer setup.'
@@ -27,24 +27,14 @@ kernel_header() {
 }
 
 kernel_prepare_firmware() {
-    local slot
-    slot=$(kernel_action preparation-slot) || {
-        [ "$?" -eq 75 ] || warn 'Check the current and next boot selections before preparing firmware.'
+    printf '\n  Save your K2 Improvements settings and prepare the running slot.\n'
+    printf '  Choose Creality firmware on the printer or via USB after preparation.\n'
+    if kernel_action prepare-check && run_logged_install ota-backup ota_save_before_update; then
+        kernel_action prepare
+    else
+        warn 'Preparation stopped. No boot settings changed.'
         return 1
-    }
-    case "$slot" in
-        B) kernel_action return-for-ota ;;
-        A)
-            printf '\n  This saves your K2 Improvements settings and prepares stock A.\n'
-            printf '  Choose Creality firmware on the printer or via USB after preparation.\n'
-            if kernel_action prepare-check && run_logged_install ota-backup ota_save_before_update; then
-                kernel_action prepare
-            else
-                warn 'Preparation stopped. No boot settings changed.'
-                return 1
-            fi ;;
-        *) warn 'Unknown boot selection. Preparation stopped.'; return 1 ;;
-    esac
+    fi
 }
 
 menu_kernel_diagnostics() {
@@ -100,21 +90,24 @@ menu_kernel() {
             installed|installed_offline)
                 indicator="$(state_installed)"
                 if [ "$result" = installed_offline ]; then
-                    note='B matches this installer. Could not verify the latest compatible release.'
+                    note='Custom kernel matches this installer. Could not verify the latest compatible release.'
                 fi ;;
             not_installed) indicator="$(state_not_installed)" ;;
+            sync_required)
+                indicator="$(c_yellow 'SYNC REQUIRED')"
+                note='Custom kernel matches. Use option 1 to copy the matching firmware filesystem.' ;;
             available|new_installer)
                 indicator="$(c_yellow 'UPDATE AVAILABLE')"
                 if [ "$result" = new_installer ]; then
                     note='Update the installer from main menu 6 first, then check again.'
                 else
-                    note='B contains an older custom build. Install the verified image from stock A.'
+                    note='Older custom build. Install the verified image from stock.'
                 fi ;;
             *)
                 indicator="$(c_dim 'NOT CHECKED')"
                 case "$result" in
-                    unknown) note='Unrecognized bootB image. Leave the slots unchanged.' ;;
-                    unsupported) note='No kernel check is available for this firmware.' ;;
+                    unknown) note='Unrecognized boot image. Leave the slots unchanged.' ;;
+                    unsupported) note='No qualified custom kernel for this firmware.' ;;
                     not_checked) : ;;
                     *) note='Could not read the kernel status. Try the check again.' ;;
                 esac ;;

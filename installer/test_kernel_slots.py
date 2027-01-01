@@ -72,7 +72,8 @@ class SlotTests(unittest.TestCase):
         after[1-i] = record((before[i][4] + 1) % 256, desired)
         self.data = tuple(after)
         k.check_change(before, self.data, i, desired)
-        self.assertEqual(desired[b'unrelated'], b'preserve=this')
+        if b'unrelated' in desired:
+            self.assertEqual(desired[b'unrelated'], b'preserve=this')
         slot = k.saved(desired[b'boot_partition'], desired[b'root_partition'])
         self.info = self.info[0], slot, self.info[2]
         self.calls.append((slot, prepare))
@@ -133,9 +134,11 @@ class SlotTests(unittest.TestCase):
         self.launcher.assert_not_called()
         k.relink.assert_not_called()
 
-    def test_release_metadata_matches_local_pins_and_check_reads_only_boot_b(self):
+    def test_release_metadata_matches_local_pins_and_check_identifies_boot_images(self):
         release = json.loads((ROOT / 'installer/kernel_release.json').read_text())
         self.assertEqual(release['boot_b_sha256'], k.PARTITIONS[5])
+        self.assertEqual(release['dual']['boot_sha256'], writer.DUAL_PADDED)
+        self.assertEqual(set(release['dual']['firmware']), set(k.STOCK_NOTES))
         self.assertIn(writer.PREVIOUS, release['replaces'])
         with patch.object(k, 'remote_release', return_value=release) as remote:
             for active, build in [('A', k.STOCK), ('B', k.CUSTOM)]:
@@ -146,11 +149,11 @@ class SlotTests(unittest.TestCase):
             remote.reset_mock()
             for image, expected in [(k.PARTITIONS[4], 'not_installed'), (writer.PREVIOUS, 'available'),
                                     ('unrecognized', 'unknown')]:
-                self.hashes.side_effect = lambda p: image
+                self.hashes.side_effect = lambda p: image if p == k.part(5) else k.PARTITIONS[4]
                 self.assertEqual(k.kernel_update_status('1.1.8.0', True), expected)
-            self.assertEqual(k.kernel_update_status('1.1.8.2', True), 'unsupported')
+            self.assertEqual(k.kernel_update_status('1.1.9.0', True), 'unsupported')
             remote.assert_not_called()
-        self.assertTrue(all(c.args == (k.part(5),) for c in self.hashes.call_args_list))
+        self.assertTrue(all(c.args[0] in (k.part(4), k.part(5)) for c in self.hashes.call_args_list))
         self.writer.assert_not_called()
         self.prompt.assert_not_called()
         k.guard.assert_not_called()
@@ -227,7 +230,8 @@ class SlotTests(unittest.TestCase):
                 images[5] = initial
                 self.hashes.side_effect = lambda p: next(v for n, v in images.items() if k.part(n) == p)
 
-                def write_b(prior, data, recheck):
+                def write_b(prior, data, recheck, target):
+                    self.assertEqual(target, 'B')
                     self.assertEqual(prior, initial)
                     self.assertEqual(data, b'image')
                     recheck()
@@ -262,6 +266,117 @@ class SlotTests(unittest.TestCase):
             flash.assert_not_called()
         self.prompt.assert_not_called()
 
+    def setup_182(self, active):
+        values = k.select({b'version': b'1.1.8.2'}, active, True)
+        canonical = k.select(values, 'A', True)
+        self.mock('BASELINE_182', hashlib.sha256(b'\0'.join(
+            sorted(a + b'=' + b for a, b in canonical.items()))).hexdigest())
+        self.data = record(179, {**values, b'swu_next': b'reboot'}), record(180, values)
+        self.info = active, active, k.STOCK_182
+        self.link = k.BRIDGE
+        images = dict(zip(writer.SLOTS[active], k.STOCK_PAIRS['1.1.8.2']))
+        images.update(zip(writer.SLOTS[k.OTHER[active]], k.STOCK_PAIRS['1.1.8.0']))
+        self.hashes.side_effect = lambda p: next(
+            (v for n, v in images.items() if k.part(n) == p), k.LOCAL_OTA)
+        return images
+
+    def test_only_identical_previous_completed_update_record_is_allowed(self):
+        self.setup_182('B')
+        i, records = k.inspect_pair(self.data, 'B')
+        self.assertEqual(i, 1)
+        self.assertFalse(k.prepared(records, 'B'))
+        for bad in (k.select(records[0], 'A', True), {**records[0], b'swu_mode': b'now_B_next_A'}):
+            with self.assertRaises(RuntimeError):
+                k.inspect_pair((record(179, bad), self.data[1]), 'B')
+        with self.assertRaises(RuntimeError):
+            k.inspect_pair((record(181, records[0]), self.data[1]), 'B')
+
+    def test_post_ota_mixed_pair_never_switches_or_copies_during_prepare(self):
+        self.setup_182('B')
+        self.prompt.return_value = 'y'
+        with patch.object(k.kernel_sync, 'install_pair') as copy:
+            with self.assertRaises(RuntimeError):
+                k.run('switch', '1.1.8.2')
+            self.prompt.return_value = ''
+            k.run('prepare-check', '1.1.8.2')
+            k.run('prepare', '1.1.8.2')
+            with self.assertRaises(RuntimeError):
+                k.run('install', '1.1.8.2', 'stock')
+            copy.assert_not_called()
+        self.writer.assert_not_called()
+        self.reboot.assert_not_called()
+
+    def test_opt_in_firmware_sync_after_ota_in_both_directions(self):
+        for active, target in [('A', 'B'), ('B', 'A')]:
+            for matching in (True, False):
+                images = self.setup_182(active)
+                boot, root = writer.SLOTS[target]
+                if matching:
+                    images[boot] = writer.DUAL_PADDED
+                    self.assertEqual(k.kernel_update_status('1.1.8.2', False), 'sync_required')
+                original = images.copy()
+                with tempfile.TemporaryDirectory() as d, patch.object(writer, 'check_storage'), \
+                        patch.dict(k.DUAL_ROUTES, {target: Path(d) / 'probe'}), \
+                        patch.object(k, 'launcher_image', return_value=b'launcher'), \
+                        patch.object(writer, 'load_image', return_value=b'image') as load, \
+                        patch.object(writer, 'flash') as flash:
+                    def copy(source, hashes, data, expected, recheck):
+                        self.assertTrue(k.prepared(k.inspect_pair(self.data, source)[1], source))
+                        self.assertEqual((source, hashes), (active, original))
+                        self.assertEqual(data, None if matching else b'image')
+                        self.assertEqual(expected, writer.DUAL_PADDED)
+                        recheck()
+                        images[root] = images[writer.SLOTS[source][1]]
+                        if data:
+                            images[boot] = expected
+
+                    with patch.object(k.kernel_sync, 'install_pair', side_effect=copy) as install:
+                        self.prompt.return_value = ''
+                        k.run('install', '1.1.8.2')
+                        self.assertEqual(images, original)
+                        install.assert_not_called()
+                        self.prompt.return_value = 'INSTALL ' + target
+                        k.run('install', '1.1.8.2')
+                        k.run('install', '1.1.8.2')
+                        install.assert_called_once()
+                        flash.assert_not_called()
+                        if matching:
+                            load.assert_not_called()
+                        self.assertEqual(k.kernel_update_status('1.1.8.2', False), 'installed')
+                        release = json.loads((ROOT / 'installer/kernel_release.json').read_text())
+                        with patch.object(k, 'remote_release', return_value=release):
+                            self.assertEqual(k.kernel_update_status('1.1.8.2', True), 'installed')
+                        k.run('verify', '1.1.8.2')
+                        self.assertEqual(self.info, (active, active, k.STOCK_182))
+        self.reboot.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_original_b_build_rejected_on_a_and_before_failed_preflight(self):
+        images = self.setup_182('B')
+        images[4] = k.PARTITIONS[5]
+        with self.assertRaisesRegex(RuntimeError, 'B-only'):
+            k.run('install', '1.1.8.2')
+        images[4] = k.PARTITIONS[4]
+        with patch.object(writer, 'check_storage'), patch.object(k, 'launcher_image'), \
+                patch.object(writer, 'load_image', side_effect=RuntimeError('missing image')), \
+                patch.object(k.kernel_sync, 'install_pair') as copy:
+            with self.assertRaisesRegex(RuntimeError, 'missing image'):
+                k.run('install', '1.1.8.2')
+            copy.assert_not_called()
+        self.writer.assert_not_called()
+        self.prompt.assert_not_called()
+
+    def test_custom_a_switch_and_return(self):
+        images = self.setup_182('B')
+        images[4], images[6] = writer.DUAL_PADDED, images[7]
+        self.prompt.return_value = 'y'
+        k.run('switch', '1.1.8.2')
+        self.assertEqual(self.link, k.DUAL_ROUTES['A'])
+        self.info = 'A', 'A', k.DUAL
+        k.run('switch', '1.1.8.2')
+        self.assertEqual(self.calls, [('A', False), ('B', False)])
+        self.assertEqual(self.reboot.call_count, 2)
+
     def test_switch_round_trip_and_pending_reboot(self):
         self.prompt.return_value = 'SWITCH B'
         k.run('B', '1.1.8.0')
@@ -274,8 +389,8 @@ class SlotTests(unittest.TestCase):
         k.run('ota', '1.1.8.0')
         self.assertIn('A (p4/p6)', self.console.getvalue())
         self.assertIn('HOLD', self.console.getvalue())
-        with self.assertRaises(RuntimeError):
-            k.run('prepare', '1.1.8.0')
+        k.run('prepare', '1.1.8.0')
+        self.assertEqual(self.info, ('B', 'B', k.CUSTOM))
         self.prompt.return_value = 'SWITCH A'
         k.run('A', '1.1.8.0')
         self.assertEqual(self.calls, [('B', False), ('A', False)])
@@ -291,7 +406,7 @@ class SlotTests(unittest.TestCase):
             self.reboot.assert_called_once_with(['/sbin/reboot'], check=True, timeout=10)
             self.assertEqual(self.info[:2], (source, target))
             self.assertEqual(k.guard.call_args.args, (self.info, k.ROUTE))
-            for n in (4, 6, 7):
+            for n in (6, 7):
                 self.assertEqual(sum(c.args == (k.part(n),) for c in self.hashes.call_args_list), 1)
             self.info = target, target, k.CUSTOM if target == 'B' else k.STOCK
 
@@ -325,34 +440,34 @@ class SlotTests(unittest.TestCase):
             self.info = target, target, k.CUSTOM if target == 'B' else k.STOCK
         self.assertEqual(self.calls, [('B', False), ('A', False)])
 
-    def test_custom_b_preparation_only_switches_to_stock_a(self):
-        self.data = self.data[0], record(166, self.b)
+    def test_custom_b_preparation_protects_running_slot_without_switching(self):
+        self.data = record(165, self.a), record(166, self.b)
         self.info = 'B', 'B', k.CUSTOM
         self.link = k.ROUTE
         k.run('summary', '1.1.8.0')
-        self.assertIn('use option 4 to return to stock A', self.console.getvalue())
-        self.prompt.return_value = ''
-        k.run('return-for-ota', '1.1.8.0')
+        self.assertIn('overwrite stock A', self.console.getvalue())
+        self.prompt.return_value = 'PREPARE A'
+        k.run('prepare', '1.1.8.0')
         self.writer.assert_not_called()
+        self.prompt.return_value = 'PREPARE B'
+        k.run('prepare', '1.1.8.0')
+        k.run('prepare', '1.1.8.0')
+        self.assertEqual(self.calls, [('B', True), ('B', True)])
+        self.assertEqual(self.link, k.ROUTE)
         self.reboot.assert_not_called()
-        self.prompt.return_value = 'y'
-        k.run('return-for-ota', '1.1.8.0')
-        self.assertEqual(self.calls, [('A', False)])
-        self.reboot.assert_called_once_with(['/sbin/reboot'], check=True, timeout=10)
 
-    def test_simple_stock_switch_and_guided_return_before_ota(self):
+    def test_simple_stock_switch_and_preparation_on_b(self):
         self.link = None
-        self.hashes.side_effect = lambda p: k.PARTITIONS[4] if p in (k.part(4), k.part(5)) else k.ROOT_HASH
+        self.hashes.side_effect = lambda p: k.PARTITIONS[4] if p in (k.part(4), k.part(5)) else (
+            k.ROOT_HASH if p in (k.part(6), k.part(7)) else k.LOCAL_OTA)
         self.prompt.return_value = 'yes'
-        with self.assertRaisesRegex(RuntimeError, 'Boot state changed'):
-            k.run('return-for-ota', '1.1.8.0', 'stock')
         k.run('switch', '1.1.8.0', 'stock')
         self.assertIn('Switch to             Stock (B)', self.console.getvalue())
         self.info = 'B', 'B', k.STOCK
-        k.run('return-for-ota', '1.1.8.0', 'stock')
-        self.assertIn('run option 4 again', self.console.getvalue())
-        self.assertEqual(self.calls, [('B', False), ('A', False)])
-        self.assertEqual(self.reboot.call_count, 2)
+        self.prompt.return_value = 'PREPARE B'
+        k.run('prepare', '1.1.8.0', 'stock')
+        self.assertEqual(self.calls, [('B', False), ('B', True), ('B', True)])
+        self.assertEqual(self.reboot.call_count, 1)
         self.launcher.assert_not_called()
         k.relink.assert_not_called()
 
@@ -361,7 +476,7 @@ class SlotTests(unittest.TestCase):
             self.prompt.return_value = answer
             k.run('switch', '1.1.8.0')
         self.info = 'A', 'B', k.STOCK
-        for action in ('switch', 'preparation-slot', 'return-for-ota'):
+        for action in ('switch', 'prepare-check', 'prepare'):
             with self.assertRaises(RuntimeError):
                 k.run(action, '1.1.8.0')
         self.info = 'A', 'A', k.STOCK
@@ -494,7 +609,7 @@ class KernelLockTests(unittest.TestCase):
                     self.assertEqual(k.locked_run(reader, version), 0)
                 self.assertEqual(errors.getvalue(), '')
                 for action_name in ('switch', 'A', 'B', 'install', 'prepare', 'prepare-check',
-                                    'preparation-slot', 'return-for-ota', 'unknown'):
+                                    'unknown'):
                     self.assertEqual(k.locked_run(action_name, version), os.EX_TEMPFAIL)
 
             invoke.side_effect = during_verify
@@ -520,7 +635,7 @@ class KernelLockTests(unittest.TestCase):
 
 class MenuTests(unittest.TestCase):
     def menu(self, path, choices, model='F008', probe='yes', backup='0', check='installed',
-             checks=0, slot='A', header=0):
+             checks=0, header=0):
         script = r'''
 set -eu
 . installer/menus/workflows.sh
@@ -532,7 +647,6 @@ mock_python() {
         summary|status) echo "kernel $4 $6"; return "$HEADER" ;;
         check) echo checking >&2; [ "$CHECK" != failed ] || return 1; echo "$CHECK" ;;
         check-local) echo installed ;;
-        preparation-slot) echo "$SLOT" ;;
         *) echo "kernel $4 $6" ;;
     esac
 }
@@ -564,7 +678,7 @@ menu_maintenance
         result = subprocess.run(['sh', '-c', script], input=choices, text=True, check=True,
                               cwd=ROOT, capture_output=True, env=dict(os.environ,
                               K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
-                              CHECK=check, SLOT=slot, HEADER=str(header), MIGRATION_STATE_DIR=str(path)))
+                              CHECK=check, HEADER=str(header), MIGRATION_STATE_DIR=str(path)))
         self.assertEqual(result.stderr.count('checking'), checks)
         return result.stdout
 
@@ -578,7 +692,7 @@ menu_maintenance
         for check, label in [('installed', 'INSTALLED'), ('not_installed', 'NOT INSTALLED'),
                              ('available', 'UPDATE AVAILABLE'), ('new_installer', 'UPDATE AVAILABLE'),
                              ('installed_offline', 'INSTALLED'), ('failed', 'NOT CHECKED'),
-                             ('unknown', 'NOT CHECKED'), ('unsupported', 'NOT CHECKED')]:
+                             ('sync_required', 'SYNC REQUIRED'), ('unknown', 'NOT CHECKED'), ('unsupported', 'NOT CHECKED')]:
             out = self.menu(ROOT, '8\n3\n5\n4\n0\n0\n0\n', check=check, checks=1)
             labels = [line.split('custom kernel ')[1] for line in out.splitlines()
                       if '1. Install or update custom kernel' in line]
@@ -629,7 +743,7 @@ menu_maintenance
         self.assertIn('review-setup', out)
         out = self.menu(ROOT, '8\n4\n0\n0\n', backup='1')
         self.assertNotIn('kernel prepare cartographer', out)
-        out = self.menu(ROOT, '8\n4\n0\n0\n', slot='B')
-        self.assertIn('kernel return-for-ota cartographer', out)
-        self.assertNotIn('kernel prepare', out)
-        self.assertNotIn('logged', out)
+        out = self.menu(ROOT, '7\n4\n0\n0\n', probe='no')
+        self.assertIn('kernel prepare stock', out)
+        self.assertIn('logged ota-backup ota_save_before_update', out)
+        self.assertNotIn('kernel switch', out)

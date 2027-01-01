@@ -1,4 +1,4 @@
-"""Opt-in K2 Plus slot controls for qualified 1.1.8.0 images.
+"""Opt-in K2 Plus slot controls for qualified images.
 
 Only the vendor environment tool writes boot settings. Linux reboot is
 opt-in after a verified switch. A slot letter alone proves nothing about
@@ -18,7 +18,10 @@ import zlib
 
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))  # Isolated Python (-I).
+import kernel_install as writer
 import kernel_probe as launcher
+import kernel_sync
+from kernel_progress import MIB, track_blocks
 
 
 PRINT = '/usr/sbin/fw_printenv'
@@ -28,6 +31,7 @@ BIN = Path('/mnt/UDISK/bin')
 LINK = BIN / 'usb_bridge_new'
 LEGACY = BIN / 'rc2-probe-route'
 ROUTE = LEGACY if os.path.lexists(LEGACY) else BIN / 'k2-kernel-probe'
+DUAL_ROUTES = {'A': BIN / 'k2-kernel-dual-p6', 'B': BIN / 'k2-kernel-dual-p7'}
 BRIDGE = Path('/mnt/UDISK/root/k2-improvements/features/cartographer/usb_bridge_new')
 PROBE = Path('/dev/cartographer')
 ENV_SIZE = 0x20000
@@ -40,8 +44,29 @@ PARTITIONS = {
     5: 'dd004df0080045fb79c005e25616dfecb0393b65afb8843a9bdf45292947cc9b',
     6: ROOT_HASH, 7: ROOT_HASH,
 }
-# A stock B can have exactly the same image as A. Never infer this from the letter.
-B_IMAGES = {PARTITIONS[4]: STOCK, PARTITIONS[5]: CUSTOM}
+STOCK_182 = '64f0b215f9646756c923b52733618b41a22341497ae2a2b9d7cf97b5a184ced2'
+DUAL = launcher.BUILDS['dual'][0]
+CUSTOM_BUILDS = (CUSTOM, DUAL)
+NOTES[DUAL] = 'dual-slot custom 8 ms build'
+NOTES[STOCK_182] = 'stock 1.1.8.2 build'
+# Full partition SHA-256, including padding. Older stock is a backup source
+# only. Never select it or install a custom kernel based on its version.
+STOCK_PAIRS = {
+    '1.1.6.4': ('dda4bf9e7cff733f4e02377554302fb4150b0cf6c77d89207bdc35939ae38b2e',
+                '3fb0c0918efcc126c926144bee6876335f7b651975534dc21700db5d7d25d3ee'),
+    '1.1.8.0': (PARTITIONS[4], ROOT_HASH),
+    '1.1.8.2': ('f53a9087fede40ed5812495ee0f57f555114c6bde34674642f9ad9d654780862',
+                '280751b95800dfe07f33e8eb1d93d2ee404bb325979d7556cc6a141144008a59'),
+}
+STOCK_NOTES = {'1.1.8.0': STOCK, '1.1.8.2': STOCK_182}
+BUILDS = {boot: (version, STOCK_NOTES.get(version))
+          for version, (boot, _) in STOCK_PAIRS.items()}
+BUILDS[PARTITIONS[5]] = ('1.1.8.0', CUSTOM)
+BUILDS[writer.DUAL_PADDED] = (None, DUAL)
+ROOT_RELEASES = {root: release for release, (_, root) in STOCK_PAIRS.items()}
+BUILDS[writer.PREVIOUS] = ('1.1.8.0', 'previous')
+OTHER = {'A': 'B', 'B': 'A'}
+BASELINE_182 = 'bd4d6949b1527db98ffd2fa1384141cd073ed1fdfdefee71268a93e97f412de2'
 TRIAL = (b'setenv boot_partition bootB;setenv root_partition rootfsB;'
          b'setenv mmc_root /dev/mmcblk0p7 rootwait k2_compaction_trial=1;'
          b'run setargs_mmc boot_normal')
@@ -57,7 +82,11 @@ def require(ok, message):
 def digest(path, opener=open):
     h = hashlib.sha256()
     with opener(path, 'rb') as f:
-        for block in iter(lambda: f.read(131072), b''):
+        blocks = iter(lambda: f.read(131072), b'')
+        if path in (part(6), part(7)):
+            label = 'Reading root A (p6)' if path == part(6) else 'Reading root B (p7)'
+            blocks = track_blocks(label, 300 * MIB, blocks)
+        for block in blocks:
             h.update(block)
     return h.hexdigest()
 
@@ -96,7 +125,7 @@ def state():
 
 
 def kernel_label(slot, build):
-    name = {STOCK: 'Stock', CUSTOM: 'Custom'}.get(build, 'Unknown')
+    name = {STOCK: 'Stock', STOCK_182: 'Stock', CUSTOM: 'Custom', DUAL: 'Custom'}.get(build, 'Unknown')
     return '%s (%s)' % (name, slot)
 
 
@@ -104,19 +133,16 @@ def summary(info, version):
     active, selected, notes = info
     next_build = notes
     if selected != active:
-        if selected == 'A':
-            next_build = STOCK if digest(part(4)) == PARTITIONS[4] else None
-        else:
-            next_build = B_IMAGES.get(digest(part(5)))
+        next_build = BUILDS.get(digest(part(writer.SLOTS[selected][0])), (None, None))[1]
     print('  Firmware version      %s' % (version or 'unknown'))
     print('  Current kernel        %s' % kernel_label(active, notes))
     print('  Next boot             %s' % kernel_label(selected, next_build))
     if selected != active:
         print('\n  Restart pending. Do not update firmware until the selected slot boots.')
-    elif notes not in NOTES or version != '1.1.8.0':
+    elif not supported(version, notes):
         print('\n  Unsupported build. Check Advanced diagnostics before proceeding.')
-    elif active == 'B':
-        print('\n  Before updating Creality firmware, use option 4 to return to stock A.')
+    elif notes in CUSTOM_BUILDS:
+        print('\n  Option 4 prepares this slot. A Creality update can overwrite stock %s.' % OTHER[active])
 
 
 def show(info, version):
@@ -128,36 +154,53 @@ def show(info, version):
     if selected != active:
         print('\n  STOP. Running and saved slots differ. Do not update firmware.')
         print('  Complete the selected boot and check again.')
-    elif notes not in NOTES or version != '1.1.8.0':
+    elif not supported(version, notes):
         print('  Slot switching unavailable for this build. Review the installed setup.')
-    elif notes == CUSTOM:
-        print('  Hold firmware changes on custom B. Check the destination first.')
+    elif notes in CUSTOM_BUILDS:
+        print('  A firmware update from here can replace the stock fallback.')
 
 
-def environment(raw):
+def supported(version, notes):
+    return version in STOCK_NOTES and (notes in (STOCK_NOTES[version], DUAL) or
+                                       (version == '1.1.8.0' and notes == CUSTOM))
+
+
+def environment(raw, older=False):
     require(len(raw) == 1048576 and zlib.crc32(raw[5:ENV_SIZE]) == int.from_bytes(raw[:4], 'little'),
             'Invalid settings length or CRC.')
     body, end, _ = raw[5:ENV_SIZE].partition(b'\0\0')
     rows = body.split(b'\0')
     values = dict(row.split(b'=', 1) for row in rows)
     require(end and len(values) == len(rows), 'Ambiguous settings record.')
-    require(not values.get(b'swu_mode') and not values.get(b'swu_next'), 'Firmware operation pending.')
+    # The USB updater left exactly this flag in the preceding generation.
+    # Never accept it in the active record, or on a different baseline.
+    stale = older and values.get(b'swu_next') == b'reboot' and values.get(b'version') == b'1.1.8.2'
+    require(not values.get(b'swu_mode') and (not values.get(b'swu_next') or stale),
+            'Firmware operation pending.')
     saved(values[b'boot_partition'], values[b'root_partition'])
     require(values.get(b'boot_fastboot') in (TRIAL, b'fastboot'), 'Unknown boot handler.')
     canonical = values.copy()
     canonical.update({b'boot_partition': b'bootA', b'root_partition': b'rootfsA',
                       b'boot_fastboot': b'fastboot'})
+    if stale:
+        del canonical[b'swu_next']
     normalized = b'\0'.join(sorted(k + b'=' + v for k, v in canonical.items()))
-    require(hashlib.sha256(normalized).hexdigest() == BASELINE, 'Unqualified boot environment.')
+    baseline = BASELINE_182 if values.get(b'version') == b'1.1.8.2' else BASELINE
+    require(hashlib.sha256(normalized).hexdigest() == baseline, 'Unqualified boot environment.')
     return values
 
 
 def inspect_pair(pair, selected):
-    records = [environment(raw) for raw in pair]
+    require(all(len(raw) == 1048576 for raw in pair), 'Invalid settings length.')
     delta = (pair[0][4] - pair[1][4]) % 256
     require(delta in (1, 255), 'Ambiguous settings generations.')
     index = 0 if delta == 1 else 1
-    current = records[index]
+    records = [environment(raw, i != index) for i, raw in enumerate(pair)]
+    current, previous = records[index], records[1-index]
+    require(previous.get(b'version') == current.get(b'version'), 'Different settings versions.')
+    if previous.get(b'swu_next'):
+        require(previous == {**current, b'swu_next': b'reboot'} and current[b'boot_fastboot'] == b'fastboot',
+                'Unexpected previous firmware operation.')
     require(saved(current[b'boot_partition'], current[b'root_partition']) == selected,
             'Settings and vendor selection disagree.')
     return index, records
@@ -210,7 +253,11 @@ def idle(s, cartographer=True):
                 and not os.path.lexists(LINK), 'Unexpected Cartographer setup.')
 
 
-def launcher_image():
+def launcher_path(slot, build=CUSTOM):
+    return DUAL_ROUTES[slot] if build == DUAL else ROUTE
+
+
+def launcher_image(slot='B', build=CUSTOM):
     # Only hashes of local data are substituted in the executable.
     usb = Path(launcher.PROBE)
     require([(usb / attr).read_text().strip() for attr in ('idVendor', 'idProduct', 'product')]
@@ -221,30 +268,45 @@ def launcher_image():
                 for row in config.read_text().splitlines()), 'Unexpected Cartographer serial setting.')
     fingerprints = dict(launcher.FINGERPRINTS)
     fingerprints[launcher.CONFIG] = digest(config)
-    launcher.identify(fingerprints)
+    root = str(writer.SLOTS[slot][1])
+    launcher.identify(fingerprints, root, build == DUAL)
     require(os.access('/bin/sleep', os.X_OK) and os.access('/usr/bin/python3', os.X_OK),
             'Probe launcher runtime unavailable.')
     template = Path(launcher.__file__).read_text()
+    template = template.replace("CUSTOM_ROOT = '7'", "CUSTOM_ROOT = '%s'" % root)
+    if build == DUAL:
+        template = template.replace('DUAL = False', 'DUAL = True')
     return template.replace('@SERIAL@', digest(usb / 'serial')).replace(
         '@CONFIG@', fingerprints[launcher.CONFIG]).encode()
 
 
-def check_launcher():
-    image = launcher_image()
-    require(ROUTE.is_file() and not ROUTE.is_symlink() and os.access(ROUTE, os.X_OK),
-            'Custom probe launcher missing. Install from stock A.')
-    if ROUTE == LEGACY:
-        require(digest(ROUTE) == '2c7fb2d5becdd3bc49cd1bf0069b0b744ca241344bd2b5269879e21cecdafac8'
-                and digest(launcher.CONFIG) in ROUTE.read_text()
-                and digest(Path(launcher.PROBE) / 'serial') in ROUTE.read_text(),
+def check_launcher(slot='B', build=CUSTOM):
+    route = launcher_path(slot, build)
+    image = launcher_image(slot, build)
+    require(route.is_file() and not route.is_symlink() and os.access(route, os.X_OK),
+            'Custom probe launcher missing. Install from stock.')
+    if route == LEGACY:
+        require(digest(route) == '2c7fb2d5becdd3bc49cd1bf0069b0b744ca241344bd2b5269879e21cecdafac8'
+                and digest(launcher.CONFIG) in route.read_text()
+                and digest(Path(launcher.PROBE) / 'serial') in route.read_text(),
                 'Existing test launcher or probe has changed.')
-    else:
-        require(digest(ROUTE) == hashlib.sha256(image).hexdigest(), 'Custom probe launcher mismatch.')
+    elif digest(route) != hashlib.sha256(image).hexdigest():
+        # Preserve the original B-only launcher when still bound to this probe.
+        raw = route.read_bytes()
+        serial = digest(Path(launcher.PROBE) / 'serial').encode()
+        cfg = digest(launcher.CONFIG).encode()
+        original = raw.replace(serial, b'@SERIAL@').replace(cfg, b'@CONFIG@')
+        require(build == CUSTOM and slot == 'B' and raw.count(serial) == raw.count(cfg) == 1 and
+                hashlib.sha256(original).hexdigest() ==
+                '61e075f1d12c2dc28aaab523fae1dac5d9f4f4e577a2e688f0454166d6b972ac',
+                'Custom probe launcher mismatch.')
 
 
 def probe(native, route):
     if route == ROUTE:
         check_launcher()
+    elif route in DUAL_ROUTES.values():
+        check_launcher('A' if route == DUAL_ROUTES['A'] else 'B', DUAL)
     require(os.readlink(LINK) == str(route) and os.access(BRIDGE, os.X_OK),
             'Unexpected Cartographer service link.')
     port = os.readlink(PROBE)
@@ -284,7 +346,7 @@ def guard(info, route):
     require('k2_nozzle_video' not in objects or 'k2_nozzle_video' in status, '3DO status unavailable.')
     idle(status, route is not None)
     if route is not None:
-        probe(info[2] == CUSTOM, route)
+        probe(info[2] in CUSTOM_BUILDS, route)
     current = pair()
     inspect_pair(current, info[1])
     return current
@@ -341,16 +403,17 @@ def relink(old, new):
         os.sync()
 
 
-def commit(info, before, target, prepare, route, custom_b):
+def commit(info, before, target, prepare, route, target_build):
     i, records = inspect_pair(before, info[1])
     desired = select(records[i], target, prepare)
-    changed_link = custom_b and route == BRIDGE and target == 'B'
+    changed_link = target_build in CUSTOM_BUILDS and route == BRIDGE and target != info[0]
+    destination = launcher_path(target, target_build)
     original = before
     try:
         if changed_link:
             require(guard(info, BRIDGE) == before, 'Printer changed.')
-            relink(BRIDGE, ROUTE)
-            route = ROUTE
+            relink(BRIDGE, destination)
+            route = destination
         for _ in range(2 if prepare else 1):
             if prepare and records[0] == records[1] == desired:
                 break
@@ -362,26 +425,24 @@ def commit(info, before, target, prepare, route, custom_b):
                 'Incomplete selection. Check both settings copies before continuing.')
         return before, route
     except BaseException:
-        # Only undo staging if both original A records are still intact.
-        if changed_link and os.readlink(LINK) == str(ROUTE) and pair() == original and state()[1] == 'A':
-            relink(ROUTE, BRIDGE)
+        # Only undo staging if both original records are still intact.
+        if changed_link and os.readlink(LINK) == str(destination) and pair() == original and state()[1] == info[0]:
+            relink(destination, BRIDGE)
         raise
 
 
 def confirm_selection(info, target, build, quick_switch, prepare):
     active, _, notes = info
     if quick_switch:
-        if target == 'A':
-            require(digest(part(4)) == PARTITIONS[4], 'Unrecognized kernel on p4. Do not switch slots.')
         print('  Current kernel        ' + kernel_label(active, notes))
-        print('  Switch to             ' + kernel_label(target, STOCK if target == 'A' else build))
+        print('  Switch to             ' + kernel_label(target, build))
         print('\n  This changes the default for future boots. SSH will disconnect.')
         print('  Stay at the printer with UART and FEL recovery available. No automatic rollback.')
         return input('  Switch kernels and reboot? [y/N] ').strip().lower() in ('y', 'yes')
     if prepare:
-        print('  Restore factory fastboot and select A in both settings copies.')
-        print('  A later Creality update can overwrite B.')
-        phrase = 'PREPARE A'
+        print('  Restore factory fastboot and select %s in both settings copies.' % target)
+        print('  A later Creality update can overwrite %s.' % OTHER[target])
+        phrase = 'PREPARE ' + target
     else:
         print('  Save %s for the next boot. No automatic rollback.' % target)
         print('  After verification you can choose a Linux reboot or a manual power cycle.')
@@ -417,37 +478,66 @@ def reboot_selected(info, target, verified, route):
     subprocess.run(['/sbin/reboot'], check=True, timeout=10)
 
 
-def prepared(records):
-    return all(v[b'boot_partition'] == b'bootA' and v[b'boot_fastboot'] == b'fastboot'
-               for v in records)
+def prepared(records, slot='A'):
+    return all(saved(v[b'boot_partition'], v[b'root_partition']) == slot
+               and v[b'boot_fastboot'] == b'fastboot' and not v.get(b'swu_next') for v in records)
+
+
+def check_updater():
+    helper = '/etc/ota_bin/local_ota_update.sh'
+    require(digest(helper) == digest('/rom' + helper) == LOCAL_OTA, 'Local updater not recognized.')
 
 
 def ota_report(info):
-    active, selected, _ = info
+    active, selected, build = info
     require(active == selected, 'Running and saved slots differ. Do not start a firmware change.')
-    helper = '/etc/ota_bin/local_ota_update.sh'
-    require(digest(helper) == digest('/rom' + helper) == LOCAL_OTA, 'Local updater not recognized.')
+    check_updater()
     target = 'B (p5/p7)' if selected == 'A' else 'A (p4/p6)'
     print('  Reviewed local updater would replace ' + target + ' and may update the shared bootloader.')
     print('  Touchscreen and USB behavior depends on the package. Downgrades are unverified.')
-    if active == 'B':
-        print('  HOLD. Updating from B would replace the stock recovery slot.')
-        print('  Direct updates from B still need testing. Use stock A for the stock workflow.')
+    if build in CUSTOM_BUILDS:
+        print('  Experimental. The stock fallback can be lost. Shared settings may change.')
+    check_layout()
+    _, records = inspect_pair(pair(), selected)
+    if prepared(records, active):
+        print('  Both settings copies select %s with the factory handler.' % active)
     else:
-        print('  A stock update can erase custom B. Never switch back without verifying both slots.')
-        check_layout()
-        _, records = inspect_pair(pair(), selected)
-        if prepared(records):
-            print('  Both settings copies select stock A with the factory handler.')
-        else:
-            print('  HOLD. The previous selection or test handler remains. Prepare stock A first.')
+        print('  HOLD. Use option 4 to prepare the running slot first.')
 
 
-def verify_base():
-    print('  Checking both filesystems and stock A. Keep the printer idle and powered on.')
-    for n in (4, 6, 7):
-        require(digest(part(n)) == PARTITIONS[n], 'Unexpected image on p%d. Stop and review firmware.' % n)
-        print('  p%d verified' % n)
+def boot_info(slot):
+    n = writer.SLOTS[slot][0]
+    image = digest(part(n))
+    require(image in BUILDS, 'Unrecognized kernel on p%d. Leave the slots unchanged.' % n)
+    release, build = BUILDS[image]
+    require(slot == 'B' or build not in (CUSTOM, 'previous'), 'B-only kernel on p4. Do not switch.')
+    return image, (release, build)
+
+
+def verify_images(info, version, allow_mixed=False):
+    print('  Checking both slots. Keep the printer idle and powered on.', flush=True)
+    hashes, builds = {}, {}
+    for slot, (boot, root) in writer.SLOTS.items():
+        hashes[boot], (release, build) = boot_info(slot)
+        hashes[root] = digest(part(root))
+        if build == DUAL:
+            release = ROOT_RELEASES.get(hashes[root])
+            require(release in STOCK_NOTES, 'Unsupported custom root on p%d.' % root)
+        require(hashes[root] == STOCK_PAIRS[release][1],
+                'Unexpected image on p%d. Stop and review firmware.' % root)
+        print('  p%d verified as %s, p%d verified for %s' %
+              (boot, NOTES.get(build, 'older custom' if build == 'previous' else 'older stock'),
+               root, release))
+        builds[slot] = release, build
+    active, _, notes = info
+    require(builds[active] == (version, notes), 'Running firmware or kernel does not match its slot.')
+    other_version, other_build = builds[OTHER[active]]
+    require(notes not in CUSTOM_BUILDS or other_build in STOCK_NOTES.values(), 'No verified stock fallback.')
+    if other_version != version:
+        print('  Slot %s has %s. Switching is blocked until firmware matches.' %
+              (OTHER[active], other_version))
+        require(allow_mixed, 'Different firmware versions. Keep the running slot selected.')
+    return hashes, other_build
 
 
 def remote_release():
@@ -464,163 +554,207 @@ def remote_release():
 
 
 def kernel_update_status(version, online):
-    import kernel_install as writer
-    if version != '1.1.8.0':
+    if version not in STOCK_NOTES:
         return 'unsupported'
-    image = digest(part(5))
-    if image == PARTITIONS[4]:
-        return 'not_installed'
-    if image == writer.PREVIOUS:
-        return 'available'
-    if image != PARTITIONS[5]:
+    images = [digest(part(n)) for n in (4, 5)]
+    if images[0] in (PARTITIONS[5], writer.PREVIOUS) or any(image not in BUILDS for image in images):
         return 'unknown'
+    custom = [image for image in images if BUILDS[image][1] in (*CUSTOM_BUILDS, 'previous')]
+    if not custom:
+        return 'not_installed'
+    if len(custom) != 1:
+        return 'unknown'
+    image = custom[0]
+    if image == writer.PREVIOUS or (image == PARTITIONS[5] and version != '1.1.8.0'):
+        return 'available'
+    if image == writer.DUAL_PADDED:
+        root = digest(part(6 + images.index(image)))
+        if ROOT_RELEASES.get(root) not in STOCK_NOTES:
+            return 'unknown'
+        if ROOT_RELEASES[root] != version:
+            return 'sync_required'
     if not online:
         return 'installed'
     try:
         release = remote_release()
-        if (isinstance(release, dict) and release.get('model') == 'F008'
-                and release.get('firmware') == version
-                and isinstance(release.get('boot_b_sha256'), str)
-                and re.fullmatch('[0-9a-f]{64}', release['boot_b_sha256'])
-                and release['boot_b_sha256'] != PARTITIONS[4]):
-            if release['boot_b_sha256'] == image:
-                return 'installed'
-            if (release['boot_b_sha256'] != writer.PREVIOUS
-                    and isinstance(release.get('replaces'), list) and image in release['replaces']):
-                return 'new_installer'
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        if not isinstance(release, dict) or release.get('model') != 'F008':
+            return 'installed_offline'
+        if image == writer.DUAL_PADDED:
+            release = release.get('dual', {})
+            if not isinstance(release, dict) or version not in release.get('firmware', []):
+                return 'installed_offline'
+            candidate = release.get('boot_sha256')
+        elif release.get('firmware') == version:
+            candidate = release.get('boot_b_sha256')
+        else:
+            return 'installed_offline'
+        if candidate == image:
+            return 'installed'
+        if (isinstance(candidate, str) and re.fullmatch('[0-9a-f]{64}', candidate)
+                and candidate not in BUILDS and isinstance(release.get('replaces'), list)
+                and image in release['replaces']):
+            return 'new_installer'
+    except (OSError, ValueError, RuntimeError, TypeError, subprocess.SubprocessError):
         pass
     return 'installed_offline'
 
 
-def install(info, before):
-    import kernel_install as writer
-    require(info == ('A', 'A', STOCK), 'Boot and save stock A before installing.')
-    verify_base()
-    prior = digest(part(5))
-    require(prior in B_IMAGES or prior == writer.PREVIOUS, 'Unknown p5. Preserve it and review firmware.')
-    current = prior == PARTITIONS[5]
-    present = os.path.lexists(ROUTE)
+def install(info, before, version):
+    active, _, notes = info
+    target = OTHER[active]
+    boot, root = writer.SLOTS[target]
+    if notes in CUSTOM_BUILDS:
+        verify_images(info, version)
+        require(guard(info, launcher_path(active, notes)) == before, 'State changed while checking slots.')
+        print('  Custom %s is already installed and running. Nothing changed.' % active)
+        return
+    hashes, build = verify_images(info, version, allow_mixed=True)
+    prior = hashes[boot]
+    sync = hashes[root] != hashes[writer.SLOTS[active][1]]
+    # Retain the original, tested B image on its native release. A always
+    # needs the dual-root wait fix, even with an otherwise identical config.
+    legacy = target == 'B' and version == '1.1.8.0' and build != DUAL
+    expected = PARTITIONS[5] if legacy else writer.DUAL_PADDED
+    desired = CUSTOM if legacy else DUAL
+    current = prior == expected
+    route = launcher_path(target, desired)
+    present = os.path.lexists(route)
     if present:
-        check_launcher()
-        if current:
-            print('  Custom B and its launcher already verified. Nothing changed.')
+        check_launcher(target, desired)
+        if current and not sync:
+            print('  Custom %s and its launcher already verified. Nothing changed.' % target)
             return
-    writer.check_storage()
-    launcher_data = launcher_image()
-    if not current:
-        image = writer.load_image(PARTITIONS[5])
-        print('  Back up bootB to UDISK and replace only p5 with the verified 8 ms image.')
+    writer.check_storage(target)
+    launcher_data = launcher_image(target, desired)
+    image = None if current else writer.load_image(expected)
+    if desired == DUAL:
+        print('  Experimental dual-slot build. Offline checks only. No automatic rollback.')
+    if sync:
+        print('  Back up p%d on UDISK. Replace the %s fallback root with %s from stock %s.' %
+              (root, ROOT_RELEASES[hashes[root]], version, active))
+        print('  Copy p%d to p%d and verify readback.' % (writer.SLOTS[active][1], root))
+        print('  Both boot settings copies will select %s with factory fastboot.' % active)
+    if current:
+        print('  Custom kernel matches. Keep p%d unchanged.' % boot)
+    else:
+        print('  Back up boot%s and write the verified 8 ms image to p%d.' % (target, boot))
     if not present:
         print('  Stage the Cartographer launcher without changing the running probe.')
-    print('  A will remain selected. Keep power connected and leave the printer idle.')
-    if input('  Type INSTALL B to continue, or Enter to cancel > ') != 'INSTALL B':
+    print('  Slot %s stays selected. Keep power connected and leave the printer idle.' % active)
+    phrase = 'INSTALL ' + target
+    if input('  Type %s to continue, or Enter to cancel > ' % phrase) != phrase:
         print('  Cancelled. Nothing changed.')
         return
 
-    def recheck():
-        require(guard(info, BRIDGE) == before, 'Printer changed. Stay on A.')
-        writer.check_storage()
-        check_launcher()
+    def stable():
+        require(guard(info, BRIDGE) == before, 'Printer changed. Stay on %s.' % active)
+        writer.check_storage(target)
 
-    # The operator may have left the confirmation prompt open during an update.
-    verify_base()
-    require(guard(info, BRIDGE) == before and digest(part(5)) == prior, 'Printer or bootB changed.')
-    writer.check_storage()
+    def recheck():
+        stable()
+        check_launcher(target, desired)
+
+    stable()
+    require(verify_images(info, version, allow_mixed=True)[0] == hashes, 'Images changed. Start again.')
+    stable()
     if not present:
-        writer.store_once(ROUTE, launcher_data, 0o755)
+        writer.store_once(route, launcher_data, 0o755)
     recheck()
-    if not current:
-        writer.flash(prior, image, recheck)
-    require(digest(part(5)) == PARTITIONS[5], 'BootB verification failed. Stay on A.')
+    if sync:
+        # Both redundant records must protect the source through an interrupted copy.
+        _, records = inspect_pair(before, active)
+        if not prepared(records, active):
+            before, _ = commit(info, before, active, True, BRIDGE, False)
+        recheck()
+        kernel_sync.install_pair(active, hashes, image, expected, recheck)
+    elif not current:
+        writer.flash(prior, image, recheck, target)
+    require(digest(part(boot)) == expected, 'Boot verification failed. Stay on %s.' % active)
     recheck()
-    print('  Custom B verified. Still running and saved on A. Select B separately when ready.')
+    print('  Custom %s verified. Still running and saved on %s. Switch separately when ready.' %
+          (target, active))
 
 
 def run(action, version, mode='cartographer'):
     info = state()
+    active, selected, notes = info
     if action in ('check', 'check-local'):
         print(kernel_update_status(version, action == 'check'))
         return
-    active, selected, notes = info
     if action == 'summary':
         return summary(info, version)
-    if action == 'preparation-slot':
-        require(active == selected, 'Finish the pending boot before continuing.')
-        print(active)
-        return
-    quick_switch = action in ('switch', 'return-for-ota')
-    if not quick_switch:
+    if action != 'switch':
         show(info, version)
     if action == 'status':
         return
     if action == 'ota':
         return ota_report(info)
-    if quick_switch:
-        if action == 'return-for-ota':
-            require(active == 'B', 'Boot state changed. Start preparation again.')
-            print('  Preparation starts on stock A. After reboot, run option 4 again to finish.')
-            print('  Do not install firmware until preparation is complete.')
-        action = 'B' if active == 'A' else 'A'
-    require(action in ('install', 'verify', 'A', 'B', 'prepare-check', 'prepare'), 'Unknown action.')
-    require(mode in ('cartographer', 'stock'), 'Unknown probe setup.')
     require(active == selected, 'Finish the pending boot before continuing.')
-    prepare = action in ('prepare', 'prepare-check')
-    require(not prepare or active == 'A', 'Select stock A, boot and verify it first.')
-    require(version == '1.1.8.0' and notes in NOTES, 'Only verified 1.1.8.0 images are supported.')
-    require(active != 'A' or notes == STOCK, 'Expected the stock kernel on A.')
-    require(mode == 'cartographer' or (notes == STOCK and action != 'install'),
+    require(action in ('install', 'verify', 'switch', 'A', 'B', 'prepare-check', 'prepare'), 'Unknown action.')
+    require(mode in ('cartographer', 'stock'), 'Unknown probe setup.')
+    require(supported(version, notes), 'Unqualified firmware or kernel.')
+    require(mode == 'cartographer' or (notes not in CUSTOM_BUILDS and action != 'install'),
             'The custom build requires Cartographer.')
-    route = ROUTE if notes == CUSTOM else BRIDGE
+    route = launcher_path(active, notes) if notes in CUSTOM_BUILDS else BRIDGE
     if mode == 'stock':
         route = None
     before = guard(info, route)
-    _, records = inspect_pair(before, selected)
-    if action == 'install' and active == 'A':
-        return install(info, before)
+    i, records = inspect_pair(before, selected)
+    require(records[i].get(b'version', b'1.1.8.0') == version.encode(), 'Settings version mismatch.')
     if action == 'install':
-        require(notes == CUSTOM, 'Boot stock A before installing on B.')
-    switching = action in ('A', 'B') and action != active
-    if not switching:
-        verify_base()
-    image = digest(part(5))
-    build = B_IMAGES.get(image)
-    require(build, 'Unrecognized kernel on p5. Do not switch slots.')
-    if not quick_switch:
-        print('  p5 verified as ' + NOTES[build])
-    require(active != 'B' or notes == build, 'The running kernel does not match B.')
-    if build == CUSTOM:
-        require(mode == 'cartographer', 'Custom B requires Cartographer.')
-        check_launcher()
+        return install(info, before, version)
+    if action in ('prepare', 'prepare-check'):
+        check_updater()
+        print('  Preparing %s. The Creality updater can replace slot %s and the shared bootloader.' %
+              (kernel_label(active, notes), OTHER[active]))
+        if notes in CUSTOM_BUILDS:
+            print('  Experimental direct update. This can overwrite the stock fallback.')
+            print('  Shared settings may change. There is no automatic rollback.')
+        if action == 'prepare-check':
+            return
+        if not prepared(records, active) or notes in CUSTOM_BUILDS:
+            if not confirm_selection(info, active, notes, False, True):
+                print('  Cancelled. No boot changes.')
+                return
+        verify_images(info, version, allow_mixed=True)
+        require(guard(info, route) == before, 'State changed while checking slots.')
+        check_updater()
+        if not prepared(records, active):
+            commit(info, before, active, True, route, False)
+        print('  Both settings copies verified on %s. No firmware was installed.' % active)
+        print('  Check the intended package and recovery plan before using the screen or USB.')
+        return
+
+    quick = action == 'switch'
+    target = OTHER[active] if quick else action
+    switching = target in OTHER and target != active
+    if switching:
+        image, (release, build) = boot_info(target)
+        require((build == DUAL or release == version) and build in NOTES,
+                'Different firmware or unsupported kernel on p%d. Do not switch.' % writer.SLOTS[target][0])
+        if build in CUSTOM_BUILDS and mode == 'cartographer':
+            check_launcher(target, build)
+        require(mode == 'cartographer' or build not in CUSTOM_BUILDS, 'Custom kernel requires Cartographer.')
+        if build == DUAL:
+            print('  Experimental dual-slot kernel. No automatic rollback.')
+        if not confirm_selection(info, target, build, quick, False):
+            print('  Cancelled. No boot changes.')
+            return
+    hashes, other_build = verify_images(info, version)
+    require(other_build in NOTES, 'Inactive kernel is not supported for switching.')
+    if other_build in CUSTOM_BUILDS:
+        require(mode == 'cartographer', 'Custom kernel requires Cartographer.')
+        check_launcher(OTHER[active], other_build)
     require(guard(info, route) == before, 'State changed while checking slots.')
-    if action == 'install':
-        print('  Custom B is already installed and running. Nothing changed.')
-        return
-    if action == active:
-        print('  Already running and saved. Nothing changed.')
-        return
     if action == 'verify':
         print('  Both slots and the active setup verified.')
         return
-    if prepare:
-        helper = '/etc/ota_bin/local_ota_update.sh'
-        require(digest(helper) == digest('/rom' + helper) == LOCAL_OTA, 'Unknown updater.')
-        if action == 'prepare-check':
-            return
-        if prepared(records):
-            print('  Stock A already prepared. No settings written.')
-            return
-    target = 'A' if prepare else action
-    if not confirm_selection(info, target, build, quick_switch, prepare):
-        print('  Cancelled. No boot changes.')
+    if not switching:
+        print('  Already running and saved. Nothing changed.')
         return
-    verify_base()
-    require(digest(part(5)) == image and guard(info, route) == before, 'Recheck the printer.')
-    verified, next_route = commit(info, before, target, prepare, route, build == CUSTOM)
-    if prepare:
-        print('  Both settings copies verified on A. No firmware was installed.')
-        print('  Check the intended package and recovery plan before using the screen or USB.')
-    elif quick_switch:
+    require(hashes[writer.SLOTS[target][0]] == image, 'Destination changed. Recheck the printer.')
+    verified, next_route = commit(info, before, target, False, route, build)
+    if quick:
         print('  Saved %s and verified readback.' % target)
         reboot_selected(info, target, verified, next_route)
     else:
