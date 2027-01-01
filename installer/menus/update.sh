@@ -807,12 +807,13 @@ migration_apply_components() {
         else
             warn "$(migration_component_label "$component") refresh failed; it remains pending"
             failures=$((failures + 1))
-            if [ "$component" = moonraker-service ] && [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ]; then
+            # A later installer may still need to create custom/main.cfg.
+            # Leave restart markers and migration receipts alone on failure.
+            if [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ]; then
                 rm -f "$succeeded" "$activated"
-                warn 'Moonraker service recovery failed; leaving the OTA review pending.'
+                warn 'OTA repair incomplete. Skipping the final restart. Retry the setup review after fixing the error.'
                 return 1
             fi
-            if [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ]; then break; fi
         fi
     done 3< "$components_file"
 

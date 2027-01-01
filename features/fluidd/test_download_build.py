@@ -94,6 +94,34 @@ class PinnedBuildTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'pin'):
                     download_build.check_replacement(root, stage)
 
+    def test_newer_k2_revision_is_reusable_but_never_a_stable_download_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'stage'
+            stage.mkdir()
+            (stage / '.version').write_text('v1.38.3')
+            pin = root / 'stable-release.txt'
+            pin.write_text('v1.39.0-k2.3 v1.38.3 ' + 'a' * 64)
+            with self.assertRaises(ValueError):
+                download_build.stable_build(pin)
+            stable = dict(version='v1.38.3', minimum='v1.38.3')
+            with patch.object(download_build, 'STABLE_BUILD', stable):
+                for version, keep in [('v1.39.0-k2.3', True), ('v1.39.0-k2.12', True),
+                                      ('v1.38.3-k2.1', False), ('v1.37.6-k2.3', False),
+                                      ('v1.39.0-k2.3-rc', False), ('v1.39.0-rc.3', False),
+                                      ('v1.39.0-k2.bad', False)]:
+                    (root / '.version').write_text(version)
+                    release = dict(project_name='fluidd', project_owner='Rcpilot33', version=version)
+                    (root / 'release_info.json').write_text(json.dumps(release))
+                    self.assertEqual(download_build.check_installed(None, root), keep, version)
+                    if keep:
+                        with self.assertRaisesRegex(ValueError, 'downgrade'):
+                            download_build.check_replacement(root, stage)
+                        for change in (dict(version='v1.39.0'), dict(project_owner='other'),
+                                       dict(project_name='other')):
+                            (root / 'release_info.json').write_text(json.dumps(dict(release, **change)))
+                            self.assertFalse(download_build.check_installed(None, root))
+
     def test_stable_transition_rejects_test_missing_and_mismatched_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

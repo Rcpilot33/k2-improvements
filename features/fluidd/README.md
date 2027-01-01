@@ -59,8 +59,12 @@ No manual ZIP transfer is required.
 The installer downloads the pinned release of `Rcpilot33/fluidd` and verifies
 the ZIP checksum, version and required capabilities before replacing the UI.
 The update action keeps a compatible stable UI at or above the required
-version while refreshing the bridge. An automatic install refuses to downgrade
-a newer UI. Dashboard layouts and settings stored in Moonraker stay in place.
+version while refreshing the bridge. It also keeps a newer K2 revision such
+as `v1.39.0-k2.3` when the release metadata matches and all three capability
+markers are present and compatible. This lets OTA recovery restore the bridge
+and updater after a firmware change. New installs still use the pinned stable
+ZIP. An automatic install refuses to downgrade a newer UI. Dashboard layouts
+and settings stored in Moonraker stay in place.
 
 Migration `fluidd-stable-consolidated-release-v9` also covers printers that
 completed the earlier test migrations. It restores the normal Fluidd web updater,
