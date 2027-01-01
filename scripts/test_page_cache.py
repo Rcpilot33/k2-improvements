@@ -262,12 +262,12 @@ export MIGRATION_STATE_DIR="$PWD/state"
         self.assertEqual(run.returncode == 0, success, run.stdout)
         return run.stdout.decode()
 
-    def menu(self, answers, carto, model="F012", active=False):
+    def menu(self, answers, carto, model="F012", active=False, firmware="1.1.8.0"):
         return self.shell(r"""
 . "$INSTALLER_DIR/installer/lib/common.sh"
 . "$INSTALLER_DIR/installer/detect/features.sh"
 . "$INSTALLER_DIR/installer/menus/workflows.sh"
-detect_installed_firmware() { echo 1.1.8.0; }
+detect_installed_firmware() { echo "$FW"; }
 clear() { :; }
 migration_pending_component_count() { echo 0; }
 is_cartographer() { test "$CARTO" = 1; }
@@ -277,7 +277,7 @@ run_extra_name() { echo "EXTRA $1"; }
 python3() { echo "called $*"; }
 if [ "$ACTIVE" = 1 ]; then is_memory_management() { return 0; }; fi
 menu_maintenance
-""", answers, CARTO=str(int(carto)), K2_PRINTER_MODEL=model, ACTIVE=str(int(active)))
+""", answers, CARTO=str(int(carto)), K2_PRINTER_MODEL=model, ACTIVE=str(int(active)), FW=firmware)
 
     def test_plus_single_toggle_and_history(self):
         for carto in (False, True):
@@ -301,6 +301,26 @@ menu_maintenance
             self.assertIn("page_cache.py --stats", out)
             self.assertEqual(out.count("called "), 1)
             self.assertFalse((self.base / "state/memory-management").exists())
+
+    def test_cache_menu_stats_before_and_after_upgrade_are_read_only(self):
+        state = self.base / "state"
+        for upgraded in (False, True):
+            if upgraded:
+                self.flag.mkdir(parents=True)
+                receipt = state / "completed-migrations"
+                receipt.write_text("k2-plus-memory-restart-only-v8\n")
+            for model, fw in (("F008", "1.1.8.2"), ("F012", "1.1.8.3")):
+                for carto in (False, True):
+                    with self.subTest(model=model, carto=carto, upgraded=upgraded):
+                        option = 7 if carto else 6
+                        out = self.menu(f"{option}\n3\n\n0\n0\n", carto, model, firmware=fw)
+                        self.assertIn("3. View memory, fragmentation and allocation stalls", out)
+                        self.assertIn("page_cache.py --stats", out)
+                        self.assertEqual(out.count("called "), 1)
+                        self.assertEqual(self.flag.is_dir(), upgraded)
+                        self.assertFalse((state / "memory-management").exists())
+                        if upgraded:
+                            self.assertEqual(receipt.read_text(), "k2-plus-memory-restart-only-v8\n")
 
     def test_cache_entry_follows_existing_maintenance_actions(self):
         for carto in (False, True):

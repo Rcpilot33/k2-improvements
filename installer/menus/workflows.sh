@@ -293,7 +293,7 @@ menu_page_cache() {
         if [ -d "$flag" ]; then mode=ON; fi
         printf '\n  Clear after successful protected restarts   %s\n\n' "$mode"
         cat <<'EOF'
-  This experimental action syncs writes and frees clean file cache once.
+  Option 1 is experimental. It syncs writes and frees clean file cache once.
   Expect a brief CPU and disk load while the cache refills. It does not
   compact memory. Use only when idle with all heater targets at zero.
 
@@ -307,7 +307,8 @@ EOF
         else
             ui_menu_item 2 'Enable automatic clear'
         fi
-        printf '\n  0. Back\n\nSelect [0-2]: '
+        ui_menu_item 3 'View memory, fragmentation and allocation stalls'
+        printf '\n  0. Back\n\nSelect [0-3]: '
         read_prompt choice
         case "$choice" in
             1)
@@ -323,6 +324,11 @@ EOF
                 elif confirm 'Clear page cache after each successful protected restart when idle?'; then
                     mkdir -p "$flag" || { warn 'Could not enable automatic clear.'; press_enter; }
                 fi
+                ;;
+            3)
+                "${K2_PYTHON:-python3}" -B "$INSTALLER_DIR/scripts/page_cache.py" --stats ||
+                    warn 'Could not read memory statistics.'
+                press_enter
                 ;;
             0|b|B|q|Q) return ;;
         esac

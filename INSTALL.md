@@ -572,6 +572,9 @@ Open **Maintenance and recovery > Page cache maintenance** (7 with
 Cartographer, 6 with the stock probe). Option 1
 runs a single clear after confirmation. Option 2 turns automatic clearing
 on or off. It starts **off**. Enabling it does not run a clear immediately.
+Option 3 displays current memory, fragmentation and allocation stalls since
+boot. It reads the counters without clearing the cache or changing settings.
+Copy the output before restarting if you want to compare boots.
 
 Automatic mode runs once after the final successful protected firmware
 restart, including installer code reloads and protected SAVE_CONFIG.
