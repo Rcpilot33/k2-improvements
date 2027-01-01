@@ -662,9 +662,10 @@ cycle manually when ready. A Klipper restart leaves the Linux kernel running.
 
 On a K2 Plus with Cartographer, confirming a Linux reboot after switching
 slots enables one startup check. The installer records the connected CFS
-units and creates a temporary boot script. The script removes itself before
-checking the new boot. If the CFS inventory is unavailable before reboot,
-the switch proceeds without automatic recovery.
+units and creates a temporary boot script. The script removes itself and
+waits in the background for UDISK (p14) and the recovery file. This wait
+counts toward the three-minute startup window. If the CFS inventory is
+unavailable before reboot, the switch proceeds without automatic recovery.
 
 For the first three minutes of startup, only a confirmed **CM-2798E**
 shutdown (`key798` for motor `e`) can trigger one protected

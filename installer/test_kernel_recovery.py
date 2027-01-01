@@ -3,6 +3,7 @@ import contextlib
 import io
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -130,22 +131,66 @@ class SwitchRecoveryTests(unittest.TestCase):
 
 
 class BootHookTests(unittest.TestCase):
-    def test_hook_consumed_once_even_if_worker_fails(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            hook = root / 'S99test'
-            boot = root / 'boot-id'
-            boot.write_text(OLD)
-            with patch.object(recovery, 'BOOT_ID', boot), patch.object(recovery, 'HOOK', hook), \
-                    patch.object(recovery, 'ROOT', root), patch.object(recovery, 'LOG', root / 'log'):
-                recovery.arm('B', slots.STOCK_182, [1, 2])
-                with self.assertRaises(FileExistsError):
-                    recovery.arm('A', slots.DUAL, [])
-                self.assertIn(OLD + ' B ' + slots.STOCK_182 + ' 12', hook.read_text())
-                subprocess.run(['sh', str(hook), 'stop'], check=True)
-                self.assertTrue(hook.exists())
-                subprocess.run(['sh', str(hook), 'boot'], check=True)
-                self.assertFalse(hook.exists())
-                recovery.arm('A', slots.DUAL, [])
-                recovery.disarm()
-                self.assertFalse(hook.exists())
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.hook = self.root / 'S99test'
+        self.log = self.root / 'log'
+        self.worker = self.root / 'installer' / 'kernel_recovery.py'
+        self.worker.parent.mkdir()
+        boot = self.root / 'boot-id'
+        boot.write_text(OLD)
+        for key, value in [('BOOT_ID', boot), ('HOOK', self.hook), ('ROOT', self.root), ('LOG', self.log)]:
+            stack.enter_context(patch.object(recovery, key, value))
+        recovery.arm('B', slots.STOCK_182, [1, 2])
+
+    def boot(self, uptime, mount, on_sleep="echo '180.00 0' >| uptime"):
+        # Run the generated shell with synthetic proc/sys files and a tiny
+        # Python worker. Advance boot time deterministically between polls.
+        for name, data in [('uptime', uptime), ('mountinfo', mount), ('dev', '259:6')]:
+            (self.root / name).write_text(data + '\n')
+        script = self.hook.read_text().replace('/proc/uptime', 'uptime')
+        script = script.replace('/proc/self/mountinfo', 'mountinfo')
+        script = script.replace('/sys/class/block/mmcblk0p14/dev', 'dev')
+        script = script.replace('sleep 1 || break', on_sleep)
+        self.hook.write_text(script)
+        subprocess.run(['sh', str(self.hook), 'boot'], cwd=self.root, check=True, timeout=3)
+        self.assertFalse(self.hook.exists())
+        for _ in range(150):
+            if self.log.exists():
+                log = self.log.read_text()
+                if 'Worker ran' in log or 'No restart.' in log:
+                    return log
+            time.sleep(0.02)
+        self.fail(self.log.read_text() if self.log.exists() else 'Missing boot log')
+
+    def test_hook_consumed_once_even_if_worker_missing(self):
+        with self.assertRaises(FileExistsError):
+            recovery.arm('A', slots.DUAL, [])
+        subprocess.run(['sh', str(self.hook), 'stop'], check=True)
+        self.assertTrue(self.hook.exists())
+        log = self.boot('179.00 0', '30 25 259:6 / /mnt/UDISK rw')
+        self.assertIn('No restart.', log)
+        recovery.arm('A', slots.DUAL, [])
+        recovery.disarm()
+        self.assertFalse(self.hook.exists())
+
+    def test_delayed_mount_then_worker_appears(self):
+        (self.root / 'worker').write_text("import sys\nprint('Worker ran', *sys.argv[1:])\n")
+        log = self.boot('8.00 0', '', """
+        case "$up" in
+            8.00) echo '30 25 259:6 / /mnt/UDISK rw' >> mountinfo
+                  echo '11.00 0' >| uptime ;;
+            11.00) mv worker installer/kernel_recovery.py
+                   echo '12.00 0' >| uptime ;;
+            *) exit 1 ;;
+        esac""")
+        self.assertIn('UDISK ready at 12.00', log)
+        self.assertIn('Worker ran ' + OLD + ' B ' + slots.STOCK_182 + ' 12', log)
+
+    def test_wrong_mount_never_launches_worker(self):
+        self.worker.write_text("print('Worker ran')\n")
+        log = self.boot('179.99 0', '30 25 259:5 / /mnt/UDISK rw')
+        self.assertIn('No restart.', log)
+        self.assertNotIn('Worker ran', log)

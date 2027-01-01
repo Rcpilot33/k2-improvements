@@ -58,7 +58,21 @@ def arm(target, build, boxes):
 rm '{HOOK}' || exit 0
 umask 077
 set -C
-/usr/bin/python3 -IBS -u '{ROOT}/installer/kernel_recovery.py' {previous} {target} {build} {ids} </dev/null >'{LOG}' 2>&1 &
+(
+    # OpenWrt starts services concurrently. Never hold up the UDISK mount.
+    echo 'Waiting for UDISK and the kernel recovery file...'
+    worker='{ROOT}/installer/kernel_recovery.py'
+    while read -r up _ < /proc/uptime && [ "${{up%%.*}}" -lt {WINDOW} ]; do
+        if read -r dev < /sys/class/block/mmcblk0p14/dev &&
+           [ -n "$dev" ] && grep -Fq " $dev / /mnt/UDISK " /proc/self/mountinfo &&
+           [ -r "$worker" ]; then
+            echo "UDISK ready at $up seconds. Starting kernel recovery check."
+            exec /usr/bin/python3 -IBS -u "$worker" {previous} {target} {build} {ids}
+        fi
+        sleep 1 || break
+    done
+    echo 'Stopped. UDISK or kernel recovery file unavailable during startup. No restart.'
+) </dev/null >'{LOG}' 2>&1 &
 exit 0
 """
     # Publish only the complete executable. Never overwrite a pre-existing hook.
