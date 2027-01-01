@@ -1,4 +1,5 @@
 """Manage only the files owned by the optional K2 memory package."""
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -7,6 +8,27 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from ensure_included import add_include
 import page_cache
+
+
+def halted_on_missing_main(cfg):
+    # A confirmed OTA repair may have recreated main.cfg while the old Klippy
+    # process is still halted. No motion or heater status exists in that case.
+    if not (cfg / "custom/main.cfg").is_file():
+        return False
+    query = page_cache.QUERY.replace("webhooks=state", "webhooks=state,state_message")
+    with page_cache.urlopen(query, timeout=2) as response:
+        status = json.load(response)["result"]["status"]
+    hooks = status["webhooks"]
+    message = (hooks.get("state_message") or "").partition("\n")[0]
+    return (hooks["state"] == "error"
+            and message.startswith("Include file '")
+            and message.endswith("/custom/main.cfg' does not exist")
+            and status["motor_control"]["motor_ready"] is None
+            and status["print_stats"]["state"] is None
+            and status["idle_timeout"]["state"] is None
+            and status["virtual_sdcard"]["is_active"] is None
+            and status["pause_resume"]["is_paused"] is None
+            and all(status[name]["target"] is None for name in page_cache.HEATERS))
 
 
 def replace(path, data):
@@ -75,8 +97,12 @@ def configure(action, cfg, klipper, state):
 if __name__ == "__main__":
     try:
         action, cfg, klipper, state = sys.argv[1:]
-        if action != "check":
+        if action == "ota-install" and halted_on_missing_main(Path(cfg)):
+            print("Staging memory management for verification after the protected restart.")
+        elif action != "check":
             page_cache.require_idle()
+        if action == "ota-install":
+            action = "install"
         if not configure(action, Path(cfg), Path(klipper), Path(state)):
             sys.exit(1)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:

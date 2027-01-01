@@ -28,8 +28,22 @@ class MemoryUpgrade(unittest.TestCase):
             helper = (ROOT / "scripts/page_cache.py").read_bytes()
             stub = b'''
 import io
-def require_idle(): pass
-def urlopen(*args, **kwargs):
+def require_idle():
+    if os.environ.get("HALTED"):
+        raise RuntimeError("not ready")
+def urlopen(url, **kwargs):
+    if "state_message" in url:
+        message = "Include file '/mnt/UDISK//printer_data/config/custom/main.cfg' does not exist"
+        status = dict(webhooks=dict(state="error", state_message=message),
+                      motor_control=dict(motor_ready=None), print_stats=dict(state=None),
+                      idle_timeout=dict(state=None), virtual_sdcard=dict(is_active=None),
+                      pause_resume=dict(is_paused=None))
+        status.update({heater: dict(target=None) for heater in HEATERS})
+        if os.environ.get("HALTED") == "busy":
+            status["print_stats"]["state"] = "printing"
+        if os.environ.get("HALTED") == "other":
+            status["webhooks"]["state_message"] = "Motor shutdown"
+        return io.StringIO(json.dumps({"result": {"status": status}}))
     worker = dict(restart_only=True, maintenance_revision=7 if os.environ["FAIL_VERIFY"] == "1" else 8)
     return io.StringIO(json.dumps({"result": {"status": {"k2_memory": worker}}}))
 '''
@@ -129,5 +143,28 @@ is_memory_management
 test -z "$(pending_ids)"
 test "$(grep -cx "$v8" "$MIGRATION_COMPLETED")" -eq 1
 test "$(grep -cx '\[include k2_memory.cfg\]' config/custom/main.cfg)" -eq 1
+
+# A downgrade loses the files, but keeps the preference and v8 receipt.
+rm config/custom/k2_memory.cfg klipper/klippy/extras/k2_memory.py
+touch state/settings-restart-pending
+export HALTED=missing
+if migration_repair_component memory-management; then exit 16; fi
+OTA_REVIEW_ACTIVE=1
+if migration_repair_component memory-management; then exit 17; fi
+for reason in busy other; do
+    if HALTED="$reason" K2_OTA_ACTIVITY_CONFIRM=1 migration_repair_component memory-management; then exit 18; fi
+done
+test ! -f config/custom/k2_memory.cfg
+FAIL_RESTART=1
+if K2_OTA_ACTIVITY_CONFIRM=1 migration_apply_components plan; then exit 19; fi
+test -f state/settings-restart-pending
+is_memory_management
+FAIL_RESTART=0
+K2_OTA_ACTIVITY_CONFIRM=1 migration_apply_components plan
+memory_restart_ready
+test ! -f state/settings-restart-pending
+test "$(grep -cx "$v8" "$MIGRATION_COMPLETED")" -eq 1
+test "$(grep -cx '\[include k2_memory.cfg\]' config/custom/main.cfg)" -eq 1
+test ! -e state/clear-page-cache-after-restart
 ''', cwd=base, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

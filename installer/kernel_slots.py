@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import quote
 from urllib.request import urlopen
 import zlib
@@ -346,6 +347,30 @@ def check_launcher(slot='B', build=CUSTOM):
                 hashlib.sha256(original).hexdigest() ==
                 '61e075f1d12c2dc28aaab523fae1dac5d9f4f4e577a2e688f0454166d6b972ac',
                 'Custom probe launcher mismatch.')
+
+
+def restore_stock_bridge(info, mode):
+    active, selected, build = info
+    # OTA releases can reuse the same kernel. Check the running build and
+    # the launcher's actual dependencies independently of the release label.
+    require(mode == 'cartographer' and active == selected and build in STOCK_NOTES.values(),
+            'Expected the selected stock kernel after OTA.')
+    previous = OTHER[active]
+    require(os.readlink(LINK) in (str(DUAL_ROUTES[previous]), str(BRIDGE)) and not os.path.lexists(PROBE),
+            'Cartographer route changed. Review the probe before continuing.')
+    check_launcher(previous, DUAL)
+    launcher.exclusive()
+    # The verified launcher restores the stock bridge link itself. Do not
+    # change slot selection or issue a separate Klipper restart here.
+    subprocess.run(['/etc/init.d/cartographer', 'start'], check=True, timeout=15)
+    for _ in range(30):
+        if PROBE.exists():
+            require(os.readlink(LINK) == str(BRIDGE) and os.readlink(PROBE).startswith('/dev/pts/'),
+                    'Unexpected stock Cartographer route.')
+            print('  Stock Cartographer USB bridge restored.')
+            return
+        time.sleep(1)
+    raise RuntimeError('Cartographer USB bridge did not return. Check the probe before retrying.')
 
 
 def probe(native, route):
@@ -739,6 +764,8 @@ def run(action, version, mode='cartographer'):
         return summary(info, version)
     if action == 'status':
         return show(info, version, overview=True)
+    if action == 'ota-bridge':
+        return restore_stock_bridge(info, mode)
     if action != 'switch':
         show(info, version)
     if action == 'ota':

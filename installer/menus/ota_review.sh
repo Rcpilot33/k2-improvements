@@ -153,6 +153,20 @@ ota_component_ready() {
     esac
 }
 
+# After a custom-to-stock OTA the launcher can exhaust its startup retries
+# before the saved cartographer.cfg is restored. Its files still look installed.
+ota_bridge_missing() {
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] && [ ! -e /dev/cartographer ] || return 1
+    case "$(readlink /mnt/UDISK/bin/usb_bridge_new 2>/dev/null)" in
+        /mnt/UDISK/bin/k2-kernel-dual-p[67]) ;;
+        /mnt/UDISK/root/k2-improvements/features/cartographer/usb_bridge_new)
+            # The launcher swaps the link before the bridge opens the port.
+            [ -f "$MIGRATION_STATE_DIR/ota-bridge-pending" ] || return 1 ;;
+        *) return 1 ;;
+    esac
+    grep -Eq '^[[:space:]]*serial:[[:space:]]*/dev/cartographer([[:space:]]|$)' "$PRINTER_CFG_DIR/custom/cartographer.cfg"
+}
+
 ota_scan() {
     local setup="$1" options="$2" name components
     components='better-init skip-setup moonraker-service moonraker-source fluidd screws_tilt_adjust'
@@ -164,7 +178,11 @@ ota_scan() {
     fi
     if is_start_print_fast_stop_eligible; then components="$components start-print-fast-stop"; fi
     for name in $components $options; do
-        if ! ota_component_ready "$name" >/dev/null 2>&1; then echo "$name"; fi
+        if ! ota_component_ready "$name" >/dev/null 2>&1; then
+            echo "$name"
+        elif [ "$name" = cartographer ] && ota_bridge_missing; then
+            echo cartographer-bridge
+        fi
     done
 }
 

@@ -94,6 +94,40 @@ class SlotTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             k.saved(b'bootA', b'rootfsB')
 
+    def test_ota_starts_verified_dual_launcher_on_opposite_stock_slot_only(self):
+        for active, version, build in [('B', '1.1.8.0', k.STOCK), ('A', '1.1.8.2', k.STOCK_182),
+                                       ('B', '1.1.9.9', k.STOCK_182)]:
+            self.info = active, active, build
+            previous = k.OTHER[active]
+            route = k.DUAL_ROUTES[previous]
+            with patch.object(k.launcher, 'exclusive'), patch.object(os.path, 'lexists', return_value=False), \
+                    patch.object(Path, 'exists', side_effect=[False, True]), patch.object(k.time, 'sleep'), \
+                    patch.object(os, 'readlink', side_effect=[str(route), str(k.BRIDGE), '/dev/pts/1']):
+                k.run('ota-bridge', version)
+            self.launcher.assert_called_with(previous, k.DUAL)
+            self.reboot.assert_called_once_with(['/etc/init.d/cartographer', 'start'], check=True, timeout=15)
+            self.reboot.reset_mock()
+        self.writer.assert_not_called()
+
+    def test_ota_bridge_rejects_conflicts_and_timeout(self):
+        self.link = k.DUAL_ROUTES['B']
+        for info, mode in [(('A', 'B', k.STOCK), 'cartographer'), (('A', 'A', k.DUAL), 'cartographer'),
+                           (('A', 'A', 'unknown'), 'cartographer'),
+                           (('A', 'A', k.STOCK), 'stock'), (('B', 'B', k.STOCK), 'cartographer')]:
+            self.info = info
+            with self.assertRaises(RuntimeError):
+                k.run('ota-bridge', '1.1.8.0', mode)
+        self.info = 'A', 'A', k.STOCK
+        with patch.object(os.path, 'lexists', return_value=True), self.assertRaises(RuntimeError):
+            k.run('ota-bridge', '1.1.8.0')
+        self.reboot.assert_not_called()
+        with patch.object(k.launcher, 'exclusive'), patch.object(os.path, 'lexists', return_value=False), \
+                patch.object(Path, 'exists', return_value=False), patch.object(k.time, 'sleep'), \
+                self.assertRaisesRegex(RuntimeError, 'did not return'):
+            k.run('ota-bridge', '1.1.8.0')
+        self.reboot.assert_called_once()
+        self.writer.assert_not_called()
+
     def test_corrupt_queued_unknown_and_inconsistent_fail_closed(self):
         raw = self.data[0]
         for bad in [raw[:-1], bytes([raw[0] ^ 1]) + raw[1:],

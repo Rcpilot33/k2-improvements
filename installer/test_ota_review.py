@@ -89,6 +89,64 @@ python3() { return "$RUNTIME_STATUS"; }
         result.stderr = result.stderr.decode()
         return result
 
+    def test_ota_macro_repair_keeps_saved_fan_speed_on_retry(self):
+        overrides = self.state / "overrides.cfg"
+        overrides.write_text("[gcode_macro _M191_VARS]\nvariable_circulation_fan_speed: 25.0\ngcode:\n")
+        script = """
+INSTALLER_DIR=$PWD
+OTA_REVIEW_ACTIVE=1
+sh() {
+    test "$1" = "$INSTALLER_DIR/features/macros/install.sh" || return 1
+    command python3 -B features/macros/overrides/ensure_m191_settings.py "$MIGRATION_STATE_DIR/overrides.cfg"
+}
+migration_repair_component macros
+"""
+        for _ in range(2):
+            result = self.shell(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("variable_circulation_fan_speed: 25.0\n", overrides.read_text())
+            self.assertEqual(overrides.read_text().count("variable_circulation_fan_high_speed:"), 1)
+
+    def test_ota_bridge_only_for_installed_plus_cartographer_with_dual_launcher(self):
+        custom = self.state / "config/custom"
+        custom.mkdir(parents=True)
+        (custom / "cartographer.cfg").write_text("serial: /dev/cartographer\n")
+        harness = """
+PRINTER_CFG_DIR="$MIGRATION_STATE_DIR/config"
+INSTALLER_DIR=$PWD
+readlink() { echo "$ROUTE"; }
+ota_scan "$SETUP" ""
+"""
+        route = "/mnt/UDISK/bin/k2-kernel-dual-p6"
+        self.assertEqual(self.shell(harness, SETUP="cartographer", ROUTE=route, FW="1.1.9.9").stdout,
+                         "cartographer-bridge\n")
+        for model, setup, link, expected in [
+                ("F008", "cartographer", route, "cartographer-bridge\n"),
+                ("F008", "stock-probe", route, ""), ("F012", "cartographer", route, ""),
+                ("F008", "cartographer", "/other/bridge", "")]:
+            result = self.shell(harness, K2_PRINTER_MODEL=model, SETUP=setup, ROUTE=link)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, expected)
+        repair = """
+K2_PYTHON=bridge
+bridge() { echo "called $4"; return "$FAIL"; }
+OTA_REVIEW_ACTIVE=1
+K2_OTA_ACTIVITY_CONFIRM=1 migration_repair_component cartographer-bridge
+"""
+        pending = self.state / "ota-bridge-pending"
+        first = self.shell(harness + repair, SETUP="cartographer", ROUTE=route, FAIL="1")
+        self.assertNotEqual(first.returncode, 0)
+        self.assertTrue(pending.exists())
+        stock = "/mnt/UDISK/root/k2-improvements/features/cartographer/usb_bridge_new"
+        retry = self.shell(harness + repair, SETUP="cartographer", ROUTE=stock, FAIL="0")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertIn("called ota-bridge", retry.stdout)
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.shell(harness, SETUP="cartographer", ROUTE=stock).stdout, "")
+        (custom / "cartographer.cfg").write_text("serial: /dev/ttyS1\n")
+        result = self.shell(harness, SETUP="cartographer", ROUTE=route)
+        self.assertEqual(result.stdout, "")
+
     def test_restart_preference_and_hook_review_for_both_probes(self):
         custom = self.state / "config/custom"
         custom.mkdir(parents=True)

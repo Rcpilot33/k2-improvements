@@ -13,6 +13,7 @@ migration_component_label() {
         menu-command) echo 'SSH menu command (k2)' ;;
         moonraker-source) echo 'Moonraker maintained K2 fork' ;;
         cartographer) echo 'Cartographer' ;;
+        cartographer-bridge) echo 'Cartographer USB bridge' ;;
         cartographer-preparation) echo 'Cartographer pre-print preparation' ;;
         macros) echo 'Macros (START_PRINT / M191 / bed mesh)' ;;
         save-config-restart) echo 'SAVE_CONFIG restart protection' ;;
@@ -509,12 +510,20 @@ migration_repair_component() {
             HOME="$pwd_home" python3 "$INSTALLER_DIR/features/moonraker/source.py" \
                 "$pwd_home/moonraker" --migrate
             ;;
+        cartographer-bridge)
+            [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ] && [ "${K2_OTA_ACTIVITY_CONFIRM:-0}" = 1 ] &&
+                ota_bridge_missing || return 1
+            touch "$MIGRATION_STATE_DIR/ota-bridge-pending" || return 1
+            "${K2_PYTHON:-python3}" -IBS -u "$INSTALLER_DIR/installer/kernel_slots.py" \
+                ota-bridge "$(detect_installed_firmware)" cartographer || return 1
+            rm -f "$MIGRATION_STATE_DIR/ota-bridge-pending"
+            ;;
         cartographer)
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 K2_KEEP_CARTOGRAPHER_CONFIG="${OTA_REVIEW_ACTIVE:-0}" \
                 sh "$INSTALLER_DIR/features/cartographer/install.sh"
             ;;
         macros)
-            HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
+            HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 K2_KEEP_M191_SETTINGS="${OTA_REVIEW_ACTIVE:-0}" \
                 sh "$INSTALLER_DIR/features/macros/install.sh"
             ;;
         save-config-restart)
@@ -526,7 +535,12 @@ migration_repair_component() {
                 sh "$INSTALLER_DIR/features/virtual-sdcard-guard/install.sh"
             ;;
         memory-management)
-            memory_restart_requested && memory_management_configure install
+            memory_restart_requested || return 1
+            if [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ] && [ "${K2_OTA_ACTIVITY_CONFIRM:-0}" = 1 ]; then
+                memory_management_configure ota-install
+            else
+                memory_management_configure install
+            fi
             ;;
         memory-diagnostics)
             # OTA recovery has its own saved opt-in list and can restore missing files.
@@ -650,7 +664,7 @@ migration_component_restart_kind() {
         menu-command) echo none ;;
         stock-chamber-camera) echo none ;;
         reporting-photos) echo none ;;
-        memory-management|cartographer-preparation|cartographer-registration) echo code ;;
+        memory-management|cartographer-bridge|cartographer-preparation|cartographer-registration) echo code ;;
         cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
             ;;
