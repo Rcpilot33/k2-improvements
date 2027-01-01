@@ -193,6 +193,19 @@ class BootHookTests(unittest.TestCase):
         self.assertFalse(self.hook.exists())
         return self.log.read_text()
 
+    def test_trial_hook_binds_settings_without_motor_restart(self):
+        recovery.disarm()
+        for digest in ('0' * 63, '0' * 64 + '; reboot'):
+            with self.assertRaises(ValueError):
+                recovery.arm('B', slots.DUAL, [], trial=digest)
+        recovery.arm('B', slots.DUAL, [], trial='a' * 64)
+        self.worker.write_bytes(Path(recovery.__file__).read_bytes())
+        (self.worker.parent / 'kernel_slots.py').write_text(
+            "def finish_trial(*args):\n    print('cleanup', *args)\n")
+        log = self.boot('9.00 0', '30 25 259:6 / /mnt/UDISK rw')
+        self.assertIn('cleanup ' + OLD + ' B ' + slots.DUAL + ' ' + 'a' * 64, log)
+        self.assertIn('exit code 0', self.history.read_text())
+
     def test_hook_consumed_once_even_if_worker_missing(self):
         with self.assertRaises(FileExistsError):
             recovery.arm('A', slots.DUAL, [])

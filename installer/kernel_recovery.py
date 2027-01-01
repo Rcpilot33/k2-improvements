@@ -45,7 +45,7 @@ def before_switch():
         return None
 
 
-def arm(target, build, boxes):
+def arm(target, build, boxes, *, trial=None):
     # OpenWrt invokes S* with "boot". Consume the hook before starting the
     # observer, even if Python, UDISK or Moonraker subsequently fails.
     previous = BOOT_ID.read_text().strip()
@@ -53,6 +53,10 @@ def arm(target, build, boxes):
     if (target not in ('A', 'B') or not re.fullmatch('[0-9a-f]{64}', build)
             or not re.fullmatch('[0-9a-f-]{36}', previous) or not re.fullmatch('-|[1-4]+', ids)):
         raise ValueError('Invalid kernel switch recovery data.')
+    if trial is not None:
+        if boxes or not re.fullmatch('[0-9a-f]{64}', trial):
+            raise ValueError('Invalid one-time boot settings digest.')
+        ids = 'trial-' + trial
     script = f"""#!/bin/sh
 [ "$1" = boot ] || exit 0
 rm '{HOOK}' || exit 0
@@ -209,6 +213,10 @@ if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     try:
         old, slot, notes, ids = sys.argv[1:]
-        monitor(old, slot, notes, [] if ids == '-' else [int(x) for x in ids])
+        if ids.startswith('trial-'):
+            import kernel_slots
+            kernel_slots.finish_trial(old, slot, notes, ids[6:])
+        else:
+            monitor(old, slot, notes, [] if ids == '-' else [int(x) for x in ids])
     except ERRORS as exc:
         sys.exit('Stopped. No retry. Check the printer before homing. ' + str(exc))

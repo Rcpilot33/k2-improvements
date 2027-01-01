@@ -698,7 +698,9 @@ verified firmware filesystems. The installer checks the entire boot and
 root images of A (p4 and p6) and B (p5 and p7) against known K2 Plus
 images. A mixed pair after an update is expected. Switching stays blocked
 until the firmware matches. Two matching stock slots work with No-Carto.
-Custom kernels require the supported Cartographer setup.
+Installing a custom kernel or making it the default requires the supported
+Cartographer setup. A one-time test of an existing custom image also
+supports native PR Touch.
 
 During slot checks, each root filesystem has a progress bar showing MiB read
 and elapsed seconds. At 100% the read is complete. Wait for the checksum
@@ -719,6 +721,36 @@ changing installer revision or firmware requires a fresh check.
 | NOT INSTALLED | Both kernels are recognized stock images. |
 | UPDATE AVAILABLE | A slot contains an older custom build. If prompted, update the installer through main menu 6 and check again. |
 | SYNC REQUIRED | The dual-slot kernel matches but its filesystem differs. Use option 1 after reviewing the fallback. |
+
+#### Booting custom once
+
+**6. Boot custom kernel once (keep stock as default)** appears on a K2 Plus
+when the running and saved slots agree on stock, the other slot contains
+a recognized compatible custom kernel and the boot settings pass the
+preliminary checks. This experimental action leaves both normal boot
+selections on stock. It does not install an image or change probe profiles.
+
+1. Stay with the printer and have UART and FEL recovery available. Keep
+   the printer idle and unhomed, heaters off and below 50 °C, and 3DO video
+   off. Confirm the active probe works on stock first.
+2. Choose **6**. Confirm the displayed destination with `TRIAL A` or
+   `TRIAL B`, or press **Enter** to cancel. The installer checks both full
+   images and requires matching firmware. It temporarily changes the
+   fastboot handler, verifies both stock selections, then sets a one-use
+   RTC request and reboots Linux. SSH disconnects.
+3. The bootloader consumes the request before trying custom. The next
+   normal Linux reboot or power cycle should return to stock, even if
+   custom Linux fails to start. **There is no automatic reset on a hang.**
+   A failure before the request is consumed may leave it armed.
+4. After startup, check the kernel menu for custom running and stock next.
+   Check `/tmp/k2-switch-recovery.log` for factory fastboot restoration.
+   This startup hook only restores the fastboot handler. It never restarts
+   Klipper. Use **5 → 1** to verify the slots and probe before testing.
+   Leave firmware and slot settings alone during the trial.
+5. After a normal reboot, confirm stock is running and selected. If
+   fastboot cleanup was interrupted, verify the RTC request is clear and
+   use **4. Prepare for Creality firmware update** from stock to restore
+   the factory handler in both copies. No firmware update is required.
 
 #### Switching kernels
 

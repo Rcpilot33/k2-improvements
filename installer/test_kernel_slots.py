@@ -82,6 +82,171 @@ class SlotTests(unittest.TestCase):
         self.calls.append((slot, prepare))
         return self.data
 
+    def trial_setup(self):
+        self.data = record(165, k.select(self.values, 'B', True)), record(166, self.values)
+        self.prompt.return_value = 'TRIAL B'
+        self.stack.enter_context(patch.object(os, 'sync'))
+        self.rtc = self.mock('RTC')
+        self.rtc.read_text.return_value = '0x5f\n'
+        self.recovery.WINDOW = 180
+        self.recovery.BOOT_ID.read_text.return_value = 'new'
+        self.recovery.get.return_value = {'status': {'probe': {}, 'configfile': {'config': {'prtouch_v3': {}}}}}
+        self.stack.enter_context(patch.object(k.time, 'monotonic', return_value=12))
+
+    def test_trial_preserves_stock_even_if_custom_never_starts(self):
+        self.trial_setup()
+        k.run('trial-available', '1.1.8.0')
+        self.writer.assert_not_called()
+        k.run('trial', '1.1.8.0')
+        self.assertEqual(self.link, k.ROUTE)
+        self.assertEqual(self.calls, [('A', True)])
+        i, records = k.inspect_pair(self.data, 'A')
+        self.assertEqual(records[1-i], self.values)
+        self.assertEqual(records[i], {**self.values, b'boot_fastboot': k.TRIAL_HANDLERS['B']})
+        self.assertIn(b'bootB;setenv root_partition rootfsB;setenv mmc_root /dev/mmcblk0p7 rootwait',
+                      records[i][b'boot_fastboot'])
+        self.rtc.write_text.assert_called_once_with('bootloader\n')
+        self.reboot.assert_called_once_with(['/sbin/reboot'], check=True, timeout=10)
+        fingerprint = k.trial_digest(self.data)
+        self.recovery.arm.assert_called_once_with('B', k.CUSTOM, [], trial=fingerprint)
+        k.run('summary', '1.1.8.0')
+        self.assertIn('RTC request pending', self.console.getvalue())
+        self.assertNotIn('Next boot', self.console.getvalue())
+        # No Linux startup in custom. The next normal boot is already stock.
+        self.rtc.read_text.return_value = '0x0\n'
+        k.finish_trial('old', 'B', k.CUSTOM, fingerprint)
+        self.assertTrue(k.prepared(k.inspect_pair(self.data, 'A')[1], 'A'))
+        self.assertEqual(self.calls, [('A', True)] * 3)
+
+    def test_pr_touch_one_boot_from_stock_b_and_verify_without_reselecting(self):
+        self.trial_setup()
+        images = self.setup_182('B')
+        images[4], images[6] = writer.DUAL_PADDED, images[7]
+        self.link = None
+        k.run('verify', '1.1.8.2', 'stock')
+        with self.assertRaisesRegex(RuntimeError, 'Cartographer'):
+            k.run('switch', '1.1.8.2', 'stock')
+        self.prompt.return_value = 'TRIAL A'
+        k.run('trial', '1.1.8.2', 'stock')
+        self.assertIsNone(self.link)
+        self.launcher.assert_not_called()
+        i, records = k.inspect_pair(self.data, 'B')
+        self.assertIn(b'bootA;setenv root_partition rootfsA;setenv mmc_root /dev/mmcblk0p6 rootwait',
+                      records[i][b'boot_fastboot'])
+        self.assertEqual(records[1-i][b'boot_fastboot'], b'fastboot')
+        self.info = 'A', 'B', k.DUAL
+        self.rtc.read_text.return_value = '0x0\n'
+        with patch.object(Path, 'read_text', return_value='root=/dev/mmcblk0p6 k2_kernel_trial=1'):
+            k.finish_trial('old', 'A', k.DUAL, k.trial_digest(self.data))
+            k.run('summary', '1.1.8.2', 'stock')
+            k.run('verify', '1.1.8.2', 'stock')
+            for action in ['trial-available', 'trial', 'switch', 'A', 'B', 'install', 'prepare']:
+                with self.assertRaises(RuntimeError):
+                    k.run(action, '1.1.8.2', 'stock')
+        self.assertIn('One-time custom boot', self.console.getvalue())
+        self.assertTrue(k.prepared(k.inspect_pair(self.data, 'B')[1], 'B'))
+        self.assertEqual(self.calls, [('B', True)] * 3)
+        self.reboot.assert_called_once()
+
+    def test_trial_cancel_mixed_or_changed_guard_never_arms(self):
+        self.trial_setup()
+        for answer in ('', 'y', 'TRIAL A'):
+            self.prompt.return_value = answer
+            k.run('trial', '1.1.8.0')
+        self.prompt.return_value = 'TRIAL B'
+        with patch.dict(k.PARTITIONS, {5: writer.DUAL_PADDED, 7: k.STOCK_PAIRS['1.1.8.2'][1]}), \
+                self.assertRaisesRegex(RuntimeError, 'Different firmware'):
+            k.run('trial', '1.1.8.0')
+        with patch.object(k, 'guard', side_effect=[self.data, RuntimeError('busy')]), \
+                self.assertRaisesRegex(RuntimeError, 'busy'):
+            k.run('trial', '1.1.8.0')
+        self.assertEqual(self.link, k.BRIDGE)
+        self.writer.assert_not_called()
+        self.rtc.write_text.assert_not_called()
+        self.reboot.assert_not_called()
+
+    def test_trial_rechecks_eligibility_and_blocks_invalid_handlers(self):
+        self.trial_setup()
+        for action in ['trial-available', 'trial']:
+            for info in [('A', 'B', k.STOCK), ('B', 'B', k.CUSTOM), ('A', 'A', k.STOCK_182)]:
+                self.info = info
+                with self.assertRaises(RuntimeError):
+                    k.run(action, '1.1.8.0')
+            self.info = 'A', 'A', k.STOCK
+            for other in (k.PARTITIONS[4], writer.PREVIOUS, 'unknown'):
+                with patch.dict(k.PARTITIONS, {5: other}), self.assertRaises(RuntimeError):
+                    k.run(action, '1.1.8.0')
+            with patch.object(os.path, 'lexists', return_value=True), self.assertRaises(RuntimeError):
+                k.run(action, '1.1.8.0')
+        for handler in (k.TRIAL_HANDLERS['A'], k.TRIAL_HANDLERS['B'] + b';saveenv'):
+            with self.assertRaises(RuntimeError):
+                k.environment(record(166, {**self.values, b'boot_fastboot': handler}))
+        self.link = None
+        self.recovery.get.return_value['status']['configfile']['config']['mcu cartographer'] = {}
+        with self.assertRaisesRegex(RuntimeError, 'native PR Touch'):
+            k.run('trial', '1.1.8.0', 'stock')
+        self.prompt.assert_not_called()
+        self.writer.assert_not_called()
+        self.rtc.write_text.assert_not_called()
+        self.reboot.assert_not_called()
+
+    def test_trial_hook_failure_restores_fastboot_and_bridge(self):
+        self.trial_setup()
+        self.recovery.arm.side_effect = FileExistsError
+        with self.assertRaises(FileExistsError):
+            k.run('trial', '1.1.8.0')
+        self.assertTrue(k.prepared(k.inspect_pair(self.data, 'A')[1], 'A'))
+        self.assertEqual(self.link, k.BRIDGE)
+        self.recovery.disarm.assert_not_called()
+        self.rtc.write_text.assert_not_called()
+        self.reboot.assert_not_called()
+
+    def test_trial_uncertain_rtc_or_failed_reboot_keeps_stock_and_cleanup(self):
+        for flag in ('0x0', '0x5f'):
+            self.trial_setup()
+            self.link = k.BRIDGE
+            self.rtc.read_text.return_value = flag
+            self.reboot.side_effect = OSError('reboot failed')
+            with self.assertRaises((RuntimeError, OSError)):
+                k.run('trial', '1.1.8.0')
+            self.assertEqual(self.reboot.call_count, int(flag == '0x5f'))
+            self.rtc.write_text.assert_called_once_with('bootloader\n')
+            self.recovery.disarm.assert_not_called()
+            self.assertEqual(self.link, k.ROUTE)
+            self.assertIn('RTC may still be armed', self.console.getvalue())
+            self.assertTrue(all(k.saved(r[b'boot_partition'], r[b'root_partition']) == 'A'
+                                for r in k.inspect_pair(self.data, 'A')[1]))
+
+    def test_trial_cleanup_only_on_exact_subsequent_boot(self):
+        self.trial_setup()
+        k.run('trial', '1.1.8.0')
+        fingerprint = k.trial_digest(self.data)
+        for previous, digest in [('new', fingerprint), ('old', '0' * 64)]:
+            with self.assertRaises(RuntimeError):
+                k.finish_trial(previous, 'B', k.CUSTOM, digest)
+        with patch.object(k.time, 'monotonic', return_value=181), self.assertRaises(RuntimeError):
+            k.finish_trial('old', 'B', k.CUSTOM, fingerprint)
+        self.info = 'B', 'A', k.CUSTOM
+        with patch.object(Path, 'read_text', return_value='root=/dev/mmcblk0p7'), self.assertRaises(RuntimeError):
+            k.finish_trial('old', 'B', k.CUSTOM, fingerprint)
+        self.assertEqual(self.calls, [('A', True)])
+
+    def test_incomplete_trial_cleanup_recoverable_on_stock(self):
+        self.trial_setup()
+        k.run('trial', '1.1.8.0')
+        self.rtc.read_text.return_value = '0x0\n'
+        self.link = k.BRIDGE
+        k.run('summary', '1.1.8.0')
+        self.assertIn('Trial cleanup pending', self.console.getvalue())
+        for action in ('switch', 'install', 'trial', 'trial-available'):
+            with self.assertRaises(RuntimeError):
+                k.run(action, '1.1.8.0')
+        self.assertEqual(self.calls, [('A', True)])
+        self.prompt.return_value = 'PREPARE A'
+        k.run('prepare', '1.1.8.0')
+        self.assertTrue(k.prepared(k.inspect_pair(self.data, 'A')[1], 'A'))
+        self.reboot.assert_called_once()
+
     def test_root_requires_all_three_sources(self):
         arg = 'root=/dev/mmcblk0p7'
         mount = '1 0 179:7 / /rom ro'
@@ -928,7 +1093,7 @@ kernel_action verify
                 self.assertIn(text, log)
 
     def menu(self, path, choices, model='F008', probe='yes', backup='0', check='installed',
-             checks=0, header=0):
+             checks=0, header=0, trial=False):
         script = r'''
 set -eu
 . installer/lib/common.sh
@@ -940,6 +1105,7 @@ K2_PYTHON=mock_python
 mock_python() {
     case "$4" in
         summary|status) echo "kernel $4 $6"; return "$HEADER" ;;
+        trial-available) [ "$TRIAL" = True ] ;;
         check) echo checking >&2; [ "$CHECK" != failed ] || return 1; echo "$CHECK" ;;
         check-local) echo installed ;;
         *) echo "kernel $4 $6" ;;
@@ -975,7 +1141,7 @@ menu_maintenance
                                     cwd=ROOT, capture_output=True, env=dict(os.environ,
                                     K2_PRINTER_MODEL=model, PROBE=probe, BACKUP=backup,
                                     PRINTER_CFG_DIR=d + '/config', CHECK=check, HEADER=str(header),
-                                    MIGRATION_STATE_DIR=str(path)))
+                                    MIGRATION_STATE_DIR=str(path), TRIAL=str(trial)))
             log = Path(d) / 'logs/k2-installer.log'
             self.history = log.read_text() if log.exists() else ''
         self.assertEqual(result.stderr.count('checking'), checks)
@@ -1007,6 +1173,16 @@ menu_maintenance
             for call in ('kernel install', 'kernel A', 'kernel B', 'logged'):
                 self.assertNotIn(call, out)
 
+    def test_trial_hidden_choice_is_inert_and_pr_touch_uses_stock_mode(self):
+        for probe, available in [('no', False), ('partial', True)]:
+            out = self.menu(ROOT, '7\n6\n0\n0\n', probe=probe, trial=available)
+            self.assertNotIn('Boot custom kernel once', out)
+            self.assertNotIn('kernel-trial', self.history)
+        out = self.menu(ROOT, '7\n6\n0\n0\n', probe='no', trial=True)
+        self.assertIn('kernel trial stock', out)
+        self.assertIn('kernel-trial |', self.history)
+        self.assertNotIn('trial-available', self.history)
+
     def test_fresh_existing_and_completed_installations(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
@@ -1014,7 +1190,9 @@ menu_maintenance
                 if marker != 'fresh':
                     (path / marker).write_text('preserve')
                 before = {p.name: p.read_bytes() for p in path.iterdir()}
-                out = self.menu(path, '8\n3\n0\n0\n', checks=1)
+                out = self.menu(path, '8\n3\n0\n0\n', checks=1, trial=True)
+                self.assertIn('6. Boot custom kernel once', out)
+                self.assertNotIn('kernel trial ', out)
                 self.assertIn('8. Kernel and firmware', out)
                 self.assertIn('kernel summary', out)
                 self.assertIn('2. Switch kernels', out)

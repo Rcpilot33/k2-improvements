@@ -27,7 +27,7 @@ kernel_invoke() {
     local probe_mode
     probe_mode=cartographer
     case "$1" in
-        install|switch|A|B|verify|prepare-check|prepare)
+        install|switch|trial|trial-available|A|B|verify|prepare-check|prepare)
             if ! is_cartographer; then
                 if [ "$1" = install ] || has_cartographer_configuration; then
                     warn 'This action requires a complete Cartographer setup.'
@@ -96,7 +96,7 @@ menu_kernel_diagnostics() {
 }
 
 menu_kernel() {
-    local action result indicator note checked_revision revision
+    local action result indicator note checked_revision revision last
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || return 1
     result=not_checked
     checked_revision=
@@ -144,7 +144,12 @@ menu_kernel() {
         printf '\n'
         ui_menu_item 4 'Prepare for Creality firmware update'
         ui_menu_item 5 'Advanced diagnostics'
-        printf '\n  0. Back\n\nSelect [0-5]: '
+        last=5
+        if kernel_invoke trial-available >/dev/null 2>&1; then
+            ui_menu_item 6 'Boot custom kernel once (keep stock as default)'
+            last=6
+        fi
+        printf '\n  0. Back\n\nSelect [0-%s]: ' "$last"
         read_prompt action
         case "$action" in
             1)
@@ -164,6 +169,7 @@ menu_kernel() {
                 continue ;;
             4) kernel_prepare_firmware || : ;;
             5) menu_kernel_diagnostics; continue ;;
+            6) [ "$last" = 6 ] || continue; kernel_action trial || : ;;
             0|b|B|q|Q) return 0 ;;
             *) continue ;;
         esac

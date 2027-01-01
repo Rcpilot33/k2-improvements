@@ -78,6 +78,15 @@ BASELINE_182 = 'bd4d6949b1527db98ffd2fa1384141cd073ed1fdfdefee71268a93e97f412de2
 TRIAL = (b'setenv boot_partition bootB;setenv root_partition rootfsB;'
          b'setenv mmc_root /dev/mmcblk0p7 rootwait k2_compaction_trial=1;'
          b'run setargs_mmc boot_normal')
+# The RTC fastboot request is consumed by U-Boot. These setenv commands
+# affect only that boot. Never save the custom selectors or call saveenv.
+TRIAL_HANDLERS = {
+    slot: (f'setenv boot_partition boot{slot};setenv root_partition rootfs{slot};'
+           f'setenv mmc_root /dev/mmcblk0p{root} rootwait k2_kernel_trial=1;'
+           'run setargs_mmc boot_normal').encode()
+    for slot, (_, root) in writer.SLOTS.items()
+}
+PROBE_PENDING = Path('/mnt/UDISK/root/.k2-improvements/installer-state/stock-probe-pending')
 BASELINE = 'f674972779407ade7d1e4cdbec240587165d92c5d169a42d9f4a02ccd02c2fae'
 # Verified against BASELINE with only old_version changed from 1.1.6.4 to 1.1.8.2.
 BASELINE_180_FROM_182 = 'b4852224b0aca37a131e9b6fb4a1f6af0ea5c943b1458fb79d5aee56ec4b4981'
@@ -139,6 +148,16 @@ def kernel_label(slot, build):
     return '%s (%s)' % (name, slot)
 
 
+def on_trial(info):
+    active, selected, notes = info
+    return (active != selected and notes in CUSTOM_BUILDS
+            and 'k2_kernel_trial=1' in Path('/proc/cmdline').read_text().split())
+
+
+def trial_handler_present(records):
+    return any(r[b'boot_fastboot'] in TRIAL_HANDLERS.values() for r in records)
+
+
 def summary(info, version):
     active, selected, notes = info
     next_build = notes
@@ -146,13 +165,21 @@ def summary(info, version):
         next_build = BUILDS.get(digest(part(writer.SLOTS[selected][0])), (None, None))[1]
     print('  Firmware version      %s' % (version or 'unknown'))
     print('  Current kernel        %s' % kernel_label(active, notes))
+    if RTC.exists() and int(RTC.read_text(), 0) != 0:
+        print('  Saved default         %s' % kernel_label(selected, next_build))
+        print('\n  RTC request pending. The next boot may differ. Do not change firmware or slots.')
+        return
     print('  Next boot             %s' % kernel_label(selected, next_build))
-    if selected != active:
+    if on_trial(info):
+        print('\n  One-time custom boot. Restart Linux to return to stock. Do not update firmware.')
+    elif selected != active:
         print('\n  Restart pending. Do not update firmware until the selected slot boots.')
     elif not supported(version, notes):
         print('\n  Unsupported build. Check Advanced diagnostics before proceeding.')
     elif notes in CUSTOM_BUILDS:
         print('\n  Option 4 prepares this slot. A Creality update can overwrite stock %s.' % OTHER[active])
+    elif trial_handler_present(inspect_pair(pair(), selected)[1]):
+        print('\n  Trial cleanup pending. Use option 4 to restore factory fastboot before switching.')
 
 
 def slot_overview(info):
@@ -199,7 +226,9 @@ def show(info, version, *, overview=False):
         print('  Running root          %s (p%s)' % (active, '6' if active == 'A' else '7'))
         print('  Running kernel        %s' % NOTES.get(notes, 'unrecognized build'))
         print('  Saved boot and root   %s' % selected)
-    if selected != active:
+    if on_trial(info):
+        print('  One-time custom boot. Restart Linux to return to stock. Do not update firmware.')
+    elif selected != active:
         print('\n  STOP. Running and saved slots differ. Do not update firmware.')
         print('  Complete the selected boot and check again.')
     elif not supported(version, notes):
@@ -227,8 +256,9 @@ def environment(raw, older=False):
     stale = older and values.get(b'swu_next') == b'reboot' and (version == b'1.1.8.2' or downgrade)
     require(not values.get(b'swu_mode') and (not values.get(b'swu_next') or stale),
             'Firmware operation pending.')
-    saved(values[b'boot_partition'], values[b'root_partition'])
-    require(values.get(b'boot_fastboot') in (TRIAL, b'fastboot'), 'Unknown boot handler.')
+    slot = saved(values[b'boot_partition'], values[b'root_partition'])
+    require(values.get(b'boot_fastboot') in (TRIAL, b'fastboot', TRIAL_HANDLERS[OTHER[slot]]),
+            'Unknown boot handler.')
     canonical = values.copy()
     canonical.update({b'boot_partition': b'bootA', b'root_partition': b'rootfsA',
                       b'boot_fastboot': b'fastboot'})
@@ -763,6 +793,142 @@ def install(info, before, version):
           (target, active))
 
 
+def require_stock(info, version):
+    active, selected, notes = info
+    require(active == selected and version in STOCK_NOTES and notes == STOCK_NOTES[version],
+            'A one-time boot requires the running and saved stock slot.')
+    require(not os.path.lexists(PROBE_PENDING), 'Complete the pending probe change first.')
+
+
+def trial_candidate(info, version, before):
+    i, records = inspect_pair(before, info[1])
+    require(records[i].get(b'version', b'1.1.8.0') == version.encode()
+            and all(r[b'boot_fastboot'] == b'fastboot' for r in records),
+            'Verify firmware and restore factory fastboot before a one-time boot.')
+    target = OTHER[info[0]]
+    image, (release, build) = boot_info(target)
+    require(build in CUSTOM_BUILDS and (build == DUAL or release == version),
+            'A compatible custom kernel must already be installed in the other slot.')
+    return target, image, build
+
+
+def check_pr_touch():
+    status = kernel_recovery.get('printer/objects/query?configfile=config&probe')['status']
+    config = status['configfile']['config']
+    require('probe' in status and 'prtouch_v3' in config
+            and not any(key.startswith(('cartographer', 'mcu cartographer', 'k2_cartographer',
+                                        'k2_prtouch_version_compat')) for key in config),
+            'Verify native PR Touch before a one-time boot.')
+
+
+def trial_digest(settings):
+    return hashlib.sha256(b''.join(settings)).hexdigest()
+
+
+def restore_fastboot(settings, stock, recheck):
+    # Only clean up an exact trial pair. Even a power loss between saves
+    # leaves BOTH normal boot paths on stock, with factory fastboot newest.
+    i, records = inspect_pair(settings, stock)
+    factory = select(records[i], stock, True)
+    require(records[i] == {**factory, b'boot_fastboot': TRIAL_HANDLERS[OTHER[stock]]}
+            and records[1-i] == factory, 'Unexpected one-time boot settings.')
+    for index in (i, 1-i):
+        settings = vendor_save(settings, index, factory, True, recheck)
+    require(recheck() == settings and prepared(inspect_pair(settings, stock)[1], stock),
+            'Factory fastboot restoration incomplete.')
+
+
+def finish_trial(previous, target, build, expected):
+    """Restore fastboot access only. Returning to stock never depends on this hook."""
+    import fcntl
+
+    with open(__file__, 'rb') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        stock = OTHER[target]
+        info = state()
+        require(build in CUSTOM_BUILDS and info[1] == stock and
+                ((info == (target, stock, build) and on_trial(info)) or
+                 (info[0] == stock and info[2] in STOCK_NOTES.values()
+                  and 'k2_kernel_trial=' not in Path('/proc/cmdline').read_text())),
+                'Unexpected startup after one-time boot request.')
+
+        def recheck():
+            require(time.monotonic() < kernel_recovery.WINDOW
+                    and kernel_recovery.BOOT_ID.read_text().strip() != previous
+                    and state() == info, 'Unexpected boot or cleanup window closed.')
+            check_layout()  # includes RTC flag consumed and no active updater
+            return pair()
+
+        settings = recheck()
+        require(trial_digest(settings) == expected, 'Boot settings changed since the trial was armed.')
+        restore_fastboot(settings, stock, recheck)
+        print('One-time boot request consumed. Factory fastboot restored. Default remains stock', stock)
+
+
+def boot_once(info, before, version, route):
+    stock = info[0]
+    target, image, build = trial_candidate(info, version, before)
+    if route is None:
+        check_pr_touch()
+    else:
+        check_launcher(target, build)
+    print('  Experimental one-time boot to custom %s. Stock %s stays the default.' % (target, stock))
+    print('  Temporarily replace factory fastboot and request a Linux reboot. SSH will disconnect.')
+    print('  After the bootloader consumes the request, the next normal boot returns to stock.')
+    print('  No automatic reset if it hangs. Stay with the printer and have UART and FEL available.')
+    if input('  Type TRIAL %s to continue, or Enter to cancel > ' % target) != 'TRIAL ' + target:
+        print('  Cancelled. No boot changes.')
+        return
+    hashes, other = verify_images(info, version)
+    require(other == build and hashes[writer.SLOTS[target][0]] == image, 'Destination changed.')
+
+    def recheck():
+        require(not os.path.lexists(PROBE_PENDING), 'Probe change pending.')
+        current = guard(info, route)
+        if route is None:
+            check_pr_touch()
+        return current
+
+    require(recheck() == before, 'Printer changed during verification.')
+    i, records = inspect_pair(before, stock)
+    desired = {**records[i], b'boot_fastboot': TRIAL_HANDLERS[target]}
+    staged = None
+    hooked = requesting = False
+    try:
+        if route is not None:
+            destination = launcher_path(target, build)
+            relink(BRIDGE, destination)
+            route = destination
+        staged = vendor_save(before, i, desired, True, recheck)
+        index, saved_records = inspect_pair(staged, stock)
+        require(saved_records[index] == desired and saved_records[1-index] == records[i],
+                'Stock fallback settings not confirmed.')
+        kernel_recovery.arm(target, build, [], trial=trial_digest(staged))
+        hooked = True
+        os.sync()
+        require(recheck() == staged, 'Printer changed before one-time boot.')
+        print('  Both copies select stock %s. Requesting one boot to custom %s.' % (stock, target),
+              flush=True)
+        requesting = True
+        RTC.write_text('bootloader\n')
+        require(int(RTC.read_text(), 0) == 0x5f and pair() == staged, 'One-time request not confirmed.')
+        subprocess.run(['/sbin/reboot'], check=True, timeout=10)
+    except BaseException:
+        # This driver has no verified cancellation command. Preserve the
+        # boot route and cleanup hook if the RTC write may have taken effect.
+        if requesting:
+            print('  RTC may still be armed. The next boot may run custom. Do not change firmware.')
+        else:
+            if hooked:
+                kernel_recovery.disarm()
+            if route not in (None, BRIDGE) and pair() == (staged or before):
+                relink(route, BRIDGE)
+                route = BRIDGE
+            if staged is not None and recheck() == staged:
+                restore_fastboot(staged, stock, recheck)
+        raise
+
+
 def run(action, version, mode='cartographer'):
     info = state()
     active, selected, notes = info
@@ -773,17 +939,24 @@ def run(action, version, mode='cartographer'):
         return summary(info, version)
     if action == 'status':
         return show(info, version, overview=True)
+    if action in ('trial', 'trial-available'):
+        require_stock(info, version)
+    if action == 'trial-available':
+        check_layout()
+        trial_candidate(info, version, pair())
+        return
     if action == 'ota-bridge':
         return restore_stock_bridge(info, mode)
     if action != 'switch':
         show(info, version)
     if action == 'ota':
         return ota_report(info)
-    require(active == selected, 'Finish the pending boot before continuing.')
-    require(action in ('install', 'verify', 'switch', 'A', 'B', 'prepare-check', 'prepare'), 'Unknown action.')
+    trial_verify = action == 'verify' and on_trial(info)
+    require(active == selected or trial_verify, 'Finish the pending boot before continuing.')
+    require(action in ('install', 'verify', 'switch', 'trial', 'A', 'B', 'prepare-check', 'prepare'), 'Unknown action.')
     require(mode in ('cartographer', 'stock'), 'Unknown probe setup.')
     require(supported(version, notes), 'Unqualified firmware or kernel.')
-    require(mode == 'cartographer' or (notes not in CUSTOM_BUILDS and action != 'install'),
+    require(mode == 'cartographer' or trial_verify or (notes not in CUSTOM_BUILDS and action != 'install'),
             'The custom build requires Cartographer.')
     route = launcher_path(active, notes) if notes in CUSTOM_BUILDS else BRIDGE
     if mode == 'stock':
@@ -792,6 +965,12 @@ def run(action, version, mode='cartographer'):
     before = guard(info, route, verify_only=verify_only)
     i, records = inspect_pair(before, selected)
     require(records[i].get(b'version', b'1.1.8.0') == version.encode(), 'Settings version mismatch.')
+    if action == 'trial':
+        return boot_once(info, before, version, route)
+    require(action in ('prepare', 'prepare-check', 'verify') or not trial_handler_present(records),
+            'Trial cleanup pending. Restore factory fastboot from stock with option 4 before switching.')
+    if trial_verify and route is None:
+        check_pr_touch()
     if action == 'install':
         return install(info, before, version)
     if action in ('prepare', 'prepare-check'):
@@ -833,13 +1012,15 @@ def run(action, version, mode='cartographer'):
         if not confirm_selection(info, target, build, quick, False):
             print('  Cancelled. No boot changes.')
             return
-    hashes, other_build = verify_images(info, version, allow_mixed=verify_only)
+    hashes, other_build = verify_images(info, version, allow_mixed=verify_only and not trial_verify)
     if verify_only and hashes[6] != hashes[7]:
         require(guard(info, route, verify_only=True) == before, 'State changed while checking slots.')
         print('  Both image pairs and the active setup verified. Keep slot %s selected.' % active)
         return
     require(other_build in NOTES, 'Inactive kernel is not supported for switching.')
-    if other_build in CUSTOM_BUILDS:
+    if other_build in CUSTOM_BUILDS and verify_only and mode == 'stock':
+        check_pr_touch()
+    elif other_build in CUSTOM_BUILDS:
         require(mode == 'cartographer', 'Custom kernel requires Cartographer.')
         check_launcher(OTHER[active], other_build)
     require(guard(info, route, verify_only=verify_only) == before, 'State changed while checking slots.')
@@ -862,7 +1043,7 @@ def locked_run(action, *args):
     import fcntl
 
     # A status refresh can overlap verification. New actions default to exclusive.
-    readers = ('summary', 'status', 'verify', 'check', 'check-local', 'ota')
+    readers = ('summary', 'status', 'verify', 'check', 'check-local', 'ota', 'trial-available')
     mode = fcntl.LOCK_SH if action in readers else fcntl.LOCK_EX
     with open(__file__, 'rb') as lock:
         try:
