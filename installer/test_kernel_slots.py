@@ -49,6 +49,7 @@ class SlotTests(unittest.TestCase):
         self.stack.enter_context(contextlib.redirect_stdout(self.console))
         self.stack.enter_context(patch.object(os, 'readlink', side_effect=lambda _: str(self.link)))
         self.prompt = self.stack.enter_context(patch('builtins.input', return_value=''))
+        self.reboot = self.stack.enter_context(patch.object(k.subprocess, 'run'))
 
     def mock(self, name, *args, **kwargs):
         m = patch.object(k, name, *args, **kwargs)
@@ -109,8 +110,8 @@ class SlotTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 k.run('B', version)
         self.prompt.return_value = 'SWITCH B'
-        self.hashes.side_effect = None
-        self.hashes.return_value = 'unknown'
+        original = self.hashes.side_effect
+        self.hashes.side_effect = lambda p: 'unknown' if p == k.part(4) else original(p)
         with self.assertRaisesRegex(RuntimeError, 'p4'):
             k.run('B', '1.1.8.0')
         self.writer.assert_not_called()
@@ -239,6 +240,34 @@ class SlotTests(unittest.TestCase):
         k.run('A', '1.1.8.0')
         self.assertEqual(self.calls, [('B', False), ('A', False)])
         self.assertEqual(self.link, k.ROUTE)  # Restored by the launcher on A startup.
+        self.reboot.assert_not_called()
+
+    def test_warm_round_trip_checks_saved_pair_and_probes_before_reboot(self):
+        self.prompt.side_effect = ['SWITCH B', 'REBOOT B', 'SWITCH A', 'REBOOT A']
+        for source, target in [('A', 'B'), ('B', 'A')]:
+            self.hashes.reset_mock()
+            self.reboot.reset_mock()
+            k.run(target, '1.1.8.0')
+            self.reboot.assert_called_once_with(['/sbin/reboot'], check=True, timeout=10)
+            self.assertEqual(self.info[:2], (source, target))
+            self.assertEqual(k.guard.call_args.args, (self.info, k.ROUTE))
+            for n in (4, 6, 7):
+                self.assertEqual(sum(c.args == (k.part(n),) for c in self.hashes.call_args_list), 1)
+            self.info = target, target, k.CUSTOM if target == 'B' else k.STOCK
+
+    def test_reboot_defaults_to_manual_including_eof_and_wrong_slot(self):
+        for answer in ('', EOFError(), 'REBOOT A', 'yes'):
+            self.prompt.side_effect = [answer]
+            k.offer_reboot(self.info, 'B', self.data, k.ROUTE)
+        self.reboot.assert_not_called()
+
+    def test_unsafe_or_changed_after_readback_blocks_reboot(self):
+        for result in (RuntimeError('printing'), (b'changed', b'settings')):
+            with patch.object(k, 'guard', side_effect=[result]):
+                self.prompt.return_value = 'REBOOT B'
+                with self.assertRaises(RuntimeError):
+                    k.offer_reboot(self.info, 'B', self.data, k.ROUTE)
+        self.reboot.assert_not_called()
 
     def test_partial_preparation_retry_and_repeat(self):
         self.prompt.return_value = 'PREPARE A'

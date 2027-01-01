@@ -658,10 +658,13 @@ native Cartographer launcher. A verified image does not guarantee startup.
    settings and live probe connection.
 2. Select **slot A** or **slot B**. Check the identified kernel before
    typing `SWITCH A` or `SWITCH B`. A failed boot may require FEL recovery.
-   Have receive-only UART and recovery equipment available. Wait for a
-   successful readback before cycling power. A Klipper restart leaves the
-   Linux kernel running.
-3. After power-up, verify the slots again and check the screen, motors and
+   Have receive-only UART and recovery equipment available. The installer
+   checks both filesystems and confirms the saved boot settings.
+3. After successful readback, type `REBOOT A` or `REBOOT B` for the selected
+   slot to request a Linux reboot. SSH will disconnect. Press **Enter** for
+   a manual power cycle instead. The selection stays saved either way.
+   A Klipper restart leaves the Linux kernel running.
+4. After startup, verify the slots again and check the screen, motors and
    connected CFS units. **Never start a firmware change while the running and
    saved slots differ.** If a save or readback fails, keep the printer on
    and inspect the settings before proceeding.
@@ -686,7 +689,7 @@ been tested offline with a simulated boot partition.
    the original p5. Power loss can prevent recovery. If interrupted, stay on
    A and preserve the backup. Do not select B until verification passes.
 4. To use the new kernel, select **4. Select slot B for the next boot**
-   separately and follow the power cycle checks above. There is no
+   separately and follow the boot checks above. There is no
    automatic reboot or fallback. Selecting A again leaves the B image in place.
 
 #### Creality firmware changes

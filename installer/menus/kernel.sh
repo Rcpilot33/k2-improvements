@@ -26,7 +26,7 @@ menu_kernel() {
         printf '\n'
         kernel_action status || warn 'Cannot determine boot state. Leave firmware and boot settings alone.'
         printf '\n  Switching also works with two verified stock 1.1.8.0 slots.\n'
-        printf '  A power cycle loads the selection. A Klipper restart cannot.\n\n'
+        printf '  After switching, choose a Linux reboot or a manual power cycle.\n\n'
         ui_menu_item 1 'Install or update custom kernel on B (Cartographer)'
         ui_menu_item 2 'Verify both slots and the probe'
         ui_menu_item 3 'Select slot A for the next boot'

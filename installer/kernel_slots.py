@@ -1,8 +1,8 @@
 """Opt-in K2 Plus slot controls for qualified 1.1.8.0 images.
 
-Only the vendor environment tool writes boot settings. No image, loader,
-RTC, heater, service or reboot commands. A slot letter alone proves nothing
-about the kernel after a Creality update.
+Only the vendor environment tool writes boot settings. Linux reboot is
+opt-in after a verified switch. A slot letter alone proves nothing about
+the kernel after a Creality update.
 """
 import hashlib
 import json
@@ -101,7 +101,7 @@ def show(info, version):
     print('  Saved boot and root   %s' % selected)
     if selected != active:
         print('\n  STOP. Running and saved slots differ. Do not update firmware.')
-        print('  Complete the selected power cycle and check again.')
+        print('  Complete the selected boot and check again.')
     elif notes not in NOTES or version != '1.1.8.0':
         print('  Slot switching unavailable for this build. Review the installed setup.')
     elif notes == CUSTOM:
@@ -334,11 +334,34 @@ def commit(info, before, target, prepare, route, custom_b):
             i, records = inspect_pair(before, target)
         require(records[i] == desired and (not prepare or records[1-i] == desired),
                 'Incomplete selection. Check both settings copies before continuing.')
+        return before, route
     except BaseException:
         # Only undo staging if both original A records are still intact.
         if changed_link and os.readlink(LINK) == str(ROUTE) and pair() == original and state()[1] == 'A':
             relink(ROUTE, BRIDGE)
         raise
+
+
+def offer_reboot(info, target, verified, route):
+    active, _, notes = info
+    print('  Saved %s and verified readback. Still running %s.' % (target, active))
+    print('  Keep the printer idle. Do not update firmware until the selected slot boots.')
+    print('  A Linux reboot disconnects SSH. Stay with the printer and verify it after startup.')
+    phrase = 'REBOOT ' + target
+    try:
+        answer = input('  Type %s to reboot now, or Enter to power cycle manually > ' % phrase)
+    except EOFError:
+        answer = ''
+    if answer != phrase:
+        print('  No reboot requested. When cool and idle, power off, wait for fans and screen')
+        print('  to stop, then power on and verify the slots.')
+        return
+    # The existing kernel and live probe still belong to the source slot.
+    # The symlink and saved boot settings may already point at the destination.
+    require(guard((active, target, notes), route) == verified,
+            'Settings changed after selection. Reboot cancelled.')
+    print('  Requesting Linux reboot to %s now.' % target, flush=True)
+    subprocess.run(['/sbin/reboot'], check=True, timeout=10)
 
 
 def prepared(records):
@@ -430,7 +453,7 @@ def run(action, version, mode='cartographer'):
     require(mode in ('cartographer', 'stock'), 'Unknown probe setup.')
     require(active == selected, 'Finish the pending boot before continuing.')
     prepare = action in ('prepare', 'prepare-check')
-    require(not prepare or active == 'A', 'Select stock A, cold boot and verify it first.')
+    require(not prepare or active == 'A', 'Select stock A, boot and verify it first.')
     require(version == '1.1.8.0' and notes in NOTES, 'Only verified 1.1.8.0 images are supported.')
     require(active != 'A' or notes == STOCK, 'Expected the stock kernel on A.')
     require(mode == 'cartographer' or (notes == STOCK and action != 'install'),
@@ -444,7 +467,9 @@ def run(action, version, mode='cartographer'):
         return install(info, before)
     if action == 'install':
         require(notes == CUSTOM, 'Boot stock A before installing on B.')
-    verify_base()
+    switching = action in ('A', 'B') and action != active
+    if not switching:
+        verify_base()
     image = digest(part(5))
     build = B_IMAGES.get(image)
     require(build, 'Unrecognized kernel on p5. Do not switch slots.')
@@ -477,7 +502,8 @@ def run(action, version, mode='cartographer'):
         print('  A later Creality update can overwrite B.')
         phrase = 'PREPARE A'
     else:
-        print('  Save %s for the next power cycle. No automatic rollback.' % target)
+        print('  Save %s for the next boot. No automatic rollback.' % target)
+        print('  After verification you can choose a Linux reboot or a manual power cycle.')
         print('  Stay at the printer with UART connected and FEL recovery available.')
         phrase = 'SWITCH ' + target
     if input('  Type %s to continue, or Enter to cancel > ' % phrase) != phrase:
@@ -485,13 +511,12 @@ def run(action, version, mode='cartographer'):
         return
     verify_base()
     require(digest(part(5)) == image and guard(info, route) == before, 'Recheck the printer.')
-    commit(info, before, target, prepare, route, build == CUSTOM)
+    verified, next_route = commit(info, before, target, prepare, route, build == CUSTOM)
     if prepare:
         print('  Both settings copies verified on A. No firmware was installed.')
         print('  Check the intended package and recovery plan before using the screen or USB.')
     else:
-        print('  Saved %s. Still running %s. Power off, wait for fans and screen to stop,' % (target, active))
-        print('  then power on and verify the slots. Do not update firmware between boots.')
+        offer_reboot(info, target, verified, next_route)
 
 
 if __name__ == '__main__':
