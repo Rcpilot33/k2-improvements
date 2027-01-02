@@ -104,7 +104,7 @@ Choose one file for the K2 Pro printer preset's **Machine start G-code**. All fo
 
 The stock purge extrudes 15 mm on each leg at F6000. For KAMP, enable object labels in Orca and install the printer's KAMP adaptive purge extra.
 
-All four Pro Orca templates were sliced with OrcaSlicer 2.5.0 using a K2 Pro profile and a PLA test cube. The exports confirmed the purge commands and Textured PEI selection. Physical print testing of these Orca templates is pending.
+All four Pro Orca templates were sliced with OrcaSlicer 2.5.0 using a K2 Pro profile and a PLA test cube. The exports confirmed the purge commands and Textured PEI selection. The Pro Orca workflow passed print testing on RC3 running firmware `1.1.8.3`.
 
 ## K2 Plus
 
@@ -121,8 +121,8 @@ Creality's system preset unchanged as a fallback.
 | [creality-start-material-surface-profiles-kamp.gcode](./k2-plus/creality-start-material-surface-profiles-kamp.gcode) | Yes | Yes | Yes | PASS — Creality Print 7.1.1 |
 | [orca-start-material-only.gcode](./k2-plus/orca-start-material-only.gcode) | Yes | No | No | Orca 2.4.2 standard workflow tested |
 | [orca-start-material-kamp.gcode](./k2-plus/orca-start-material-kamp.gcode) | Yes | No | Yes | KAMP and enabled stock fallback tested |
-| [orca-start-material-surface-profiles.gcode](./k2-plus/orca-start-material-surface-profiles.gcode) | Yes | Yes | No | Exported plate names verified; full matrix pending |
-| [orca-start-material-surface-profiles-kamp.gcode](./k2-plus/orca-start-material-surface-profiles-kamp.gcode) | Yes | Yes | Yes | `high_temp` workflow tested; full matrix pending |
+| [orca-start-material-surface-profiles.gcode](./k2-plus/orca-start-material-surface-profiles.gcode) | Yes | Yes | No | All six exported plate names verified |
+| [orca-start-material-surface-profiles-kamp.gcode](./k2-plus/orca-start-material-surface-profiles-kamp.gcode) | Yes | Yes | Yes | `high_temp` print workflow tested |
 
 The plate-selection variants pass `SURFACE=` to either the Cartographer plate
 workflow or the optional stock-PR-Touch plate-aware mesh feature. On a
@@ -175,4 +175,5 @@ updates do not edit slicer presets; copy the chosen template manually.
 Without exclude-object geometry, adaptive meshing cannot be used.
 `LINE_PURGE` uses the stock-style fallback only when that setting is enabled;
 otherwise it skips purging. Do not append the stock purge tail to a KAMP template.
-The expanded UI and full stock-probe/plate matrix still need printer testing.
+The expanded plate selectors and mappings passed printer testing with all
+plates on hand. Export checks cover all six Orca names.

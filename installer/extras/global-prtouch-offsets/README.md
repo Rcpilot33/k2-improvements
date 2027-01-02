@@ -75,8 +75,8 @@ recorded in a separate field, preserving every existing field. Native homing's
 position synchronization restores that frozen value, not a later table edit.
 If recovery attempts a move before synchronizing a changed offset, motion is
 refused. A changed native baseline or a removed plate workflow also blocks
-that recovery rather than guessing. This
-additional power-loss path has unit tests but still needs physical validation.
+that recovery rather than guessing. The additional power-loss recovery path
+passed unit tests and physical printer testing.
 
 ## Fresh-install verification and calibration
 
@@ -108,8 +108,8 @@ repeatable first layers on high-temp, textured PEI, and epoxy plates with their
 individual global values while retaining the material offsets. Those tuned
 values are printer-specific, not installation defaults. Calibrate the global
 values using the same material and process across plates, then check the other
-materials using their material offsets. Power-loss recovery still needs its
-separate physical validation described above.
+materials using their material offsets. The Global Z dialog passed printer
+testing with all plates on hand.
 
 Manual install/remove (idle only):
 

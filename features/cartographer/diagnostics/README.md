@@ -1,4 +1,7 @@
-# Bounded touch-disconnect diagnostic (opt-in, not hardware validated)
+# Bounded touch-disconnect diagnostic (opt-in)
+
+The dedicated hardware test confirmed the expected stop on disconnect.
+This result applies to the tested setup. No stopping distance is guaranteed.
 
 This is a temporary Klipper extra, not a normal calibration macro. It tests
 one real Cartographer touch-armed homing move using the selected touch model's

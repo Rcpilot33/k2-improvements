@@ -33,8 +33,9 @@ offering a change. The installer refuses custom helpers or mismatched
 firmware. If the menu shows **UNVERIFIED**, open the item for a full check. A firmware
 upgrade can replace the guard. Check again before printing after an upgrade.
 
-The filter has been tested with a substitute camera. Physical printer
-validation is still pending. During a print, check the creation times of
+The filter passed substitute-camera tests and physical printer testing on
+K2 Plus firmware `1.1.8.0` on the `development` branch.
+During a print, check the creation times of
 `samplePhoto_*.jpg`, `userActionPhoto_*.jpg` and `errorPhoto_*.jpg` under
 `/mnt/UDISK/creality/gui/config`. No new reporting images should appear.
 Firmware logs may show a failed capture when the guard rejects a request.

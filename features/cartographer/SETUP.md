@@ -32,7 +32,8 @@ Flashing instructions are available [here](./firmware/README.md).
    stock-probe path is already installed.
 2. Select the mount profile matching the physical mount. The default
    Stranula mount has been used for successful prints on both the Plus and Pro.
-   The JimmyV presets use the documented mount offsets and still need physical validation.
+   Both final JimmyV presets passed hardware testing on the K2 Plus.
+   The original JimmyV legacy mount remains untested.
 3. Confirm the installer's protected Klippy-code reload, firmware-reset
    recovery, and K2 initialization wait completed successfully. If it did not,
    fully power-cycle the printer before the next `G28`.

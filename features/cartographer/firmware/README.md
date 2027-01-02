@@ -112,7 +112,9 @@ combined bootloader/DFU images. The flasher verifies their SHA-256 before use.
 | `CartographerV4_6.2.0_USB_lite_8kib_offset.bin` | `45d4e6f8b520ecb5412fadb358e15974012e6b9935236bfe612af1bf63a532c4` |
 
 The 6.3.0 options use application images from [upstream commit `38830da`](https://github.com/Cartographer3D/cartographer_firmware/tree/38830da65feb3b96f8a49bea0b7010a19f644680/firmware/v4/firmware/6.3.0).
-They are opt-in and have not been flash-tested by this project on a V4.2.
+Both images are opt-in. On the K2 Pro (RC3), the installer successfully
+flashed a V4.2 from 6.2 to 6.3.0 Full. The 6.3.0 Lite image remains
+untested on V4.2.
 
 | Image | SHA-256 |
 | --- | --- |

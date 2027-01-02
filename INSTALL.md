@@ -229,7 +229,9 @@ reports installed, skipped, and failed steps.
 
 ### Return to stock PR Touch
 
-**Experimental. Hardware testing is pending.** This separate, supervised
+**Experimental.** Both conversion directions passed on a K2 Plus running
+`1.1.8.0` with native USB. Interrupted recovery and rollback still need
+separate checks. This supervised
 operation is for the K2 Plus (F008) on 1.1.8.0 or 1.1.8.2 with a verified
 Cartographer V4 6.2.0 setup. Run the matching stock kernel (USB bridge)
 or the dual-slot custom kernel (native USB) with the same slot selected for

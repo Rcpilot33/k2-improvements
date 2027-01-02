@@ -23,9 +23,9 @@ Use a surface-profile variant from the
 The [plate mapping](../cartographer-macros/README.md#slicer-choice-and-orca-mapping)
 also applies to stock PR Touch mesh names, without any Cartographer calibration
 requirement. For example `SURFACE=orca_cool_plate BED_TEMP=70 CHAMBER_TEMP=0`
-selects `orca_cool_plate_70.0c_0.0c`. The existing runtime accepts these names
-without modification; the complete Orca/stock-probe matrix still needs printer
-testing.
+selects `orca_cool_plate_70.0c_0.0c`. The slicer picker, stock-probe plate
+mappings and Global No-Carto Z Offsets dialog passed printer testing with
+all plates on hand.
 
 When `START_PRINT` receives a `SURFACE` parameter, the surface is added before
 the existing bed- and chamber-temperature name:

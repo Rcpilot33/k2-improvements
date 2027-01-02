@@ -48,9 +48,9 @@ offsets. Calibrate and save Scan and Touch models for each new surface before
 printing. Orca's unknown-plate fallback is `default`; it must match the fitted
 plate.
 
-All six internal names were captured from Orca 2.4.2 exports. The `high_temp`
-print path passed printer testing; the expanded UI and other physical plate
-calibrations still need printer validation. Automated tests check metadata,
+All six internal names were captured from Orca 2.4.2 exports. The expanded
+Fluidd selectors and model mappings passed printer testing with all plates
+on hand, including `high_temp`. Automated tests check metadata,
 persistence, and model-name contracts.
 
 ## Included plate profiles

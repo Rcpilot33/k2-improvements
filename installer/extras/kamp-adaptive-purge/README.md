@@ -157,7 +157,9 @@ The table below lists the K2 Plus templates. Choose the file that matches the fe
 All four Creality Print variants passed printer testing on firmware `1.1.5.5`.
 The six Orca 2.4.2 plate names were verified from exported files. Standard,
 KAMP, enabled stock-purge fallback, and the `high_temp` print path were tested
-on the printer. The expanded selector UI and full plate matrix need testing.
+on the printer. The slicer picker, plate selectors and plate mappings passed
+printer testing with all plates on hand. The plate workflow uses `SURFACE=`
+independently of the selected purge method.
 
 In the slicer:
 

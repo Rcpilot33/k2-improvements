@@ -6,6 +6,8 @@ button in Fluidd's **Z Offsets** category. It reads
 the saved Cartographer Scan or Touch models for that mode. It does not assume
 a fixed plate list, and a Scan-only setup does not need a Touch model.
 
+The Global Z dialog passed printer testing with all plates on hand.
+
 The dialog keeps edits locally until **Save** is pressed. Select a
 model, choose `0.005`, `0.010`, `0.025`, or `0.050` mm, then use the
 physical-direction buttons:

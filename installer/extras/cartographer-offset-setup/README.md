@@ -17,7 +17,7 @@ mounts by editing only `custom/overrides.cfg`. It never modifies
 Download the [mount, shroud and spacers](https://www.printables.com/model/1198696-k2-plus-cartographer-mount-shroud-and-spacers) from Stranula on Printables.
 
 On the K2 Pro (RC3), the Stranula mount fit with the spacers installed and
-just cleared the closed door. This fit check covered physical clearance only.
+just cleared the closed door.
 
 The installer removes only these mount-related keys from `overrides.cfg`:
 
@@ -37,7 +37,7 @@ With those overrides absent, the values in `cartographer.cfg` are effective:
 
 The Stranula homing coordinate is the stock Y endstop plus the nominal
 5.8 mm spacer thickness. RC3's stock endstop is `-6.5` mm.
-Physical homing validation on RC3 is pending.
+Physical homing passed on RC3 running `1.1.8.3`.
 
 ### JimmyV legacy back-mount
 
@@ -116,9 +116,13 @@ stay within the JimmyV preset. If the picker cannot carry over a value,
 Enter cancels without changing the file. The Stranula and Custom choices
 still use their own limits.
 
-### Optional mesh-only front travel (hardware validation pending)
+### Optional mesh-only front travel
 
-JimmyV mounts use no Y-homing spacers. Each JimmyV preset offers a separate
+Both final JimmyV mount presets passed hardware testing on the K2 Plus.
+The optional extension was tested on the Plus only. K2 Pro hardware
+validation remains open. The K2 Standard does not offer the extension.
+
+JimmyV mounts use no Y-homing spacers. Each supported JimmyV preset offers a separate
 mesh extension that defaults to **off**. Before enabling it, verify that the
 installed toolhead and mount have clearance to nozzle **Y=-6 mm**.
 Apply the Cartographer `cartographer-jimmyv-mesh-front-travel-v1` migration
