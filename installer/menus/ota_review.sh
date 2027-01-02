@@ -389,7 +389,7 @@ ota_review() (
         done
         if [ -s "$tmp" ]; then
             if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp"; then
-                info "These repairs modify files supplied by Creality. Firmware $fw may have untested changes."
+                info "These repairs modify files supplied by Creality for firmware $fw. Review the changes before continuing."
             fi
             if [ "$offsets_after_restart" = 1 ]; then
                 info 'Global No-Carto Z Offsets will be repaired after the first restart, then activated with a second restart.'

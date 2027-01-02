@@ -88,7 +88,7 @@ Expected USB states:
   Normal Cartographer runtime : 1d50:614e
   Katapult bootloader         : 1d50:6177
 
-Tested behavior:
+Flashing steps:
 
   1. Connect the Cartographer to the K2 by USB.
   2. Launch flash.py from this menu.

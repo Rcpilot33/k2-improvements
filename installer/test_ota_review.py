@@ -267,7 +267,7 @@ ota_component_ready() { [ "$1" != memory-management ]; }
             ("F008", "1.1.8.0.1", "untested"), ("F008", "1.1.8.9", "untested"),
             ("F012", "1.1.8.3", ""), ("F012", "1.1.5.5", ""),
             ("F012", "1.1.8.16", "reviewed offline"), ("F021", "1.1.8.9", "reviewed offline"),
-            ("F021", "1.1.8.3", "untested"), ("F021", "", "unknown"),
+            ("F021", "1.1.8.3", ""), ("F021", "1.1.5.5", "untested"), ("F021", "", "unknown"),
         ):
             with self.subTest(model=model, version=version):
                 result = self.shell('firmware_advisory "$K2_PRINTER_MODEL" "$FW"',
@@ -276,7 +276,23 @@ ota_component_ready() { [ "$1" != memory-management ]; }
                 if expected:
                     self.assertIn(expected, result.stderr)
                 else:
+                    self.assertEqual(result.stdout, "")
                     self.assertEqual(result.stderr, "")
+
+    def test_standard_1183_setup_has_no_firmware_label(self):
+        script = """
+. installer/menus/install_all.sh
+. installer/menus/install_no_carto.sh
+clear() { :; }
+_INSTALL_ALL_ORDER=
+_INSTALL_NO_CARTO_ORDER=
+"$ACTION" 2>&1
+"""
+        for action in ("menu_install_no_carto", "menu_install_all"):
+            with self.subTest(action=action):
+                result = self.shell(script, "n\n", K2_PRINTER_MODEL="F021", ACTION=action, FW="1.1.8.3")
+                self.assertIn("Proceed with", result.stdout)
+                self.assertNotRegex(result.stdout + result.stderr, r"(?i)\b(untested|validated)\b")
 
     def test_fresh_setup_warns_before_the_existing_confirmation(self):
         script = """
@@ -345,7 +361,7 @@ ota_review
         for answer in ("\n", "n\n"):
             result = self.shell(script, answer, FW="1.1.8.2")
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("Firmware 1.1.8.2 may have untested changes", result.stdout)
+            self.assertIn("These repairs modify files supplied by Creality for firmware 1.1.8.2", result.stdout)
             self.assertTrue(pending.exists())
             self.assertFalse(repaired.exists())
             self.assertEqual(self.snapshot.read_text(), original)
@@ -380,6 +396,9 @@ ota_review
                     result = self.shell(script, "y\n", K2_PRINTER_MODEL=model, FW=fw)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertTrue(repaired.exists())
+                    if model == "F021" and fw == "1.1.8.3":
+                        self.assertIn("These repairs modify files supplied by Creality", result.stdout)
+                        self.assertNotRegex(result.stdout + result.stderr, r"(?i)\b(untested|validated)\b")
                     if fw.startswith("1.1.9.0"):
                         self.assertIn(f"Firmware {fw} is untested on {model}", result.stderr)
                     if fw == "1.1.3.12":
