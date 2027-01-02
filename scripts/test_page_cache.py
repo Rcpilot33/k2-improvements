@@ -322,6 +322,23 @@ menu_maintenance
                         if upgraded:
                             self.assertEqual(receipt.read_text(), "k2-plus-memory-restart-only-v8\n")
 
+    def test_standard_maintenance_ends_at_reset_even_with_old_settings(self):
+        for upgraded in (False, True):
+            if upgraded:
+                self.flag.mkdir(parents=True)
+                receipt = self.flag.parent / "completed-migrations"
+                receipt.write_text("k2-plus-memory-restart-only-v8\n")
+            for carto in (False, True):
+                reset = 6 if carto else 5
+                out = self.menu(f"{reset + 1}\ndisabled\n{reset}\n0\n", carto, "F021", firmware="1.1.8.3")
+                self.assertIn(f"Select [0-{reset}]", out)
+                self.assertIn("OPEN_RESET", out)
+                for entry in ("page cache", "memory management", "kernel and firmware", "called "):
+                    self.assertNotIn(entry, out.lower())
+                self.assertEqual(self.flag.exists(), upgraded)
+                if upgraded:
+                    self.assertEqual(receipt.read_text(), "k2-plus-memory-restart-only-v8\n")
+
     def test_cache_entry_follows_existing_maintenance_actions(self):
         for carto in (False, True):
             with self.subTest(carto=carto):

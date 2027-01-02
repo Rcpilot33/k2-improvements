@@ -497,14 +497,18 @@ menu_maintenance() {
         else
             reset_option=5
         fi
-        cache_option=$((reset_option + 1))
         ui_menu_item "$reset_option" 'Factory reset and cleanup tools' "$(state_destructive)"
-        cache_label='Page cache maintenance'
-        if command -v memory_management_supported >/dev/null 2>&1 && memory_management_supported; then
-            cache_label='Memory management'
+        last_option=$reset_option
+        cache_option=disabled
+        if [ "${K2_PRINTER_MODEL:-}" = F008 ] || [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
+            cache_option=$((reset_option + 1))
+            cache_label='Page cache maintenance'
+            if command -v memory_management_supported >/dev/null 2>&1 && memory_management_supported; then
+                cache_label='Memory management'
+            fi
+            ui_menu_item "$cache_option" "$cache_label"
+            last_option=$cache_option
         fi
-        ui_menu_item "$cache_option" "$cache_label"
-        last_option=$cache_option
         kernel_option=disabled
         if [ "${K2_PRINTER_MODEL:-}" = F008 ]; then
             kernel_option=$((cache_option + 1))
@@ -519,6 +523,7 @@ menu_maintenance() {
             3) run_protected_klippy_code_restart ;;
             4) menu_update_results ;;
             "$cache_option")
+                [ "$cache_option" != disabled ] || continue
                 if [ "$cache_label" = 'Memory management' ]; then
                     menu_memory_management
                 else

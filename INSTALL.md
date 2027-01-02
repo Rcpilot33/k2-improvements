@@ -672,7 +672,9 @@ Older backups leave the setting alone.
 For a read-only five-second check of the stock chamber camera, open
 **Kernel and firmware > Advanced diagnostics > Measure stock chamber camera performance**.
 
-### Page cache maintenance on other supported firmware
+### Page cache maintenance on K2 Pro and other K2 Plus firmware
+
+K2 Standard does not offer page cache maintenance or memory management.
 
 Open **Maintenance and recovery > Page cache maintenance** (7 with
 Cartographer, 6 with the stock probe). Option 1

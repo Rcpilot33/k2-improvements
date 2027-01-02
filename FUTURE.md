@@ -17,7 +17,7 @@
 | [K2 Plus kernel and firmware](installer/kernel_slots.py) | [Kernel comparisons](#idle-and-kernel-comparisons) cover installation, dual-slot updates, switching, one-time boot and return to stock. |
 | [OTA preparation and direct update from custom](INSTALL.md#creality-firmware-changes) | [Retest OTA recovery](#next-test--rc2-firmware-downgrade-and-ota-recovery) for each package and direction. |
 | [Return to stock PR Touch and restore saved probe profiles](INSTALL.md#return-to-stock-pr-touch) | [Probe recovery](#probe-and-mesh-regressions) after an interrupted conversion, including retry and rollback. Both normal directions passed on RC2. |
-| [PR Touch adaptive mesh](installer/extras/prtouch-adaptive-mesh/README.md) | [Mesh regressions](#probe-and-mesh-regressions) on Plus and Pro, including fallback and profile isolation. |
+| [PR Touch adaptive mesh](installer/extras/prtouch-adaptive-mesh/README.md) | [Mesh regressions](#probe-and-mesh-regressions) on Plus and Pro, plus the isolated K2 Standard trial on RC4. |
 | [Page cache maintenance](installer/menus/workflows.sh) | [Memory tests](#idle-and-kernel-comparisons) for one-time clearing, restart behavior and upgrades from the earlier experimental package. |
 | [Obico](features/obico/README.md) | Unsupported and outside the guided menu. Before offering it, fix repeat installation and verify clean setup, a failed-install retry, connection and monitoring. |
 
@@ -203,6 +203,21 @@ Keep raw logs, images and backups outside the repository.
     Check FilamentDeck, Moonraker settings, mount and custom mesh limits.
   - [ ] Verify PR Touch offsets and a fresh full-bed mesh. Check that
     Cartographer calibration and saved PR Touch profiles stay separate.
+
+- [ ] **RC4 K2 Standard adaptive mesh** — Test `k2-standard-adaptive-mesh`
+  from `integration-testing` on stock PR Touch, F021 firmware `1.1.8.3`,
+  board `CR0CN200400C10`, structure `0`. The three stock module hashes
+  matched on RC4. Keep the trial separate from kernel and memory changes.
+  - [ ] Before calibration, verify the Standard screw update on RC4. Check
+    front left (12, 50), front right (247, 50), rear right (247, 215) and
+    rear left (12, 215) with PR Touch. Check the bed drop against
+    `custom/overrides.cfg` and confirm a repeat update leaves it unchanged.
+  - [ ] Replace the saved 11×11 default with a supervised full calibration
+    matching RC4's configured 19×19 grid. Verify it survives restart.
+  - [ ] Check opt-in installation and updates. Test Adaptive, Saved, Toggle
+    and Status in Fluidd, including mode persistence through restart.
+  - [ ] Run the mesh checks below on the single-Z, fan-only Standard.
+    Confirm no tilt or chamber heating. Record results before promotion.
 
 - [ ] **Stock PR Touch adaptive mesh on Plus and Pro** — Check small,
   large and rectangular prints against the full grid. Verify spacing,
