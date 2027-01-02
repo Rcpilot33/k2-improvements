@@ -158,7 +158,7 @@ def trial_handler_present(records):
     return any(r[b'boot_fastboot'] in TRIAL_HANDLERS.values() for r in records)
 
 
-def summary(info, version):
+def summary(info, version, mode='cartographer'):
     active, selected, notes = info
     next_build = notes
     if selected != active:
@@ -176,6 +176,8 @@ def summary(info, version):
         print('\n  Restart pending. Do not update firmware until the selected slot boots.')
     elif not supported(version, notes):
         print('\n  Unsupported build. Check Advanced diagnostics before proceeding.')
+    elif notes in CUSTOM_BUILDS and mode == 'stock':
+        print('\n  PR Touch. Switch to stock %s before preparing a Creality update.' % OTHER[active])
     elif notes in CUSTOM_BUILDS:
         print('\n  Option 4 prepares this slot. A Creality update can overwrite stock %s.' % OTHER[active])
     elif trial_handler_present(inspect_pair(pair(), selected)[1]):
@@ -511,6 +513,14 @@ def relink(old, new):
         os.sync()
 
 
+def selection_guard(info, route, target_build):
+    # The source kernel remains live until reboot, including on the way back to stock.
+    current = guard(info, route)
+    if route is None and DUAL in (info[2], target_build):
+        check_pr_touch()
+    return current
+
+
 def commit(info, before, target, prepare, route, target_build):
     i, records = inspect_pair(before, info[1])
     desired = select(records[i], target, prepare)
@@ -525,9 +535,9 @@ def commit(info, before, target, prepare, route, target_build):
         for _ in range(2 if prepare else 1):
             if prepare and records[0] == records[1] == desired:
                 break
-            before = vendor_save(before, i, desired, prepare, lambda: guard(info, route))
+            before = vendor_save(before, i, desired, prepare, lambda: selection_guard(info, route, target_build))
             info = (info[0], target, info[2])
-            require(guard(info, route) == before, 'Saved selection not confirmed.')
+            require(selection_guard(info, route, target_build) == before, 'Saved selection not confirmed.')
             i, records = inspect_pair(before, target)
         require(records[i] == desired and (not prepare or records[1-i] == desired),
                 'Incomplete selection. Check both settings copies before continuing.')
@@ -581,7 +591,7 @@ def reboot_selected(info, target, verified, route, build):
     boxes = kernel_recovery.before_switch() if route is not None else None
     # The existing kernel and live probe still belong to the source slot.
     # The symlink and saved boot settings may already point at the destination.
-    require(guard((active, target, notes), route) == verified,
+    require(selection_guard((active, target, notes), route, build) == verified,
             'Settings changed after selection. Reboot cancelled.')
     if boxes is not None:
         kernel_recovery.arm(target, build, boxes)
@@ -813,12 +823,23 @@ def trial_candidate(info, version, before):
 
 
 def check_pr_touch():
+    require(not os.path.lexists(PROBE_PENDING), 'Complete the pending probe change first.')
     status = kernel_recovery.get('printer/objects/query?configfile=config&probe')['status']
     config = status['configfile']['config']
     require('probe' in status and 'prtouch_v3' in config
             and not any(key.startswith(('cartographer', 'mcu cartographer', 'k2_cartographer',
                                         'k2_prtouch_version_compat')) for key in config),
-            'Verify native PR Touch before a one-time boot.')
+            'Verify native PR Touch before using the custom kernel.')
+
+
+def check_slot_probe(slot, build, route, *, verify_only=False):
+    if build not in CUSTOM_BUILDS:
+        return
+    if route is not None:
+        check_launcher(slot, build)
+    else:
+        require(verify_only or build == DUAL, 'The legacy custom kernel requires Cartographer.')
+        check_pr_touch()
 
 
 def trial_digest(settings):
@@ -936,7 +957,7 @@ def run(action, version, mode='cartographer'):
         print(kernel_update_status(version, action == 'check'))
         return
     if action == 'summary':
-        return summary(info, version)
+        return summary(info, version, mode)
     if action == 'status':
         return show(info, version, overview=True)
     if action in ('trial', 'trial-available'):
@@ -956,11 +977,15 @@ def run(action, version, mode='cartographer'):
     require(action in ('install', 'verify', 'switch', 'trial', 'A', 'B', 'prepare-check', 'prepare'), 'Unknown action.')
     require(mode in ('cartographer', 'stock'), 'Unknown probe setup.')
     require(supported(version, notes), 'Unqualified firmware or kernel.')
-    require(mode == 'cartographer' or trial_verify or (notes not in CUSTOM_BUILDS and action != 'install'),
-            'The custom build requires Cartographer.')
-    route = launcher_path(active, notes) if notes in CUSTOM_BUILDS else BRIDGE
     if mode == 'stock':
+        require(action != 'install', 'Installing a custom kernel requires Cartographer.')
+        if notes in CUSTOM_BUILDS and not trial_verify:
+            require(notes == DUAL, 'The legacy custom kernel requires Cartographer.')
+            require(action in ('switch', 'A', 'B', 'verify'),
+                    'Switch to stock before preparing a Creality update with PR Touch.')
         route = None
+    else:
+        route = launcher_path(active, notes) if notes in CUSTOM_BUILDS else BRIDGE
     verify_only = action == 'verify'
     before = guard(info, route, verify_only=verify_only)
     i, records = inspect_pair(before, selected)
@@ -969,7 +994,7 @@ def run(action, version, mode='cartographer'):
         return boot_once(info, before, version, route)
     require(action in ('prepare', 'prepare-check', 'verify') or not trial_handler_present(records),
             'Trial cleanup pending. Restore factory fastboot from stock with option 4 before switching.')
-    if trial_verify and route is None:
+    if notes in CUSTOM_BUILDS and route is None:
         check_pr_touch()
     if action == 'install':
         return install(info, before, version)
@@ -1002,9 +1027,7 @@ def run(action, version, mode='cartographer'):
         image, (release, build) = boot_info(target)
         require((build == DUAL or release == version) and build in NOTES,
                 'Different firmware or unsupported kernel on p%d. Do not switch.' % writer.SLOTS[target][0])
-        if build in CUSTOM_BUILDS and mode == 'cartographer':
-            check_launcher(target, build)
-        require(mode == 'cartographer' or build not in CUSTOM_BUILDS, 'Custom kernel requires Cartographer.')
+        check_slot_probe(target, build, route)
         if build == DUAL:
             print('  Experimental dual-slot kernel. No automatic rollback.')
         if route is not None:
@@ -1018,11 +1041,7 @@ def run(action, version, mode='cartographer'):
         print('  Both image pairs and the active setup verified. Keep slot %s selected.' % active)
         return
     require(other_build in NOTES, 'Inactive kernel is not supported for switching.')
-    if other_build in CUSTOM_BUILDS and verify_only and mode == 'stock':
-        check_pr_touch()
-    elif other_build in CUSTOM_BUILDS:
-        require(mode == 'cartographer', 'Custom kernel requires Cartographer.')
-        check_launcher(OTHER[active], other_build)
+    check_slot_probe(OTHER[active], other_build, route, verify_only=verify_only)
     require(guard(info, route, verify_only=verify_only) == before, 'State changed while checking slots.')
     if verify_only:
         print('  Both slots and the active setup verified.')

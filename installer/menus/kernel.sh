@@ -27,6 +27,8 @@ kernel_invoke() {
     local probe_mode
     probe_mode=cartographer
     case "$1" in
+        summary)
+            if ! is_cartographer; then probe_mode=stock; fi ;;
         install|switch|trial|trial-available|A|B|verify|prepare-check|prepare)
             if ! is_cartographer; then
                 if [ "$1" = install ] || has_cartographer_configuration; then

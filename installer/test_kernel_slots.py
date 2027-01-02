@@ -82,15 +82,19 @@ class SlotTests(unittest.TestCase):
         self.calls.append((slot, prepare))
         return self.data
 
-    def trial_setup(self):
+    def factory_setup(self):
         self.data = record(165, k.select(self.values, 'B', True)), record(166, self.values)
+        self.rtc = self.mock('RTC')
+        self.rtc.read_text.return_value = '0x0\n'
+        self.recovery.get.return_value = {'status': {'probe': {}, 'configfile': {'config': {'prtouch_v3': {}}}}}
+
+    def trial_setup(self):
+        self.factory_setup()
         self.prompt.return_value = 'TRIAL B'
         self.stack.enter_context(patch.object(os, 'sync'))
-        self.rtc = self.mock('RTC')
         self.rtc.read_text.return_value = '0x5f\n'
         self.recovery.WINDOW = 180
         self.recovery.BOOT_ID.read_text.return_value = 'new'
-        self.recovery.get.return_value = {'status': {'probe': {}, 'configfile': {'config': {'prtouch_v3': {}}}}}
         self.stack.enter_context(patch.object(k.time, 'monotonic', return_value=12))
 
     def test_trial_preserves_stock_even_if_custom_never_starts(self):
@@ -124,8 +128,6 @@ class SlotTests(unittest.TestCase):
         images[4], images[6] = writer.DUAL_PADDED, images[7]
         self.link = None
         k.run('verify', '1.1.8.2', 'stock')
-        with self.assertRaisesRegex(RuntimeError, 'Cartographer'):
-            k.run('switch', '1.1.8.2', 'stock')
         self.prompt.return_value = 'TRIAL A'
         k.run('trial', '1.1.8.2', 'stock')
         self.assertIsNone(self.link)
@@ -863,6 +865,81 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(self.link, k.ROUTE)
         self.reboot.assert_not_called()
 
+    def test_pr_touch_permanent_switch_and_return_on_both_slot_layouts(self):
+        self.factory_setup()
+        for version, stock, custom in [('1.1.8.0', 'A', 'B'), ('1.1.8.2', 'B', 'A')]:
+            with self.subTest(version=version):
+                if version == '1.1.8.2':
+                    images = self.setup_182(stock)
+                    images[4], images[6] = writer.DUAL_PADDED, images[7]
+                else:
+                    self.stack.enter_context(patch.dict(k.PARTITIONS, {5: writer.DUAL_PADDED}))
+                self.link = None
+                self.calls.clear()
+                self.reboot.reset_mock()
+                self.prompt.return_value = 'yes'
+                k.run('switch', version, 'stock')
+                self.assertEqual(self.info, (stock, custom, k.STOCK_NOTES[version]))
+                with self.assertRaisesRegex(RuntimeError, 'pending boot'):
+                    k.run('switch', version, 'stock')
+                self.info = custom, custom, k.DUAL
+                k.run('summary', version, 'stock')
+                self.assertIn('Switch to stock ' + stock, self.console.getvalue())
+                k.run('verify', version, 'stock')
+                for action in ('install', 'prepare-check', 'prepare', 'trial', 'trial-available'):
+                    with self.assertRaises(RuntimeError):
+                        k.run(action, version, 'stock')
+                k.run('switch', version, 'stock')
+                self.assertEqual(self.info, (custom, stock, k.DUAL))
+                self.assertEqual(self.calls, [(custom, False), (stock, False)])
+                self.assertEqual(self.reboot.call_count, 2)
+                for call in self.reboot.call_args_list:
+                    self.assertEqual(call.args, (['/sbin/reboot'],))
+                _, records = k.inspect_pair(self.data, stock)
+                self.assertTrue(all(r[b'boot_fastboot'] == b'fastboot' for r in records))
+        self.launcher.assert_not_called()
+        k.relink.assert_not_called()
+        self.recovery.before_switch.assert_not_called()
+        self.recovery.arm.assert_not_called()
+        self.rtc.write_text.assert_not_called()
+
+    def test_pr_touch_manual_switch_rechecks_probe_before_reboot(self):
+        self.factory_setup()
+        self.link = None
+
+        def answer(prompt):
+            if 'REBOOT' in prompt:
+                self.recovery.get.return_value['status'].pop('probe')
+                return 'REBOOT B'
+            return 'SWITCH B'
+
+        self.prompt.side_effect = answer
+        with patch.dict(k.PARTITIONS, {5: writer.DUAL_PADDED}), self.assertRaisesRegex(RuntimeError, 'native PR Touch'):
+            k.run('B', '1.1.8.0', 'stock')
+        self.assertEqual(self.calls, [('B', False)])
+        self.reboot.assert_not_called()
+        k.relink.assert_not_called()
+
+    def test_pr_touch_switch_blocks_pending_conversion_invalid_probe_and_mixed_roots(self):
+        self.factory_setup()
+        self.link = None
+        self.prompt.return_value = 'y'
+        with patch.dict(k.PARTITIONS, {5: writer.DUAL_PADDED}):
+            with patch.object(os.path, 'lexists', return_value=True), self.assertRaisesRegex(RuntimeError, 'pending probe'):
+                k.run('switch', '1.1.8.0', 'stock')
+            config = self.recovery.get.return_value['status']['configfile']['config']
+            for invalid in ({}, {'prtouch_v3': {}, 'k2_cartographer_scan_guard': {}}):
+                with patch.dict(config, invalid, clear=True), self.assertRaisesRegex(RuntimeError, 'native PR Touch'):
+                    k.run('switch', '1.1.8.0', 'stock')
+            self.prompt.assert_not_called()
+            with patch.dict(k.PARTITIONS, {7: k.STOCK_PAIRS['1.1.8.2'][1]}), self.assertRaisesRegex(RuntimeError, 'Different firmware'):
+                k.run('switch', '1.1.8.0', 'stock')
+            self.prompt.return_value = ''
+            k.run('switch', '1.1.8.0', 'stock')
+        self.writer.assert_not_called()
+        self.reboot.assert_not_called()
+        k.relink.assert_not_called()
+
     def test_simple_stock_switch_and_preparation_on_b(self):
         self.link = None
         self.hashes.side_effect = lambda p: k.PARTITIONS[4] if p in (k.part(4), k.part(5)) else (
@@ -1201,6 +1278,11 @@ menu_maintenance
                 self.assertNotIn('Select slot A', out)
                 self.assertNotIn('kernel switch', out)
                 self.assertNotIn('logged', out)
+                stock = self.menu(path, '7\n2\n0\n0\n', probe='no')
+                self.assertIn('kernel summary stock', stock)
+                self.assertIn('kernel switch stock', stock)
+                self.assertNotIn('kernel install', stock)
+                self.assertNotIn('kernel trial ', stock)
                 self.assertEqual(before, {p.name: p.read_bytes() for p in path.iterdir()})
             self.assertNotIn('Kernel and firmware', self.menu(path, '8\n0\n', model='F012'))
             self.assertEqual(self.history, '')
