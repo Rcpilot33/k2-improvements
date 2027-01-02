@@ -89,6 +89,10 @@ def recommended(installed, completed=frozenset()):
 
 
 class MigrationCatalogTests(unittest.TestCase):
+    def test_update_reasons_do_not_label_fixes_as_validated(self):
+        for migration_id, _, _, reason in entries():
+            self.assertNotRegex(reason, r"(?i)\bvalidated\b", migration_id)
+
     def test_dashboard_subscription_upgrade_after_completed_fork_migration(self):
         migration = "moonraker-dashboard-subscriptions-v1"
         ids = {entry[0] for entry in entries()}

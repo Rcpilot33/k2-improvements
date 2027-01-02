@@ -18,7 +18,7 @@ firmware_advisory() {
             if printer_fw_at_least "$fw" 1.1.3.13 && printer_fw_at_least 1.1.8.0 "$fw"; then
                 return 0
             fi ;;
-        F012:1.1.5.5|F012:1.1.8.3) return 0 ;;
+        F012:1.1.5.5|F012:1.1.8.3|F021:1.1.8.3) return 0 ;;
         F012:1.1.8.9|F012:1.1.8.16|F021:1.1.8.9|F021:1.1.8.16)
             warn "Firmware $fw on $model has only been reviewed offline. Keep a backup before continuing."
             return 0 ;;

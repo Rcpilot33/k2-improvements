@@ -63,7 +63,7 @@ Keep a backup before trying an untested release.
 
 | Printer | Firmware compatibility |
 |---|---|
-| K2 Standard (F021) | The installer recognizes `1.1.5.5` and `1.1.8.3`. For other versions, check the [board and structure requirements](./K2-STANDARD.md#install-over-ssh). |
+| K2 Standard (F021) | Validated on `1.1.8.3`. The installer also recognizes `1.1.5.5`. For other versions, check the [board and structure requirements](./K2-STANDARD.md#install-over-ssh). |
 | K2 Plus (F008) | Expected to work from `1.1.3.13` through `1.1.8.0` based on tests across multiple releases. For a new installation, choose `1.1.5.2` or later within that range for Creality's firmware fixes. |
 | K2 Pro (F012) | `1.1.8.3` with stock PR Touch or Cartographer. Cartographer also completed a print on `1.1.5.5` after firmware recovery. |
 
