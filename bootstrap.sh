@@ -47,7 +47,7 @@ BASE_URL="https://raw.githubusercontent.com/$REPO/$BRANCH"
 # Only route each printer to branches with its setup menu.
 if [ "$MODEL" = F021 ]; then
     case "$BRANCH" in
-        main|integration-testing|development|K2-standard-support) ;;
+        main|integration-testing|development|K2-standard-support|k2-standard-adaptive-mesh) ;;
         *) echo "Unsupported K2 Standard installer branch: $BRANCH. Use main for installation." >&2; exit 1 ;;
     esac
 fi

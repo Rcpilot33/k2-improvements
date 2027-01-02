@@ -86,7 +86,8 @@ migration_model_compatible() {
             case "${K2_PRINTER_MODEL:-}" in F008|F012|F021) ;; *) return 1 ;; esac ;;
     esac
     case "${K2_PRINTER_MODEL:-}:$1" in
-        F021:r3men-bed|F021:nozzle-camera|F021:nozzle-camera-mount-compatibility|F021:nozzle-usb-cartographer|F021:prtouch-adaptive-mesh) return 1 ;;
+        F021:r3men-bed|F021:nozzle-camera|F021:nozzle-camera-mount-compatibility|F021:nozzle-usb-cartographer) return 1 ;;
+        F021:prtouch-adaptive-mesh) standard_adaptive_mesh_supported || return 1 ;;
     esac
     return 0
 }
@@ -94,7 +95,7 @@ migration_model_compatible() {
 migration_component_applicable() {
     migration_model_compatible "$1" || return 1
     if [ "$1" = prtouch-adaptive-mesh ]; then
-        case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+        case "${K2_PRINTER_MODEL:-}" in F008|F012|F021) ;; *) return 1 ;; esac
         ! has_cartographer_configuration || return 1
     fi
     if [ "$1" = cartographer-preparation ]; then
@@ -341,7 +342,7 @@ migration_mark_component_current() {
     component="$1"
     case "$component" in
         prtouch-adaptive-mesh)
-            python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --prtouch-mesh || return 1
+            K2_PRINTER_MODEL="${K2_PRINTER_MODEL:-}" python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --prtouch-mesh || return 1
             python3 "$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py" "$component" || return 1
             ;;
         cartographer-preparation|cartographer-registration)

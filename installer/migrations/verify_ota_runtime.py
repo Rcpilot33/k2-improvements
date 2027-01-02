@@ -3,6 +3,10 @@ import json
 import os
 import sys
 import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from standard_mesh_grid import verify_standard_grid
 
 
 def query(path):
@@ -27,6 +31,10 @@ def verify_prtouch_mesh(request=query):
         raise ValueError("PR Touch mesh mode, probe or first-layer scanner unavailable")
     if status["k2_prtouch_mesh"].get("grid_version") != 3:
         raise ValueError("Updated PR Touch grid handler is not loaded")
+    if os.environ.get("K2_PRINTER_MODEL") == "F021":
+        # OTA repairs can run offline. Check the effective grid after restart.
+        live = request("/printer/objects/query?configfile=settings")["status"]
+        verify_standard_grid(live["configfile"]["settings"])
     commands = {key.upper() for key in request("/printer/gcode/help")}
     missing = {"PR_TOUCH_MESH_" + suffix for suffix in ("ADAPTIVE", "SAVED", "TOGGLE", "STATUS", "MODE")} - commands
     if missing:

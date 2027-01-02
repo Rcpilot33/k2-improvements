@@ -267,7 +267,8 @@ class ModelRoutingTests(unittest.TestCase):
                     self.assertIn("variable_offset_PLA: -0.12", overrides)
 
     def test_standard_bootstrap_branch_selection(self):
-        supported = ("main", "integration-testing", "development", "K2-standard-support")
+        supported = ("main", "integration-testing", "development", "K2-standard-support",
+                     "k2-standard-adaptive-mesh")
         with tempfile.TemporaryDirectory() as tmp:
             for entry in ("bootstrap.sh", "bootstrap/bootstrap.sh"):
                 for branch in (*supported, "k2-pro-support", "plus-only"):

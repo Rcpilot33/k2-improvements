@@ -40,10 +40,14 @@ does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements &&
    M191 delegates to the factory M141 fan control without a heating wait.
 3. With clearance and the emergency stop accessible, supervise XY homing, then full
    homing. Verify central Z homing. Stop on unexpected motion, contact or a probe
-   error. `SCREWS_TILT_CALCULATE` uses Mitch's measured screw centers rounded to
-   millimeters, starting at front left (17, 49), then front right (248, 49),
-   rear right (248, 219) and rear left (17, 219). Verify probe placement and
+   error. `SCREWS_TILT_CALCULATE` uses the physical screw centers in millimeters,
+   starting at front left (12, 50), then front right (247, 50),
+   rear right (247, 215) and rear left (12, 215). Verify probe placement and
    the CW-M4 thread setting before using the adjustment results.
+   The fan-only Standard has no Bed Assist dialog. To change the 200 mm
+   drop after probing, edit `bed_drop_distance` under `[screws_tilt_adjust]`
+   in `custom/overrides.cfg`, then restart while idle. Set it to `0` to skip
+   the drop. See [Screws Tilt Adjust](features/screws_tilt_adjust/README.md).
 4. Make and save a new default mesh, wait for the protected restart, and check
    homing again. Use the [K2 Standard templates](installer/extras/kamp-adaptive-purge/slicer-templates/k2-standard/)
    in a **Creality K2 0.4 mm** preset. Start with the material-only file for your
@@ -53,6 +57,28 @@ does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements &&
 5. Power-cycle while idle. Repeat homing and the same print from cold to check that
    the probe and saved setup survive a reboot. Save the installer log and klippy.log
    from `/mnt/UDISK/printer_data/logs/` if anything fails. Include which step failed.
+
+## Experimental PR Touch adaptive mesh
+
+The `k2-standard-adaptive-mesh` test branch supports stock PR Touch on F021
+firmware `1.1.8.3`, board `CR0CN200400C10`, structure `0`. The stock module
+versions match RC4. Physical testing is pending.
+
+1. Back up the configuration and check the branch in the menu. On an existing
+   installation, run **Update installer / apply updates**. Keep the stock setup.
+2. Check the saved full-bed `default` grid against the active `probe_count`.
+   For example, a 19×19 configuration requires a 19×19 default. If they differ,
+   supervise **Home All** and **Calibrate** in Fluidd, save as `default`, then
+   **Save Config & Restart**. Wait for Klipper to return to Ready. Skip Z tilt
+   on this single-Z model.
+3. While idle, select **Optional extras → Adaptive mesh every print (PR Touch)**.
+   After the protected restart, refresh Fluidd and check **PR Touch Mesh → Status**.
+4. Supervise a small centered print. Check that probing covers the first layer
+   and KAMP purge before extrusion. Verify the original full-bed profile remains
+   intact. Select **Saved** between jobs to return to saved meshes.
+
+See the [adaptive mesh guide](installer/extras/prtouch-adaptive-mesh/README.md)
+for fallback behavior and mode controls.
 
 ## Cartographer setup
 

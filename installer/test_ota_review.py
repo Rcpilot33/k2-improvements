@@ -43,6 +43,15 @@ class RuntimeTests(unittest.TestCase):
         runtime.verify_prtouch_mesh(request)
         status["k2_prtouch_mesh"]["mode"] = "ADAPTIVE"
         runtime.verify_prtouch_mesh(request)
+        with patch.dict(os.environ, K2_PRINTER_MODEL="F021"):
+            settings = {"bed_mesh": {"mesh_min": [5, 5], "mesh_max": [255, 255],
+                                     "probe_count": [19, 19]},
+                        "bed_mesh default": {"x_count": 11, "y_count": 11}}
+            status["configfile"] = {"settings": settings}
+            with self.assertRaisesRegex(ValueError, "19x19 default"):
+                runtime.verify_prtouch_mesh(request)
+            settings["bed_mesh default"] = {"x_count": 19, "y_count": 19}
+            runtime.verify_prtouch_mesh(request)
         del status["k2_prtouch_mesh"]
         with self.assertRaisesRegex(ValueError, "PR Touch"):
             runtime.verify_prtouch_mesh(request)
@@ -810,6 +819,18 @@ migration_offer_on_startup
         result = self.shell("ota_detect_options() { :; }; ota_review", "1\nmaterial-z-offsets\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("option=material-z-offsets", self.snapshot.read_text())
+
+    def test_standard_adaptive_ota_requires_compatible_stock_setup(self):
+        for setup, supported in (("stock-probe", True), ("stock-probe", False), ("cartographer", True)):
+            script = """
+standard_adaptive_mesh_supported() { test "$SUPPORTED" = yes; }
+echo prtouch-adaptive-mesh | ota_filter_setup_options "$SETUP"
+"""
+            result = self.shell(script, K2_PRINTER_MODEL="F021", SETUP=setup,
+                                SUPPORTED="yes" if supported else "no")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "prtouch-adaptive-mesh"
+                             if supported and setup == "stock-probe" else "")
 
     def test_probe_specific_options_on_first_review_backup_and_existing_snapshot(self):
         stock = {"global-prtouch-offsets", "plate-aware-mesh", "prtouch-adaptive-mesh"}

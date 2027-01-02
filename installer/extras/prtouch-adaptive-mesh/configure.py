@@ -11,6 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 from ensure_included import add_include
+from standard_mesh_grid import verify_standard_grid
 from k2_prtouch_mesh import read_mode
 
 # The Python finalizer and the compiled spiral must agree on the same grid.
@@ -25,7 +26,7 @@ def configure(model, cfg, klipper, status):
     custom = cfg / "custom"
     main = custom / "main.cfg"
     extras = klipper / "klippy/extras"
-    if model not in ("F008", "F012"):
+    if model not in ("F008", "F012", "F021"):
         raise ValueError("Unsupported printer model")
     if status is not None:
         if status["print_stats"]["state"] not in ("standby", "complete", "cancelled", "error"):
@@ -33,6 +34,8 @@ def configure(model, cfg, klipper, status):
         loaded = status["configfile"]["config"]
         if "prtouch_v3" not in loaded or "cartographer" in loaded:
             raise ValueError("Load stock PR Touch before installing")
+        if model == "F021":
+            verify_standard_grid(status["configfile"]["settings"])
     # During an OTA repair Klipper can be offline until the shared final restart.
     printer = (cfg / "printer.cfg").read_text()
     if (not re.search(r"(?mi)^\s*\[prtouch_v3\]", printer)
@@ -78,7 +81,8 @@ if __name__ == "__main__":
         status = None
         if ota != "1":
             url = os.environ.get("MOONRAKER_URL", "http://127.0.0.1:7125")
-            with urlopen(url.rstrip("/") + "/printer/objects/query?print_stats=state&configfile=config",
+            fields = "config,settings" if model == "F021" else "config"
+            with urlopen(url.rstrip("/") + "/printer/objects/query?print_stats=state&configfile=" + fields,
                          timeout=5) as response:
                 status = json.load(response)["result"]["status"]
         configure(model, Path(cfg), Path(klipper), status)

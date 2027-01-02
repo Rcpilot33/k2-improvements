@@ -73,7 +73,10 @@ running M191 and START_PRINT macro variables without restarting Klipper. The
 saved values load again after a firmware restart or power cycle. The editor is
 unavailable while printing or paused.
 
-With Screws Tilt Adjust installed, **STC Bed Drop** sets how far the bed
+The K2 Standard uses fan-only chamber control. Change its
+[bed drop in custom/overrides.cfg](../../screws_tilt_adjust/README.md).
+
+On the Plus and Pro with Screws Tilt Adjust installed, **STC Bed Drop** sets how far the bed
 lowers after screw probing. It defaults to 200 mm. Set it to 0 to skip
 the drop. Save updates the live setting and the `[screws_tilt_adjust]`
 section in `custom/overrides.cfg`.

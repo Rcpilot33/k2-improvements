@@ -100,7 +100,11 @@ migration_is_complete() {
         self.assertEqual([line.split("|")[0] for line in catalog], list(completed))
         for model in ("F008", "F012", "F021", "unknown"):
             script = f"K2_PRINTER_MODEL={model}; has_cartographer_configuration() {{ return 1; }}; migration_pending_components"
-            wanted = [name] if model in ("F008", "F012") else []
+            wanted = [name] if model in ("F008", "F012", "F021") else []
+            if model == "F021":
+                unsupported = "standard_adaptive_mesh_supported() { return 1; }; " + script
+                self.assertEqual(self.run_scan(catalog, script=unsupported, snapshot=(name,))[0], [])
+            script = "standard_adaptive_mesh_supported() { return 0; }; " + script
             self.assertEqual(self.run_scan(catalog, script=script)[0], [])
             for state in ("installed", "present", "snapshot"):
                 flags = {state: (name,)}
@@ -182,7 +186,8 @@ migration_pending_components
                    ("k2-standard-fixed-purge-v1", "macros"),
                    ("k2-standard-carto-center-v1", "cartographer"),
                    ("k2-standard-screw-points-v1", "screws_tilt_adjust"),
-                   ("k2-standard-screw-points-v2", "screws_tilt_adjust"))
+                   ("k2-standard-screw-points-v2", "screws_tilt_adjust"),
+                   ("k2-standard-screw-points-v3", "screws_tilt_adjust"))
         for entry, component in entries:
             for model in ("F021", "F012", "F008"):
                 with self.subTest(model=model, component=component):

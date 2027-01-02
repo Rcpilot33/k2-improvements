@@ -1,7 +1,10 @@
 # Fresh PR Touch mesh for every print
 
 This experimental extra works with the managed stock-probe `START_PRINT` on
-K2 Plus and Pro on this branch. Keep a [matching full default mesh](../../../features/macros/bed_mesh/README.md#stock-pr-touch-prerequisite)
+K2 Plus, Pro and [K2 Standard 1.1.8.3](../../../K2-STANDARD.md#experimental-pr-touch-adaptive-mesh).
+Standard support is limited to board `CR0CN200400C10`, structure `0`.
+Physical testing on the Standard is pending.
+Keep a [matching full default mesh](../../../features/macros/bed_mesh/README.md#stock-pr-touch-prerequisite)
 for native homing. Test the first print under supervision.
 
 ## Install and switch modes
@@ -37,7 +40,8 @@ After temperature waits, adaptive mode uses the longer of the configured
 machine and mesh soaks once. The mesh soak defaults to five minutes.
 An explicit `START_PRINT SOAK_TIME` overrides that wait. The Plus performs
 Z tilt adjustment, cleans the nozzle and homes Z again before probing.
-The single-Z Pro uses its native final Z home without tilt.
+The single-Z Pro and Standard use native final Z homing without tilt.
+The Standard uses the chamber fan and skips chamber heating.
 
 The shared KAMP scanner finds the outermost first-layer extrusion moves,
 including brims, skirts, supports and first-layer prime towers. It excludes

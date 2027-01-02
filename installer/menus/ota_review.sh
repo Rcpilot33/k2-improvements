@@ -156,8 +156,11 @@ ota_filter_setup_options() {
     local option reason
     awk 'NF && !seen[$0]++' | while IFS= read -r option; do
         case "${K2_PRINTER_MODEL:-}:$1:$option" in
-            F021:*:r3men-bed|F021:*:nozzle-camera|F021:*:nozzle-usb-cartographer|F021:*:prtouch-adaptive-mesh)
+            F021:*:r3men-bed|F021:*:nozzle-camera|F021:*:nozzle-usb-cartographer)
                 reason='This option requires hardware unavailable on K2 Standard.' ;;
+            F021:stock-probe:prtouch-adaptive-mesh)
+                if standard_adaptive_mesh_supported; then printf '%s\n' "$option"; continue; fi
+                reason='Adaptive PR Touch requires the supported Standard 1.1.8.3 profile.' ;;
             *:cartographer:global-prtouch-offsets|*:cartographer:plate-aware-mesh|*:cartographer:prtouch-adaptive-mesh)
                 reason='This option requires the stock probe.' ;;
             *:stock-probe:global-touch-offsets|*:stock-probe:cartographer-plate-workflow)

@@ -1,5 +1,7 @@
-Probe the print area before every print on K2 Plus or Pro with
-stock PR Touch. Installing enables adaptive mode. Keep the full default mesh.
+EXPERIMENTAL. Probe the print area before every print with stock PR Touch.
+Available on K2 Plus, Pro and compatible K2 Standard 1.1.8.3 printers.
+Save a full default mesh matching the configured grid before installation.
+Installing enables adaptive mode.
 
 Without a usable footprint or object polygons, the printer warns and probes
 the full bed. Neither result queues SAVE_CONFIG. KAMP purge is optional.

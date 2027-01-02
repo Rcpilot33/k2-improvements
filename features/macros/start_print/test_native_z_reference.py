@@ -290,7 +290,7 @@ class ProStockProfileTests(unittest.TestCase):
                                  for c in commands))
 
     def test_standard_fan_only_single_z_startup(self):
-        for probe in ("stock", "scan", "touch"):
+        for probe in ("stock", "adaptive", "scan", "touch"):
             for target in ("0", "60"):
                 with self.subTest(probe=probe, target=target):
                     ctx = self.pro_context(False, 0, "")
@@ -298,7 +298,15 @@ class ProStockProfileTests(unittest.TestCase):
                     printer["gcode_macro _K2_STANDARD"] = {}
                     del printer["gcode_macro _M191_VARS"]
                     ctx["params"]["CHAMBER_TEMP"] = target
-                    if probe == "stock":
+                    if probe == "adaptive":
+                        printer["k2_prtouch_mesh"] = {"adaptive": True}
+                        commands = render(macro_body(
+                            HERE / "start_print_pro.cfg", "_K2_PRO_STOCK_START_PRINT"), ctx)
+                        mesh = commands.index("_PRTOUCH_ADAPTIVE_MESH")
+                        self.assertEqual(commands[mesh - 1], "_K2_PRO_FINAL_Z_HOME")
+                        self.assertFalse(any(c.startswith(("BED_MESH_PROFILE", "SAVE_CONFIG",
+                                                           "_CREATE_MESH")) for c in commands))
+                    elif probe == "stock":
                         commands = expand_mesh(render(macro_body(
                             HERE / "start_print_pro.cfg", "_K2_PRO_STOCK_START_PRINT"), ctx), ctx)
                         self.assertIn("BED_MESH_PROFILE LOAD=70.0c_0.0c", commands)

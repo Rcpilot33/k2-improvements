@@ -53,7 +53,7 @@ BED_MESH_CALIBRATE PROFILE=default
 SAVE_CONFIG
 ```
 
-On the single-Z K2 Pro, use **Home All** and **Calibrate** in Fluidd's Bed
+On the single-Z K2 Pro and K2 Standard, use **Home All** and **Calibrate** in Fluidd's Bed
 Mesh Controls, save the result as `default`, then select **Save Config &
 Restart**. Verify the saved profile dimensions match the new probe count.
 

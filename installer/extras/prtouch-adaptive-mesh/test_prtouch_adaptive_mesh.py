@@ -18,7 +18,7 @@ def grid(edge=345, count=19):
 
 class PrintMeshTests(unittest.TestCase):
     def test_limits_density_and_combined_first_layer(self):
-        for edge, count in ((345, 19), (295, 13), (255, 11)):
+        for edge, count in ((345, 19), (295, 13), (255, 11), (255, 19)):
             config = grid(edge, count)
             plan, reason = mesh.plan_mesh(config, [
                 [(3, 30), (20, 30), (20, 40)],
@@ -291,6 +291,28 @@ class InstallerTests(unittest.TestCase):
         self.status = {"print_stats": {"state": "standby"},
                        "configfile": {"config": {"prtouch_v3": {}}}}
 
+    def test_standard_rejects_mismatched_grid_then_installs_and_repairs(self):
+        bed = {"mesh_min": [5, 5], "mesh_max": [255, 255], "probe_count": [19, 19]}
+        settings = self.status["configfile"]["settings"] = {"bed_mesh": bed}
+        for default in ({}, {"x_count": 11, "y_count": 11}, {"x_count": 19, "y_count": 11}):
+            settings["bed_mesh default"] = default
+            with self.assertRaisesRegex(ValueError, "19x19 default"):
+                configure.configure("F021", self.root, self.root, self.status)
+        settings["bed_mesh default"] = {"x_count": 19, "y_count": 19}
+        for invalid in (dict(mesh_max=[345, 345]), dict(mesh_min=[5, 0]), dict(probe_count=[18, 18])):
+            with patch.dict(bed, invalid), self.assertRaises(ValueError):
+                configure.configure("F021", self.root, self.root, self.status)
+        self.assertFalse((self.custom / "prime_tower.cfg").exists())
+        self.assertNotIn("prtouch_adaptive_mesh", self.main.read_text())
+        configure.configure("F021", self.root, self.root, self.status)
+        mode = self.custom / "prtouch_mesh_mode.json"
+        self.assertEqual(mesh.read_mode(mode), "ADAPTIVE")
+        mesh.write_mode(mode, "SAVED")
+        for status in (self.status, None):
+            configure.configure("F021", self.root, self.root, status)
+            self.assertEqual(mesh.read_mode(mode), "SAVED")
+            self.assertEqual(self.main.read_text().count("[include prtouch_adaptive_mesh.cfg]"), 1)
+
     def test_fresh_then_repair_and_ota_preserve_settings(self):
         for model in ("F008", "F012"):
             configure.configure(model, self.root, self.root, self.status)
@@ -311,7 +333,8 @@ class InstallerTests(unittest.TestCase):
     def test_rejects_busy_incompatible_or_unverified_without_writes(self):
         for model, state, settings in (("F000", "standby", {"prtouch_v3": {}}),
                                        ("F012", "printing", {"prtouch_v3": {}}),
-                                       ("F021", "standby", {"prtouch_v3": {}}),
+                                       ("F021", "paused", {"prtouch_v3": {}}),
+                                       ("F021", "standby", {"cartographer": {}}),
                                        ("F008", "standby", {"cartographer": {}})):
             with self.assertRaises(ValueError):
                 configure.configure(model, self.root, self.root,

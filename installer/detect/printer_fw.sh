@@ -8,6 +8,15 @@ detect_installed_firmware() {
     fi
 }
 
+# Standard adaptive meshing is limited to the inspected stock profile.
+standard_adaptive_mesh_supported() {
+    local board structure
+    [ "$(detect_installed_firmware)" = 1.1.8.3 ] || return 1
+    board=$(get_sn_mac.sh board 2>/dev/null) || return 1
+    structure=$(get_sn_mac.sh structure_version 2>/dev/null) || return 1
+    [ "$board" = CR0CN200400C10 ] && [ "$structure" = 0 ]
+}
+
 # Coverage only. Never use a firmware list to authorize setup or OTA repairs.
 # Use the installed version here, since an OTA image may still be waiting to install.
 firmware_advisory() {

@@ -15,6 +15,15 @@ class ExtrasBatchTests(unittest.TestCase):
     def run_batch(self, selection, **options):
         script = r'''
 . "$INSTALLER_DIR/installer/menus/extras.sh"
+. "$INSTALLER_DIR/installer/detect/printer_fw.sh"
+detect_installed_firmware() { echo "${FW:-1.1.8.3}"; }
+get_sn_mac.sh() {
+    case "$1" in
+        board) echo "${BOARD:-CR0CN200400C10}" ;;
+        structure_version) echo "${STRUCTURE:-0}" ;;
+    esac
+    test "$1" != "${FAILED_QUERY:-}"
+}
 ui_heading() { :; }
 info() { echo "INFO:$*"; }
 warn() { echo "WARN:$*"; }
@@ -66,7 +75,17 @@ exit "$result"
             self.assertIn("INSTALL:prtouch-adaptive-mesh:defer=1", result.stdout)
             self.assertIn("MARK:prtouch-adaptive-mesh", result.stdout)
         self.assertNotIn("prtouch-adaptive-mesh", self.run_batch("7\n", CARTO="1").stdout)
-        self.assertNotIn("prtouch-adaptive-mesh", self.run_batch("7\n", K2_PRINTER_MODEL="F021").stdout)
+
+    def test_standard_adaptive_only_on_verified_stock_profile(self):
+        result = self.run_batch("5\n", K2_PRINTER_MODEL="F021")
+        self.assertIn("5. prtouch-adaptive-mesh (EXPERIMENTAL)", result.stdout)
+        self.assertIn("INSTALL:prtouch-adaptive-mesh:defer=1", result.stdout)
+        self.assertIn("MARK:prtouch-adaptive-mesh", result.stdout)
+        for case in (dict(CARTO="1"), dict(FW="1.1.5.5"), dict(BOARD="other"),
+                     dict(STRUCTURE="1"), dict(FAILED_QUERY="board"),
+                     dict(FAILED_QUERY="structure_version")):
+            result = self.run_batch("0\n", K2_PRINTER_MODEL="F021", **case)
+            self.assertNotIn("prtouch-adaptive-mesh", result.stdout)
 
     def test_camera_installer_only_skips_device_probe_for_managed_controls(self):
         installer = "installer/extras/3do-camera/install.sh"

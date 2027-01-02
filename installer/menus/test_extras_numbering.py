@@ -25,6 +25,7 @@ state_not_installed() { :; }
 extra_state() { :; }
 carto_plate_workflow_state() { :; }
 detect_installed_firmware() { echo 1.1.8.0; }
+standard_adaptive_mesh_supported() { return 0; }
 c_yellow() { :; }
 run_extra_name() { echo "ACTION $1"; }
 menu_3do_camera() { run_extra_name 3do-camera; }
@@ -51,7 +52,7 @@ class ExtrasNumbering(unittest.TestCase):
                 else:
                     actions += ["plate-aware-mesh", "global-prtouch-offsets"]
                 actions.append("material-z-offsets")
-                if carto == "0" and model != "F021":
+                if carto == "0":
                     actions.append("prtouch-adaptive-mesh")
                 actions.append("secure-auth")
                 if carto == "1" and model != "F021":

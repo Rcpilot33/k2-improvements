@@ -219,7 +219,11 @@ is_stock_probe() { ! is_cartographer; }
 is_prtouch_adaptive_mesh() {
     local custom="$PRINTER_CFG_DIR/custom" extras="${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras"
     local src="$INSTALLER_DIR/installer/extras/prtouch-adaptive-mesh"
-    case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+    case "${K2_PRINTER_MODEL:-}" in
+        F008|F012) ;;
+        F021) standard_adaptive_mesh_supported || return 1 ;;
+        *) return 1 ;;
+    esac
     ! has_cartographer_configuration &&
     cmp -s "$src/k2_prtouch_mesh.py" "$extras/k2_prtouch_mesh.py" &&
     cmp -s "$src/prtouch_adaptive_mesh.cfg" "$custom/prtouch_adaptive_mesh.cfg" &&

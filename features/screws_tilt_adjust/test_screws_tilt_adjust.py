@@ -28,10 +28,12 @@ BASH = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
 class StandardInstallTests(unittest.TestCase):
     def test_fresh_upgrade_repeat_and_custom_profile(self):
         profile = MODULE_PATH.with_name("screws_tilt_adjust_standard.cfg").read_bytes()
-        old = (b"# F021 provisional sampling points. Verify against the physical bed screws.\n"
-               + profile.split(b"\n", 1)[1].replace(b"17,", b"30,").replace(b"248,", b"230,")
-               .replace(b", 49", b", 30").replace(b", 219", b", 230"))
-        custom = old.replace(b"speed: 150", b"speed: 100")
+        v2 = (profile.replace(b"12,", b"17,").replace(b"247,", b"248,")
+              .replace(b", 50", b", 49").replace(b", 215", b", 219"))
+        v1 = (b"# F021 provisional sampling points. Verify against the physical bed screws.\n"
+              + v2.split(b"\n", 1)[1].replace(b"17,", b"30,").replace(b"248,", b"230,")
+              .replace(b", 49", b", 30").replace(b", 219", b", 230"))
+        custom = v2.replace(b"speed: 150", b"speed: 100")
         # Stop at the config link, before any printer helpers or restarts.
         script = """
         HOME="$FIXTURE"
@@ -45,7 +47,7 @@ class StandardInstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / "printer_data/config/custom/screws_tilt_adjust.cfg"
             target.parent.mkdir(parents=True)
-            for case, previous in (("fresh", None), ("upgrade", old),
+            for case, previous in (("fresh", None), ("upgrade v1", v1), ("upgrade v2", v2),
                                    ("repeat", profile), ("custom", custom)):
                 with self.subTest(case=case):
                     if previous is not None:
@@ -130,12 +132,14 @@ class SafeProbeCoordinateTests(unittest.TestCase):
         self.assertLess(macro.index("G28"), macro.index("_OG_SCREWS_TILT_CALCULATE"))
         screws = profile["screws_tilt_adjust"]
         for index, (name, x, y) in enumerate((
-                ("Front Left", 17, 49), ("Front Right", 248, 49),
-                ("Rear Right", 248, 219), ("Rear Left", 17, 219)), 1):
+                ("Front Left", 12, 50), ("Front Right", 247, 50),
+                ("Rear Right", 247, 215), ("Rear Left", 12, 215)), 1):
             key = f"screw{index}"
             self.assertEqual(screws[key + "_name"], name)
             point = tuple(map(float, screws[key].split(",")))
             self.assertEqual(point, (x, y))
+            self.assertEqual(MODULE.calculate_safe_probe_coordinate(
+                point[0], 0., 260., 0.), x)
             for offset in (0., -15., 36.):
                 self.assertEqual(MODULE.calculate_safe_probe_coordinate(
                     point[1], 0., 260., offset), y)

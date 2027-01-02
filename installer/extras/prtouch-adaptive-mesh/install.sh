@@ -4,11 +4,16 @@ set -eu
 here=$(dirname "$(readlink -f "$0")")
 root=$(readlink -f "$here/../../..")
 model=$(get_sn_mac.sh model)
+. "$root/installer/detect/printer_fw.sh"
 case "$model" in
     F008|F012) ;;
-    *) echo 'E: This installer branch supports K2 Plus and Pro only.'; exit 1 ;;
+    F021)
+        standard_adaptive_mesh_supported || {
+            echo 'E: K2 Standard adaptive mesh requires 1.1.8.3, board CR0CN200400C10 and structure 0.' >&2
+            exit 1
+        } ;;
+    *) echo 'E: Unsupported PR Touch printer model.' >&2; exit 1 ;;
 esac
-. "$root/installer/detect/printer_fw.sh"
 case "$model:$(detect_installed_firmware)" in
     F012:1.1.8.9|F012:1.1.8.16)
         [ "$(get_sn_mac.sh board)" = CR0CN200400C10 ] || {

@@ -233,7 +233,8 @@ extras_batch_names() {
     fi
     if is_macros; then printf '%s\n' material-z-offsets; fi
     if check_3do_camera_installable 2>/dev/null; then printf '%s\n' 3do-camera; fi
-    if [ "${K2_PRINTER_MODEL:-}" != F021 ] && is_stock_probe && is_macros && ! has_cartographer_configuration; then
+    if is_stock_probe && is_macros && ! has_cartographer_configuration &&
+       { [ "${K2_PRINTER_MODEL:-}" != F021 ] || standard_adaptive_mesh_supported; }; then
         printf '%s\n' prtouch-adaptive-mesh
     fi
 }
@@ -265,7 +266,11 @@ run_extras_batch() {
     number=0
     for name in $names; do
         number=$((number + 1))
-        printf '  %s. %s\n' "$number" "$name"
+        if [ "$name" = prtouch-adaptive-mesh ]; then
+            printf '  %s. %s (EXPERIMENTAL)\n' "$number" "$name"
+        else
+            printf '  %s. %s\n' "$number" "$name"
+        fi
     done
     printf '\nSelection (Enter or 0 to go back): '
     read_prompt choices
@@ -415,8 +420,9 @@ menu_extras() {
             extra_menu_item global-prtouch-offsets 'Global No-Carto Z Offsets' "$(extra_state global-prtouch-offsets)"
         fi
         extra_menu_item material-z-offsets 'Material Z Offsets' "$(extra_state material-z-offsets)"
-        if [ "$carto" = no ] && [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
-            extra_menu_item prtouch-adaptive-mesh 'Adaptive mesh every print (PR Touch)' "$(extra_state prtouch-adaptive-mesh)"
+        if [ "$carto" = no ] &&
+           { [ "${K2_PRINTER_MODEL:-}" != F021 ] || standard_adaptive_mesh_supported; }; then
+            extra_menu_item prtouch-adaptive-mesh 'Adaptive mesh every print (PR Touch) - EXPERIMENTAL' "$(extra_state prtouch-adaptive-mesh)"
         fi
         printf '\n Security\n'
         extra_menu_item secure-auth 'Secure Auth' "$(extra_state secure-auth)"

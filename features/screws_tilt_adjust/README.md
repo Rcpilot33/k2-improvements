@@ -22,11 +22,17 @@ command lowers the bed by up to 200 mm by default to provide room to remove the 
 plate and reach the adjustment screws. The final position is automatically
 limited to 0.5 mm below the configured Z maximum.
 
-With the macro bundle installed, open **Bed Assist → STC Bed Drop** in Fluidd.
+On **K2 Standard**, the fan-only chamber setup omits Bed Assist. Edit
+`bed_drop_distance` in the existing `[screws_tilt_adjust]` section of
+`custom/overrides.cfg` and perform a protected configuration restart while idle.
+Use **Update installer / apply updates** to load the corrected
+[Standard screw centers](../../K2-STANDARD.md#stock-probe-setup).
+
+On **K2 Plus and Pro** with the macro bundle installed, open **Bed Assist → STC Bed Drop** in Fluidd.
 Save applies the distance to the next screw check and stores it in
 `custom/overrides.cfg`. The editor uses the printer's configured Z maximum
 minus 0.5 mm. Each move also accounts for the bed position after probing.
-For example, a 100 mm setting appears as:
+All three models use the same setting. This example requests a 100 mm drop.
 
 ```ini
 [screws_tilt_adjust]
