@@ -24,7 +24,7 @@ def verify_prtouch_mesh(request=query):
     mode = status.get("k2_prtouch_mesh", {}).get("mode")
     if mode not in ("ADAPTIVE", "SAVED") or "prime_tower" not in status or "probe" not in status:
         raise ValueError("PR Touch mesh mode, probe or first-layer scanner unavailable")
-    if status["k2_prtouch_mesh"].get("grid_version") != 2:
+    if status["k2_prtouch_mesh"].get("grid_version") != 3:
         raise ValueError("Updated PR Touch grid handler is not loaded")
 
 

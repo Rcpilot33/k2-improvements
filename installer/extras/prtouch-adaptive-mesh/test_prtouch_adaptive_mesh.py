@@ -82,6 +82,7 @@ class PrintMeshTests(unittest.TestCase):
         self.plugin = mesh.PRTouchMesh(SimpleNamespace(get_printer=lambda: printer))
 
     def test_full_fallback_and_crop_never_save_a_profile(self):
+        original_save = self.bed.save_profile
         for cropped in (False, True):
             if cropped:
                 self.objects["prime_tower"].wait_for_scan.return_value = dict(
@@ -98,11 +99,15 @@ class PrintMeshTests(unittest.TestCase):
                 cal.mesh_config["x_count"] = size
                 cal.bedmesh.set_mesh(result)
                 cal.bedmesh.save_profile("default")
+                # Compiled PR Touch multi_probe_end repeats the save on
+                # the real bed, bypassing the calibrator's temporary view.
+                self.bed.save_profile("default")
 
             self.gcode.run_script_from_command.side_effect = calibrate
             self.plugin.cmd_mesh(self.cmd)
             self.assertIs(self.plugin.active, result)
             self.bed.set_mesh.assert_called_with(result)
+            self.assertIs(self.bed.save_profile, original_save)
             self.bed.save_profile.assert_not_called()
             self.assertEqual(self.bed.pmgr.current_profile, "")
             self.assertEqual(self.bed.bmc.mesh_config, grid())
@@ -140,7 +145,7 @@ class PrintMeshTests(unittest.TestCase):
         self.assertEqual(self.native.config.getsection("bed_mesh").getintlist("probe_count"), (19, 19))
         self.assertEqual(self.native.lst_mesh, ["previous"])
         self.bed.save_profile.assert_not_called()
-        self.assertEqual(self.plugin.get_status(0)["grid_version"], 2)
+        self.assertEqual(self.plugin.get_status(0)["grid_version"], 3)
 
     def test_real_first_layer_scan_expands_slicer_bounds_for_brim_and_tower(self):
         spec = importlib.util.spec_from_file_location(
@@ -191,10 +196,12 @@ G1 X340 Y340 E1
         self.assertIs(self.native.config, self.config)
 
     def test_cancel_restores_native_state_and_never_publishes_partial_result(self):
+        original_save = self.bed.save_profile
         def cancel(script):
             result = Mock()
             result.get_probed_matrix.return_value = [[0.] * 19 for _ in range(19)]
             self.bed.bmc.bedmesh.set_mesh(result)
+            self.bed.save_profile("default")
             self.bed.bmc.probe_helper.points = []
             raise RuntimeError("cancel")
 
@@ -202,6 +209,7 @@ G1 X340 Y340 E1
         with self.assertRaisesRegex(RuntimeError, "cancel"):
             self.plugin.cmd_mesh(self.cmd)
         self.assertIsNone(self.bed.get_mesh())
+        self.assertIs(self.bed.save_profile, original_save)
         self.assertIs(self.native.config, self.config)
         self.assertEqual(self.native.lst_mesh, ["previous"])
         self.bed.save_profile.assert_not_called()

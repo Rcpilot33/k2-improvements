@@ -128,8 +128,8 @@ class TemporaryMesh:
         self.mesh = mesh
 
     def save_profile(self, name):
-        # Creality's probe_finalize always calls this after set_mesh.
-        # No configfile.set, profile dictionary entry or SAVE_CONFIG notice.
+        # Both probe_finalize and PR Touch cleanup save automatically.
+        # Keep the result in memory without touching the profile manager.
         pass
 
 
@@ -146,6 +146,7 @@ def probe_mesh(bed, gcode, plan, native):
             or getattr(cal, "faulty_regions", None)):
         raise gcode.error("Unsupported PR Touch grid. Use saved mesh mode")
     original_config = native.config
+    original_save = bed.save_profile
     previous = getattr(native, "lst_mesh", None)
     capture = TemporaryMesh(bed, plan[2], gcode.error)
     params = ["%s=%s" % (key, ",".join(map(str, value))) for key, value in
@@ -155,6 +156,9 @@ def probe_mesh(bed, gcode, plan, native):
         cal.mesh_config = cal.mesh_config.copy()
         cal.substituted_indices = type(cal.substituted_indices)()
         cal.bedmesh = capture
+        # The compiled multi_probe_end saves "default" directly on the
+        # real bed after probe_finalize. Scope this to the same command.
+        bed.save_profile = capture.save_profile
         # PROBE_COUNT updates Klipper's points, but the compiled spiral
         # reads config.getsection('bed_mesh').getintlist('probe_count').
         native.config = MeshConfig(original_config, plan[2])
@@ -168,6 +172,7 @@ def probe_mesh(bed, gcode, plan, native):
             bed.set_mesh(None)
         raise
     finally:
+        bed.save_profile = original_save
         native.config = original_config
         native.lst_mesh = previous
         for obj, state in ((cal, saved_cal), (helper, saved_helper)):
@@ -190,7 +195,7 @@ class PRTouchMesh:
         self.printer.register_event_handler("idle_timeout:idle", self._clear_finished)
 
     def get_status(self, eventtime):
-        return {"adaptive": self.mode == "ADAPTIVE", "mode": self.mode, "grid_version": 2}
+        return {"adaptive": self.mode == "ADAPTIVE", "mode": self.mode, "grid_version": 3}
 
     def _check_native(self, gcmd):
         probe = self.printer.lookup_object("probe", None)
