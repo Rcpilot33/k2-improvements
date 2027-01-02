@@ -317,7 +317,7 @@ def check_layout():
         require(name not in ('swupdate', 'sysupgrade', 'fw_setenv'), 'Another update is active.')
 
 
-def idle(s, cartographer=True, *, allow_homed=False):
+def idle(s, cartographer=True, *, allow_homed=False, allow_warm_bed_chamber=False):
     require(s['webhooks']['state'] == 'ready' and s['motor_control']['motor_ready'] is True
             and s['print_stats']['state'] in ('standby', 'complete')
             and s['pause_resume']['is_paused'] is False and s['virtual_sdcard']['is_active'] is False
@@ -326,11 +326,15 @@ def idle(s, cartographer=True, *, allow_homed=False):
             'Wait for ready motors, idle and 3DO off.')
     if not allow_homed:
         require(s['toolhead']['homed_axes'] == '', 'This action requires unhomed axes.')
-    for name in ('extruder', 'heater_bed', 'heater_generic chamber_heater'):
-        h = s[name]
-        require(all(type(h[k]) in (int, float) for k in ('power', 'temperature', 'target'))
-                and h['target'] == h['power'] == 0 and 0 < h['temperature'] < 50,
-                'Heaters must be off and below 50 C.')
+    for name, label in (('extruder', 'Hotend'), ('heater_bed', 'Bed'),
+                        ('heater_generic chamber_heater', 'Chamber')):
+        h = s.get(name)
+        require(isinstance(h, dict) and all(type(h.get(k)) in (int, float)
+                                           for k in ('power', 'temperature', 'target'))
+                and 0 < h['temperature'] < float('inf'), f'{label} heater readings invalid.')
+        require(h['target'] == h['power'] == 0, f'Heaters must be off. Check the {label.lower()} heater.')
+        if name == 'extruder' or not allow_warm_bed_chamber:
+            require(h['temperature'] < 50, f"{label} must be below 50 C (currently {h['temperature']:.2f} C).")
     if cartographer:
         require(s['mcu cartographer']['mcu_version'] == 'CARTOGRAPHER v4 6.2.0',
                 'This test pair requires the verified Cartographer V4 setup.')
@@ -441,7 +445,7 @@ def probe(native, route):
             (owners.pop() / 'cmdline').read_bytes().split(b'\0')[:5]), 'Check the Klipper probe connection.')
 
 
-def guard(info, route, *, allow_homed=False):
+def guard(info, route, *, allow_homed=False, allow_warm_bed_chamber=False):
     check_layout()
     require(state() == info, 'Boot state changed. Recheck the printer.')
     query = ('webhooks=state&motor_control=motor_ready&print_stats=state&pause_resume=is_paused'
@@ -458,7 +462,7 @@ def guard(info, route, *, allow_homed=False):
     with urlopen(base + 'query?' + query, timeout=4) as response:
         status = json.load(response)['result']['status']
     require('k2_nozzle_video' not in objects or 'k2_nozzle_video' in status, '3DO status unavailable.')
-    idle(status, route is not None, allow_homed=allow_homed)
+    idle(status, route is not None, allow_homed=allow_homed, allow_warm_bed_chamber=allow_warm_bed_chamber)
     if route is not None:
         probe(info[2] in CUSTOM_BUILDS, route)
     current = pair()

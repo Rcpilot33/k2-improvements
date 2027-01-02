@@ -38,15 +38,16 @@ class ProfileTests(unittest.TestCase):
         self.switch(profiles.CARTO, 'RETURN PR TOUCH')
         self.finish(profiles.STOCK)
 
-    def test_homed_conversion_rechecks_heat_and_keeps_recovery_strict(self):
+    def test_homed_conversion_with_residual_heat_rechecks_heaters_and_keeps_recovery_strict(self):
         k = app.kernel
         status = dict(webhooks=dict(state='ready'), motor_control=dict(motor_ready=True),
                       print_stats=dict(state='complete'), pause_resume=dict(is_paused=False),
                       virtual_sdcard=dict(is_active=False), idle_timeout=dict(state='Ready'),
                       toolhead=dict(homed_axes='xyz'), k2_nozzle_video=dict(running=False))
         status['mcu cartographer'] = dict(mcu_version='CARTOGRAPHER v4 6.2.0')
-        for heater in ('extruder', 'heater_bed', 'heater_generic chamber_heater'):
-            status[heater] = dict(power=0, target=0, temperature=30)
+        status['extruder'] = dict(power=0, target=0, temperature=43.85)
+        status['heater_bed'] = dict(power=0, target=0, temperature=54.05)
+        status['heater_generic chamber_heater'] = dict(power=0, target=0, temperature=55)
 
         def response(url, timeout):
             result = {'objects': list(status)} if url.endswith('/list') else {'status': status}
@@ -73,6 +74,12 @@ class ProfileTests(unittest.TestCase):
                 app.check_pending(self.store, fixtures.VERSION, 'second', fixtures.INFO, profiles.STOCK)
             with patch.object(app, 'query', side_effect=[{'state': 'ready'}, {'status': status}]), \
                     self.assertRaisesRegex(RuntimeError, 'unhomed'):
+                app.check_recovery_idle()
+            status['toolhead']['homed_axes'] = ''
+            with self.assertRaisesRegex(RuntimeError, 'Bed must be below 50'):
+                app.check_pending(self.store, fixtures.VERSION, 'second', fixtures.INFO, profiles.STOCK)
+            with patch.object(app, 'query', side_effect=[{'state': 'ready'}, {'status': status}]), \
+                    self.assertRaisesRegex(RuntimeError, 'Bed must be below 50'):
                 app.check_recovery_idle()
             self.finish(profiles.STOCK)
             status['toolhead']['homed_axes'] = 'xy'
@@ -171,7 +178,7 @@ class ProfileTests(unittest.TestCase):
                                  if str(file).startswith('/dev/') else hashlib.sha256(file.read_bytes()).hexdigest()), \
                     patch('builtins.input', side_effect=['RESTORE CARTOGRAPHER', 'RESTORE PR TOUCH']):
                 app.prepare(self.root, self.store, info, fixtures.VERSION, 'first', profiles.STOCK)
-                guard.assert_called_with(info, None, allow_homed=True)
+                guard.assert_called_with(info, None, allow_homed=True, allow_warm_bed_chamber=True)
                 self.assertEqual(p.snapshot(self.root / p.PROBE_LINK), dict(link=str(route)))
                 with self.assertRaisesRegex(ValueError, 'kernel changed'):
                     app.check_pending(self.store, fixtures.VERSION, 'second', (slot, slot, k.STOCK), profiles.CARTO)
@@ -179,7 +186,7 @@ class ProfileTests(unittest.TestCase):
                 guard.assert_called_with(info, route)
                 self.finish(profiles.CARTO)
                 app.prepare(self.root, self.store, info, fixtures.VERSION, 'second', profiles.CARTO)
-                guard.assert_called_with(info, route, allow_homed=True)
+                guard.assert_called_with(info, route, allow_homed=True, allow_warm_bed_chamber=True)
                 self.assertIsNone(p.snapshot(self.root / p.PROBE_LINK))
                 self.assertEqual(path.read_bytes(), data)
                 self.finish(profiles.STOCK)

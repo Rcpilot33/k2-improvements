@@ -77,7 +77,8 @@ menu_return_to_stock() {
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || { warn 'Return to PR Touch requires a K2 Plus.'; return 1; }
     ui_heading 'RETURN TO STOCK PR TOUCH - EXPERIMENTAL'
     printf 'Stock or dual-slot custom kernel. Axes may stay homed during setup.\n'
-    printf 'Keep the printer idle with 3DO video off and all heaters off and below 50 C.\n'
+    printf 'Keep the printer idle with 3DO video and all heaters off. The hotend must be below 50 C.\n'
+    printf 'The bed and chamber may still be cooling during setup.\n'
     local missing
     missing=$(ota_scan cartographer "$(ota_setup_options cartographer)") || return 1
     if [ -n "$missing" ]; then warn "Finish setup review first: $missing"; return 1; fi

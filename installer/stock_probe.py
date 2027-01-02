@@ -158,9 +158,9 @@ def prepare(root, store, info, version, boot, source=profiles.CARTO, backup_only
     route = carto_route(info) if carto else None
 
     def check_printer():
-        # Preparing profiles only saves or stages files. Recovery and
-        # verification after the power cycle still require unhomed axes.
-        return kernel.guard(info, route, allow_homed=True)
+        # Only profile preparation permits residual bed and chamber heat.
+        # Recovery and post-boot verification use the strict defaults.
+        return kernel.guard(info, route, allow_homed=True, allow_warm_bed_chamber=True)
 
     before = check_printer()
     if not carto and info[2] == kernel.DUAL:

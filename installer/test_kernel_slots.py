@@ -1078,6 +1078,30 @@ class SlotTests(unittest.TestCase):
             s[heater] = dict(power=0, target=0, temperature=30)
         return s
 
+    def test_only_probe_preparation_allows_residual_bed_and_chamber_heat(self):
+        s = self.ready_status()
+        s['extruder']['temperature'] = 49.99
+        for heater in ('heater_bed', 'heater_generic chamber_heater'):
+            with self.subTest(heater=heater), patch.dict(s[heater], temperature=50):
+                k.idle(s, allow_homed=True, allow_warm_bed_chamber=True)
+                for homed_allowed in (False, True):
+                    with self.assertRaisesRegex(RuntimeError, 'below 50'):
+                        k.idle(s, allow_homed=homed_allowed)
+        with patch.dict(s['extruder'], temperature=50), self.assertRaisesRegex(RuntimeError, 'Hotend'):
+            k.idle(s, allow_homed=True, allow_warm_bed_chamber=True)
+
+    def test_probe_preparation_requires_valid_readings_and_zero_target_and_power(self):
+        s = self.ready_status()
+        for heater in ('extruder', 'heater_bed', 'heater_generic chamber_heater'):
+            for field, value in (('target', 1), ('power', 0.01), ('power', False),
+                                 ('temperature', 0), ('temperature', float('inf')),
+                                 ('temperature', float('nan')), ('temperature', '30')):
+                with self.subTest(heater=heater, field=field, value=value), \
+                        patch.dict(s[heater], {field: value}), self.assertRaises(RuntimeError):
+                    k.idle(s, allow_homed=True, allow_warm_bed_chamber=True)
+            with patch.dict(s[heater], {}, clear=True), self.assertRaises(RuntimeError):
+                k.idle(s, allow_homed=True, allow_warm_bed_chamber=True)
+
     def test_unsafe_print_state(self):
         s = self.ready_status()
         k.idle(s)
