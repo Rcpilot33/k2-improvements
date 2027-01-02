@@ -87,6 +87,7 @@ is_fluidd()        { grep -ilq 'crealityk2' /usr/share/fluidd/assets/*.js 2>/dev
 is_macros() {
     local custom="$PRINTER_CFG_DIR/custom"
     local main="$custom/main.cfg"
+    [ -f "$main" ] && [ -f "$custom/m191.cfg" ] || return 1
     if [ -f "$custom/cartographer.cfg" ] &&
        grep -q '^\[include k2_prtouch_safe_xy\.cfg\]$' "$main" 2>/dev/null; then
         return 1
@@ -102,10 +103,8 @@ is_macros() {
             grep -q '^\[include start_print_pro\.cfg\]$' "$main" 2>/dev/null || return 1
     fi
     [ -e "$custom/start_print.cfg" ] &&
-    [ -e "$custom/m191.cfg" ] &&
     [ -e "$custom/bed_mesh.cfg" ] &&
     [ -f "$custom/overrides.cfg" ] &&
-    [ -f "$main" ] &&
     grep -Fxq '[include custom/main.cfg]' "$PRINTER_CFG_DIR/printer.cfg" 2>/dev/null &&
     grep -q '^\[include start_print\.cfg\]$' "$main" 2>/dev/null &&
     grep -q '^\[include m191\.cfg\]$' "$main" 2>/dev/null &&
