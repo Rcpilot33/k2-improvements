@@ -41,6 +41,8 @@ def plan_mesh(config, polygons, margin):
     full = (low, high, counts)
     if config.get("radius") is not None:
         raise ValueError("PR Touch requires a rectangular bed")
+    if counts[0] != counts[1] or counts[0] % 2 != 1 or counts[0] < 3:
+        raise ValueError("PR Touch spiral requires equal, odd probe counts")
     if not math.isfinite(margin) or margin < 0:
         raise ValueError("Invalid adaptive margin")
     if config.get("rri") is not None:
@@ -67,20 +69,62 @@ def plan_mesh(config, polygons, margin):
             return full, "unusable print bounds"
         intervals = counts[axis] - 1
         n = math.ceil(intervals * (right - left) / (high[axis] - low[axis])) + 1
-        # A long, narrow bicubic mesh still needs four points on both axes.
-        minimum = 4 if config["algo"] == "bicubic" else 3
+        minimum = 5 if config["algo"] == "bicubic" else 3
         start.append(left)
         end.append(right)
         size.append(min(counts[axis], max(minimum, n)))
-    return (start, end, size), None
+    # Creality visits a spiral from the center. A rectangular footprint is
+    # fine, but its two sample counts must be equal and odd.
+    side = max(size) | 1
+    for axis in (0, 1):
+        # Klipper rejects spacing below 1 mm. Expand a narrow strip inwards
+        # at the bed edge without dropping any part of the footprint.
+        if end[axis] - start[axis] < side - 1:
+            center = (start[axis] + end[axis]) / 2
+            start[axis] = max(low[axis], min(center - side // 2, high[axis] - side + 1))
+            end[axis] = start[axis] + side - 1
+            if end[axis] > high[axis]:
+                raise ValueError("Insufficient probe travel for the PR Touch grid")
+    return (start, end, [side, side]), None
+
+
+class MeshConfig:
+    """A per-command view for PR Touch's separate read of [bed_mesh]."""
+
+    def __init__(self, config, counts):
+        self.config = config
+        self.counts = tuple(counts)
+
+    def __getattr__(self, name):
+        return getattr(self.config, name)
+
+    def getsection(self, name):
+        section = self.config.getsection(name)
+        return MeshConfig(section, self.counts) if name == "bed_mesh" else section
+
+    def getintlist(self, name, *args, **kwargs):
+        if name == "probe_count":
+            return self.counts
+        return self.config.getintlist(name, *args, **kwargs)
 
 
 class TemporaryMesh:
     """Capture the native calibrator's result without entering save_profile."""
-    def __init__(self):
+    def __init__(self, bed, counts, error):
+        self.bed = bed
+        self.counts = counts
+        self.error = error
         self.mesh = None
 
     def set_mesh(self, mesh):
+        if mesh is not None:
+            matrix = mesh.get_probed_matrix()
+            if len(matrix) != self.counts[1] or any(len(row) != self.counts[0] for row in matrix):
+                raise self.error("PR Touch returned an unexpected mesh size")
+            self.bed.pmgr.current_profile = ""
+        # The native handler reads bed_mesh.z_mesh immediately after its
+        # finalize callback and attaches temperature compensation to it.
+        self.bed.set_mesh(mesh)
         self.mesh = mesh
 
     def save_profile(self, name):
@@ -89,7 +133,7 @@ class TemporaryMesh:
         pass
 
 
-def probe_mesh(bed, gcode, plan):
+def probe_mesh(bed, gcode, plan, native):
     # Run the registered handler, including Creality's preparation and Fast
     # Stop. Its callbacks are bound to the original calibrator and helper.
     # Isolate their per-run state for this synchronous G-code command only.
@@ -97,7 +141,13 @@ def probe_mesh(bed, gcode, plan):
     helper = cal.probe_helper
     saved_cal = vars(cal).copy()
     saved_helper = vars(helper).copy()
-    capture = TemporaryMesh()
+    if (native is None or getattr(native, "phelper", None) is not helper
+            or not callable(getattr(getattr(native, "config", None), "getsection", None))
+            or getattr(cal, "faulty_regions", None)):
+        raise gcode.error("Unsupported PR Touch grid. Use saved mesh mode")
+    original_config = native.config
+    previous = getattr(native, "lst_mesh", None)
+    capture = TemporaryMesh(bed, plan[2], gcode.error)
     params = ["%s=%s" % (key, ",".join(map(str, value))) for key, value in
               zip(("MESH_MIN", "MESH_MAX", "PROBE_COUNT"), plan)]
     bed.set_mesh(None)
@@ -105,19 +155,24 @@ def probe_mesh(bed, gcode, plan):
         cal.mesh_config = cal.mesh_config.copy()
         cal.substituted_indices = type(cal.substituted_indices)()
         cal.bedmesh = capture
+        # PROBE_COUNT updates Klipper's points, but the compiled spiral
+        # reads config.getsection('bed_mesh').getintlist('probe_count').
+        native.config = MeshConfig(original_config, plan[2])
+        native.lst_mesh = []
         gcode.run_script_from_command("BED_MESH_CALIBRATE " + " ".join(params))
+        if capture.mesh is None or bed.get_mesh() is not capture.mesh:
+            raise gcode.error("PR Touch did not complete the mesh")
+        return capture.mesh
+    except Exception:
+        if capture.mesh is not None:
+            bed.set_mesh(None)
+        raise
     finally:
+        native.config = original_config
+        native.lst_mesh = previous
         for obj, state in ((cal, saved_cal), (helper, saved_helper)):
             vars(obj).clear()
             vars(obj).update(state)
-    if capture.mesh is None:
-        raise gcode.error("PR Touch did not complete the mesh")
-    matrix = capture.mesh.get_probed_matrix()
-    if len(matrix) != plan[2][1] or any(len(row) != plan[2][0] for row in matrix):
-        raise gcode.error("PR Touch returned an unexpected mesh size")
-    bed.pmgr.current_profile = ""
-    bed.set_mesh(capture.mesh)
-    return capture.mesh
 
 
 class PRTouchMesh:
@@ -135,7 +190,7 @@ class PRTouchMesh:
         self.printer.register_event_handler("idle_timeout:idle", self._clear_finished)
 
     def get_status(self, eventtime):
-        return {"adaptive": self.mode == "ADAPTIVE", "mode": self.mode}
+        return {"adaptive": self.mode == "ADAPTIVE", "mode": self.mode, "grid_version": 2}
 
     def _check_native(self, gcmd):
         probe = self.printer.lookup_object("probe", None)
@@ -198,7 +253,7 @@ class PRTouchMesh:
         low, high, count = plan
         gcmd.respond_info("Temporary PR Touch mesh %dx%d X%.2f..%.2f Y%.2f..%.2f" %
                           (count[0], count[1], low[0], high[0], low[1], high[1]))
-        self.active = probe_mesh(bed, self.gcode, plan)
+        self.active = probe_mesh(bed, self.gcode, plan, self.printer.lookup_object("prtouch_v3", None))
 
 
 def load_config(config):

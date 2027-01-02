@@ -30,9 +30,16 @@ An explicit `START_PRINT SOAK_TIME` overrides that wait. The Plus performs
 Z tilt adjustment, cleans the nozzle and homes Z again before probing.
 The single-Z Pro uses its native final Z home without tilt.
 
-The mesh covers the scanned first layer and available slicer object polygons
-within the configured probe limits. It allows at least 5 mm of margin and
-accounts for the KAMP purge margin when installed. If geometry is unavailable
+The shared KAMP scanner finds the outermost first-layer extrusion moves,
+including brims, skirts, supports and first-layer prime towers. It excludes
+startup purge moves. The mesh helper combines this footprint with the slicer's
+object polygons and limits probing to the configured bed area. The margin
+is at least 5 mm, or the KAMP purge margin plus 1.5 mm if larger.
+
+Creality's PR Touch spiral needs the same odd point count on both axes.
+Even a rectangular print area uses a square grid of samples. The temporary
+count applies only during probing and leaves the full grid in the printer
+configuration unchanged. If geometry is unavailable
 or a fixed reference index requires the full grid, the printer warns and uses
 a temporary full-bed mesh. The existing unsafe tower check still stops a print.
 

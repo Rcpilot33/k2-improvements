@@ -27,6 +27,9 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scanner"):
             runtime.verify_prtouch_mesh(request)
         status["prime_tower"] = {}
+        with self.assertRaisesRegex(ValueError, "grid handler"):
+            runtime.verify_prtouch_mesh(request)
+        status["k2_prtouch_mesh"]["grid_version"] = 2
         runtime.verify_prtouch_mesh(request)
         status["k2_prtouch_mesh"]["mode"] = "ADAPTIVE"
         runtime.verify_prtouch_mesh(request)

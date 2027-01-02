@@ -1,5 +1,6 @@
 """Offline tests for stock-probe mode selection, calibration and upgrades."""
 import hashlib
+import importlib.util
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -23,9 +24,22 @@ class PrintMeshTests(unittest.TestCase):
                 [(3, 30), (20, 30), (20, 40)],
                 [(edge - 15, 25), (edge, 25), (edge, 35)]], 5)
             self.assertIsNone(reason)
-            self.assertEqual(plan, ([5, 20], [edge, 45], [count, 4]))
+            self.assertEqual(plan, ([5, 20], [edge, 45], [count, count]))
             small, _ = mesh.plan_mesh(config, [[(30, 20), (40, 20), (40, 31)]], 5)
-            self.assertEqual(small, ([25, 15], [45, 36], [4, 4]))
+            self.assertEqual(small, ([25, 15], [45, 36], [5, 5]))
+
+    def test_spiral_rounds_up_and_expands_thin_strips_inside_the_bed(self):
+        for y, end in ((5, 10), (340, 345)):
+            (low, high, counts), _ = mesh.plan_mesh(
+                grid(), [[(5, y), (345, y), (345, end)]], 0)
+            self.assertEqual(counts, [19, 19])
+            self.assertEqual(high[1] - low[1], 18)
+            self.assertTrue(5 <= low[1] <= y < end <= high[1] <= 345)
+        plan, _ = mesh.plan_mesh(grid(), [[(30, 20), (115, 20), (115, 40)]], 0)
+        self.assertEqual(plan[2], [7, 7])
+        for config in (grid(count=8), dict(grid(), y_count=17)):
+            with self.assertRaisesRegex(ValueError, "spiral"):
+                mesh.plan_mesh(config, [], 5)
 
     def test_missing_or_unusable_bounds_use_full_grid(self):
         for polygons in ([], [None], [[(1, 2)]], [[(1, 5)] * 3],
@@ -36,11 +50,18 @@ class PrintMeshTests(unittest.TestCase):
 
     def setUp(self):
         self.bed = Mock()
+        self.bed.set_mesh.side_effect = lambda value: setattr(self.bed, "z_mesh", value)
+        self.bed.get_mesh.side_effect = lambda: self.bed.z_mesh
         self.bed.bmc = SimpleNamespace(
             orig_config=grid(), mesh_config=grid(), bedmesh=self.bed,
             substituted_indices={}, probe_helper=SimpleNamespace(points=["original"]))
         self.gcode = Mock(error=ValueError)
+        self.config = Mock()
+        self.config.getsection.return_value.getintlist.return_value = (19, 19)
+        self.native = SimpleNamespace(phelper=self.bed.bmc.probe_helper,
+                                      config=self.config, lst_mesh=["previous"])
         self.objects = {
+            "prtouch_v3": self.native,
             "gcode": self.gcode, "bed_mesh": self.bed,
             "probe": SimpleNamespace(name="prtouch_v3"),
             "print_stats": Mock(), "prime_tower": Mock(), "toolhead": Mock()}
@@ -66,7 +87,7 @@ class PrintMeshTests(unittest.TestCase):
                 self.objects["prime_tower"].wait_for_scan.return_value = dict(
                     detected=True, polygon=[(20, 20), (30, 20), (30, 30)])
             result = Mock()
-            size = 4 if cropped else 19
+            size = 5 if cropped else 19
             result.get_probed_matrix.return_value = [[0.] * size] * size
 
             def calibrate(script):
@@ -92,16 +113,97 @@ class PrintMeshTests(unittest.TestCase):
         self.bed.bmc.bedmesh.save_profile("manual")
         self.bed.save_profile.assert_called_once_with("manual")
 
+    def test_native_spiral_reads_the_cropped_count_and_sees_the_final_mesh(self):
+        self.objects["prime_tower"].wait_for_scan.return_value = dict(
+            detected=True, polygon=[(112.4, 112.4), (237.6, 112.4), (237.6, 237.6)])
+        self.cmd.get_float.return_value = 11.5
+        result = Mock()
+        result.get_probed_matrix.return_value = [[0.] * 9 for _ in range(9)]
+
+        def calibrate(script):
+            self.assertIn("PROBE_COUNT=9,9", script)
+            # 1.1.8.0 constructs its spiral from the config independently
+            # of the generated points, indexing the center before sample 1.
+            cfg = self.native.config
+            x, y = cfg.getsection("bed_mesh").getintlist("probe_count", (3, 3))
+            self.assertEqual(list(range(81))[(x * y) // 2], 40)
+            self.assertIs(cfg.getsection("printer"), self.config.getsection("printer"))
+            self.assertEqual(self.native.lst_mesh, [])
+            self.bed.bmc.bedmesh.set_mesh(result)
+            self.bed.bmc.bedmesh.save_profile("default")
+            self.assertIs(self.bed.get_mesh(), result)
+            self.native.lst_mesh = result.get_probed_matrix()
+
+        self.gcode.run_script_from_command.side_effect = calibrate
+        self.plugin.cmd_mesh(self.cmd)
+        self.assertIs(self.native.config, self.config)
+        self.assertEqual(self.native.config.getsection("bed_mesh").getintlist("probe_count"), (19, 19))
+        self.assertEqual(self.native.lst_mesh, ["previous"])
+        self.bed.save_profile.assert_not_called()
+        self.assertEqual(self.plugin.get_status(0)["grid_version"], 2)
+
+    def test_real_first_layer_scan_expands_slicer_bounds_for_brim_and_tower(self):
+        spec = importlib.util.spec_from_file_location(
+            "prime_tower", configure.ROOT / "features/prime_tower/prime_tower.py")
+        scanner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(scanner)
+        path = Path(self.tmp.name, "footprint.gcode")
+        path.write_text("""G90
+M83
+G1 X1 Y1
+G1 X5 Y5 E1
+;LAYER_CHANGE
+;TYPE:Brim
+G1 X50 Y60
+G1 X70 Y80 E1
+;TYPE:Prime tower
+G1 X200 Y210
+G1 X220 Y230 E1
+;LAYER_CHANGE
+G1 X340 Y340 E1
+; enable_prime_tower = 1
+; wipe_tower_no_sparse_layers = 0
+""")
+        self.objects["prime_tower"].wait_for_scan.return_value = scanner.parse_prime_tower(path)
+        objects = self.objects["exclude_object"] = Mock()
+        objects.get_status.return_value = {"objects": [
+            {"polygon": [[70, 40], [100, 40], [100, 80]]}]}
+        self.cmd.get_float.return_value = 11.5
+        with patch.object(mesh, "probe_mesh") as probe:
+            self.plugin.cmd_mesh(self.cmd)
+        low, high, counts = probe.call_args.args[2]
+        self.assertEqual(low, [38, 28.5])
+        self.assertEqual(high, [232, 242])
+        self.assertEqual(counts, [13, 13])
+
+    def test_incompatible_helper_and_invalid_results_never_publish_a_mesh(self):
+        self.native.phelper = None
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            self.plugin.cmd_mesh(self.cmd)
+        self.gcode.run_script_from_command.assert_not_called()
+        self.native.phelper = self.bed.bmc.probe_helper
+        result = Mock()
+        result.get_probed_matrix.return_value = [[1.]]
+        self.gcode.run_script_from_command.side_effect = lambda _: self.bed.bmc.bedmesh.set_mesh(result)
+        with self.assertRaisesRegex(ValueError, "unexpected mesh size"):
+            self.plugin.cmd_mesh(self.cmd)
+        self.bed.set_mesh.assert_called_once_with(None)
+        self.assertIs(self.native.config, self.config)
+
     def test_cancel_restores_native_state_and_never_publishes_partial_result(self):
         def cancel(script):
-            self.bed.bmc.bedmesh.set_mesh(object())
+            result = Mock()
+            result.get_probed_matrix.return_value = [[0.] * 19 for _ in range(19)]
+            self.bed.bmc.bedmesh.set_mesh(result)
             self.bed.bmc.probe_helper.points = []
             raise RuntimeError("cancel")
 
         self.gcode.run_script_from_command.side_effect = cancel
         with self.assertRaisesRegex(RuntimeError, "cancel"):
             self.plugin.cmd_mesh(self.cmd)
-        self.bed.set_mesh.assert_called_once_with(None)
+        self.assertIsNone(self.bed.get_mesh())
+        self.assertIs(self.native.config, self.config)
+        self.assertEqual(self.native.lst_mesh, ["previous"])
         self.bed.save_profile.assert_not_called()
         self.assertIs(self.bed.bmc.bedmesh, self.bed)
         self.assertEqual(self.bed.bmc.probe_helper.points, ["original"])
@@ -146,7 +248,7 @@ class PrintMeshTests(unittest.TestCase):
         self.assertEqual(mesh.read_mode(self.path), "ADAPTIVE")
 
     def test_cleanup_preserves_pause_and_replacement_mesh(self):
-        self.plugin.active = self.bed.get_mesh.return_value = object()
+        self.plugin.active = self.bed.z_mesh = object()
         self.stats.return_value = {"state": "paused"}
         self.plugin._clear_finished()
         self.bed.set_mesh.assert_not_called()
@@ -207,8 +309,10 @@ class InstallerTests(unittest.TestCase):
                 configure.configure(model, self.root, self.root,
                                     {"print_stats": {"state": state},
                                      "configfile": {"config": settings}})
-        (self.extras / "probe.py").write_bytes(b"custom")
-        with self.assertRaisesRegex(ValueError, "Unverified"):
-            configure.configure("F008", self.root, self.root, None)
+        for name in ("probe.py", "prtouch_v3_wrapper.cpython-39.so"):
+            (self.extras / name).write_bytes(b"custom")
+            with self.assertRaisesRegex(ValueError, "Unverified"):
+                configure.configure("F008", self.root, self.root, None)
+            (self.extras / name).write_bytes(b"stock")
         self.assertFalse((self.custom / "prime_tower.cfg").exists())
         self.assertNotIn("prtouch_adaptive_mesh", self.main.read_text())

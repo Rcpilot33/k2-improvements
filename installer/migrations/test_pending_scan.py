@@ -94,7 +94,10 @@ migration_is_complete() {
 
     def test_adaptive_mesh_only_repairs_opted_in_stock_printers(self):
         name = "prtouch-adaptive-mesh"
-        catalog = [f"{name}-v1|{name}|is_prtouch_adaptive_mesh|reason"]
+        catalog = [line for line in (ROOT / "installer/migrations/catalog.sh").read_text().splitlines()
+                   if line.startswith(name + "-")]
+        completed = (name + "-v1", name + "-v2")
+        self.assertEqual([line.split("|")[0] for line in catalog], list(completed))
         for model in ("F008", "F012", "F021", "unknown"):
             script = f"K2_PRINTER_MODEL={model}; has_cartographer_configuration() {{ return 1; }}; migration_pending_components"
             wanted = [name] if model in ("F008", "F012") else []
@@ -102,7 +105,8 @@ migration_is_complete() {
             for state in ("installed", "present", "snapshot"):
                 flags = {state: (name,)}
                 self.assertEqual(self.run_scan(catalog, script=script, **flags)[0], wanted)
-                self.assertEqual(self.run_scan(catalog, script=script, completed=(name + "-v1",), **flags)[0], [])
+                self.assertEqual(self.run_scan(catalog, script=script, completed=completed[:1], **flags)[0], wanted)
+                self.assertEqual(self.run_scan(catalog, script=script, completed=completed, **flags)[0], [])
                 carto = script.replace("return 1", "return 0")
                 self.assertEqual(self.run_scan(catalog, script=carto, **flags)[0], [])
 
@@ -121,9 +125,10 @@ migration_mark_component_current prtouch-adaptive-mesh
 migration_pending_components
 cat "$MIGRATION_COMPLETED"
 """
-        output, _ = self.run_scan([f"{component}-v1|{component}|check|reason"],
+        catalog = [f"{component}-v{i}|{component}|check|reason" for i in (1, 2)]
+        output, _ = self.run_scan(catalog, completed=(component + "-v1",),
                                   installed=(component,), script=script)
-        self.assertEqual(output, [component, component + "-v1"])
+        self.assertEqual(output, [component, component + "-v1", component + "-v2"])
 
     def test_pro_updates_are_offered_once_to_existing_installs(self):
         script = '''

@@ -13,11 +13,11 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from ensure_included import add_include
 from k2_prtouch_mesh import read_mode
 
-# The isolated probe helper depends on Creality's specific finalization API.
-# Shared by the inspected Plus and Pro/Standard releases.
+# The Python finalizer and the compiled spiral must agree on the same grid.
 STOCK = {
     "bed_mesh.py": "00a6c3c2da5938b28e29f562d07966c6854bf3657104245e8709c8a5d42ebec0",
     "probe.py": "d6917fc49e31088096151291d89c0f69292362bbc8d36ac16ef8f767d1cad0a4",
+    "prtouch_v3_wrapper.cpython-39.so": "177f2cd0aeefb292b6c1da3d13b1d42ed2a29d30beb752f40f826345de7a870f",
 }
 
 
