@@ -10,10 +10,12 @@ import urllib.request
 import uuid
 
 
-CATEGORY_NAME = "Chamber Heating"
+STANDARD = os.environ.get("K2_PRINTER_MODEL") == "F021"
+CATEGORY_NAME = "Bed Settings" if STANDARD else "Chamber Heating"
 CATEGORY_ID = str(uuid.uuid5(
     uuid.NAMESPACE_URL,
-    "https://github.com/Rcpilot33/k2-improvements/fluidd/chamber-heating",
+    "https://github.com/Rcpilot33/k2-improvements/fluidd/" +
+    ("bed-settings" if STANDARD else "chamber-heating"),
 ))
 MACRO_NAME = "BED_ASSIST"
 MACRO_ALIAS = "Bed_Assist"
@@ -130,9 +132,9 @@ def main():
     try:
         changed = configure(os.environ.get("MOONRAKER_URL", "http://127.0.0.1:7125"))
     except LayoutError as exc:
-        print("E: could not configure Fluidd Chamber Heating category: %s" % exc)
+        print("E: could not configure Fluidd %s category: %s" % (CATEGORY_NAME, exc))
         return 1
-    message = "configured Bed_Assist in 'Chamber Heating'" if changed else "Fluidd Bed_Assist metadata is already configured"
+    message = "configured Bed_Assist in '%s'" % CATEGORY_NAME if changed else "Fluidd Bed_Assist metadata is already configured"
     print("I: %s" % message)
     return 0
 

@@ -44,8 +44,8 @@ does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements &&
    starting at front left (12, 50), then front right (247, 50),
    rear right (247, 215) and rear left (12, 215). Verify probe placement and
    the CW-M4 thread setting before using the adjustment results.
-   The fan-only Standard has no Bed Assist dialog. To change the 200 mm
-   drop after probing, edit `bed_drop_distance` under `[screws_tilt_adjust]`
+   If Bed Assist is available, use **STC Bed Drop** to change the 200 mm
+   drop after probing. Otherwise edit `bed_drop_distance` under `[screws_tilt_adjust]`
    in `custom/overrides.cfg`, then restart while idle. Set it to `0` to skip
    the drop. See [Screws Tilt Adjust](features/screws_tilt_adjust/README.md).
 4. Make and save a new default mesh, wait for the protected restart, and check
@@ -57,6 +57,42 @@ does not reopen after SSH reconnects, run `cd /mnt/UDISK/root/k2-improvements &&
 5. Power-cycle while idle. Repeat homing and the same print from cold to check that
    the probe and saved setup survive a reboot. Save the installer log and klippy.log
    from `/mnt/UDISK/printer_data/logs/` if anything fails. Include which step failed.
+
+## Experimental bed-only chamber warmup
+
+On the `k2-standard-adaptive-mesh` branch, this trial is limited to stock
+PR Touch on F021 firmware `1.1.8.3`, board `CR0CN200400C10`, structure `0`.
+Physical testing is pending. Run **Update installer / apply updates** while idle.
+Refresh Fluidd and open **Bed Settings → Bed Assist**.
+
+- **Machine Heat Soak**, **Mesh Heat Soak** and **STC Bed Drop** work with
+  warmup disabled. Times are in minutes. Adaptive PR Touch uses the longer
+  soak once unless the slicer specifies `SOAK_TIME`.
+- Warmup starts disabled. Set **Bed-only Chamber Target** and enable
+  **Bed Assist** to try it during the next stock `START_PRINT`. Either a
+  zero target or disabling Bed Assist skips it. Settings persist between jobs.
+  Saving the dialog does not move the bed or turn on heat.
+- For a first supervised test, set **Fixed Bed Target** to the intended
+  print bed temperature, **Bed Target Increase** to zero and choose a
+  chamber goal above the measured temperature plus **Assist Trigger Delta**.
+  This tests circulation without boosting bed heat. Check clearance at
+  **Bed Z Height** and **Bed Return Z Height**. Use temperatures appropriate
+  for the filament and build surface. The trial limits the chamber goal to
+  40 °C and bed heating to the [K2 rated maximum of 100 °C](https://cdn.creality.com/ow/official/6bbb36e0-25b7-42b9-bb91-0451320ba2b0.pdf#page=9).
+- Once homed and at print bed temperature, the printer moves to the assist
+  height and cycles the model and side fans. A positive increase overrides
+  the fixed bed target. The temporary exhaust target is the chamber goal
+  plus **Chamber Fan Margin**, capped at 45 °C. **Chamber Wait Maximum Delta**
+  limits overshoot. There is no active chamber heater.
+- At the goal or after 15 minutes, the printer restores the original bed
+  and exhaust targets, returns to the configured Z height and waits for the
+  bed to settle within **Bed Restore Tolerance**. The return side fan runs
+  when the bed target was raised. A second 15-minute timeout stops startup
+  if the bed has not settled. Watch the first run and verify temperatures
+  before probing. Cancel ends the warmup without a return move.
+
+The trial leaves factory `M141`, fan-only `M191`, slicer templates and the
+`0.0c` chamber mesh key unchanged.
 
 ## Experimental PR Touch adaptive mesh
 

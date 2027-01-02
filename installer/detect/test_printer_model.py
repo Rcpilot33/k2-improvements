@@ -222,9 +222,31 @@ class ModelRoutingTests(unittest.TestCase):
                     self.assertNotEqual(install().returncode, 0)
                     self.assertEqual(purge.read_bytes(), b"# custom content\n")
 
+    def test_standard_assist_excludes_cartographer_and_partial_conversion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)
+            (cfg / "custom").mkdir()
+            script = """
+            . "$0"
+            standard_trial_profile() { return 0; }
+            standard_bed_assist_supported
+            """
+            for path, content in (("printer.cfg", "[cartographer]"),
+                                  ("printer.cfg", "[mcu cartographer]"),
+                                  ("custom/cartographer.cfg", ""),
+                                  ("custom/.cartographer-install-pending", "")):
+                with self.subTest(path=path, content=content):
+                    (cfg / "printer.cfg").write_text("[prtouch_v3]")
+                    (cfg / path).write_text(content)
+                    result = subprocess.run(
+                        [BASH, "-c", script, (ROOT / "installer/detect/printer_fw.sh").as_posix()],
+                        env=dict(os.environ, PRINTER_CFG_DIR=cfg.as_posix(), K2_PRINTER_MODEL="F021"))
+                    self.assertEqual(result.returncode, 1)
+                    (cfg / path).unlink()
+
     def test_standard_fresh_and_upgrade_fan_profile(self):
-        for upgrade in (False, True):
-            with self.subTest(upgrade=upgrade), tempfile.TemporaryDirectory() as tmp:
+        for upgrade, trial in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(upgrade=upgrade, trial=trial), tempfile.TemporaryDirectory() as tmp:
                 cfg = Path(tmp) / "printer_data/config"
                 custom = cfg / "custom"
                 custom.mkdir(parents=True)
@@ -240,18 +262,47 @@ class ModelRoutingTests(unittest.TestCase):
                         b"[gcode_macro _START_PRINT_VARS]\nvariable_offset_PLA: -0.12\ngcode:\n")
                 harness = """
                 set -e
-                get_sn_mac.sh() { echo F021; }
-                python3() { "$K2_PYTHON" "$@"; }
+                get_sn_mac.sh() {
+                    case "$1" in
+                        model) echo F021 ;;
+                        board) echo CR0CN200400C10 ;;
+                        structure_version) echo 0 ;;
+                    esac
+                }
+                # Supply the installed firmware log without touching a printer.
+                .() {
+                    if [[ "$1" == */detect/printer_fw.sh ]]; then
+                        builtin source "$1"
+                        detect_installed_firmware() { echo "$FW"; }
+                    else
+                        builtin source "$1"
+                    fi
+                }
+                python3() {
+                    case "$1" in
+                        */configure_fluidd_layout.py) test "$K2_PRINTER_MODEL" = F021 ;;
+                        *) "$TEST_PYTHON" "$@" ;;
+                    esac
+                }
                 ln() { cp "$2" "$3"; }
-                . "$0"
+                sh() {
+                    case "$1" in
+                        */fluidd-ui-overlay/install.sh) return 0 ;;
+                        *) command sh "$@" ;;
+                    esac
+                }
+                touch() { [ "$1" = /tmp/k2-klippy-code-restart-required ] || command touch "$@"; }
+                builtin source "$0"
                 """
                 for _ in range(2):
                     for part in ("m191", "overrides"):
                         script = ROOT / "features/macros" / part / "install.sh"
                         result = subprocess.run(
                             [BASH, "-c", harness, script.as_posix(), "--no-restart"],
-                            env=dict(os.environ, HOME=Path(tmp).as_posix(),
-                                     PRINTER_CFG_DIR=cfg.as_posix(), K2_PYTHON=Path(sys.executable).as_posix()),
+                            env=dict(os.environ, HOME=Path(tmp).as_posix(), INSTALLER_DIR=ROOT.as_posix(),
+                                     FW="1.1.8.3" if trial else "1.1.5.5",
+                                     PRINTER_CFG_DIR=cfg.as_posix(), K2_PYTHON="python3",
+                                     TEST_PYTHON=Path(sys.executable).as_posix()),
                             text=True, capture_output=True, timeout=20)
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 active = main.read_text().splitlines()
@@ -261,7 +312,15 @@ class ModelRoutingTests(unittest.TestCase):
                 self.assertNotIn("[include k2_m141_guard.cfg]", active)
                 self.assertIn("[gcode_macro _K2_STANDARD]", (custom / "m191.cfg").read_text())
                 overrides = (custom / "overrides.cfg").read_text()
-                self.assertNotIn("bed_assist", overrides)
+                self.assertEqual(active.count("[include bed_assist_standard.cfg]"), int(trial))
+                self.assertEqual(overrides.count("variable_bed_assist_enabled: 0"), int(trial))
+                self.assertEqual(overrides.count("variable_standard_chamber_target: 0.0"), int(trial))
+                self.assertEqual(overrides.count("variable_bed_assist_bed_target: 100.0"), int(trial))
+                self.assertEqual(overrides.count("variable_heat_soak:"), 1)
+                self.assertEqual(overrides.count("variable_bed_mesh_soak:"), 1)
+                for module in ("k2_m191_settings_editor", "k2_standard_bed_assist"):
+                    self.assertEqual((Path(tmp) / ("klipper/klippy/extras/" + module + ".py")).exists(), trial)
+                self.assertFalse((Path(tmp) / "klipper/klippy/extras/k2_m141_guard.py").exists())
                 self.assertEqual(overrides.count("probe_count:"), 1)
                 if upgrade:
                     self.assertIn("variable_offset_PLA: -0.12", overrides)

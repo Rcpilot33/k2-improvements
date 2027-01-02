@@ -1,5 +1,9 @@
 # M191 Chamber Temperature Macro
 
+For the K2 Standard, see the [experimental bed-only warmup](../../../K2-STANDARD.md#experimental-bed-only-chamber-warmup).
+Standard keeps its fan-only M191. The active chamber heating instructions
+below apply to Plus and Pro.
+
 Use `M191 S<temperature>` to set the chamber target. On the K2 Plus, a target
 above 35 C enables active heating and waits for the chamber. The K2 Pro
 uses the whole-degree target and starts waiting at 41 C. Lower positive
@@ -61,10 +65,12 @@ maximum ranges. Select a setting, choose an increment of 1, 5, or 10, and use
 the Down or Up control. Bed Assist itself displays Enabled or Disabled; Down
 disables it and Up enables it.
 
-The editor also exposes **Machine Heat Soak**, the `variable_heat_soak` value
-from `_START_PRINT_VARS`, in minutes. It remains a START_PRINT setting rather
-than being duplicated under `_M191_VARS`; the editor simply manages both
-sections in the same `custom/overrides.cfg` file.
+**Machine Heat Soak** (`variable_heat_soak`) and **Mesh Heat Soak**
+(`variable_bed_mesh_soak`) use minutes from 0 to 120. They default to 0
+and 5 respectively in `_START_PRINT_VARS`. The first holds the print
+temperatures during startup. The second applies when creating a new stock
+mesh. Adaptive PR Touch waits once for the longer interval unless
+`START_PRINT SOAK_TIME` overrides it. Loading a saved mesh skips mesh creation.
 
 Only the setting list scrolls. The Bed Assist title, increment selector,
 Down/Up controls, Cancel, and Save remain fixed. Cancel discards the session.
@@ -73,10 +79,7 @@ running M191 and START_PRINT macro variables without restarting Klipper. The
 saved values load again after a firmware restart or power cycle. The editor is
 unavailable while printing or paused.
 
-The K2 Standard uses fan-only chamber control. Change its
-[bed drop in custom/overrides.cfg](../../screws_tilt_adjust/README.md).
-
-On the Plus and Pro with Screws Tilt Adjust installed, **STC Bed Drop** sets how far the bed
+With Screws Tilt Adjust installed, **STC Bed Drop** sets how far the bed
 lowers after screw probing. It defaults to 200 mm. Set it to 0 to skip
 the drop. Save updates the live setting and the `[screws_tilt_adjust]`
 section in `custom/overrides.cfg`.

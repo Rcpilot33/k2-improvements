@@ -341,6 +341,13 @@ migration_mark_component_current() {
     local component temporary
     component="$1"
     case "$component" in
+        macros)
+            if [ "${K2_PRINTER_MODEL:-}" = F021 ] &&
+               command -v standard_bed_assist_supported >/dev/null && standard_bed_assist_supported; then
+                python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --standard-assist || return 1
+                python3 "$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py" macros || return 1
+            fi
+            ;;
         prtouch-adaptive-mesh)
             K2_PRINTER_MODEL="${K2_PRINTER_MODEL:-}" python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --prtouch-mesh || return 1
             python3 "$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py" "$component" || return 1
@@ -726,10 +733,11 @@ migration_reconcile_fluidd_layout() {
             fi
             ;;
         macros)
-            # Standard retains factory M141 and has no Bed Assist editor.
-            [ "${K2_PRINTER_MODEL:-}" != F021 ] || return 0
+            if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+                standard_bed_assist_supported || return 0
+            fi
             layout="$INSTALLER_DIR/features/macros/m191/configure_fluidd_layout.py"
-            HOME="$pwd_home" python3 "$layout" || return 1
+            K2_PRINTER_MODEL="${K2_PRINTER_MODEL:-}" HOME="$pwd_home" python3 "$layout" || return 1
             ;;
         global-touch-offsets)
             layout="$INSTALLER_DIR/installer/extras/global-touch-offsets/configure_fluidd_layout.py"

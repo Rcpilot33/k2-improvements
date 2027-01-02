@@ -50,6 +50,16 @@ def verify_preparation(request=query):
         raise ValueError("Cartographer print preparation is unavailable. Check k2_prtouch_version_compat.")
 
 
+def verify_standard_assist(request=query):
+    commands = {key.upper() for key in request("/printer/gcode/help")}
+    if not {"BED_ASSIST", "M191", "K2_M191_SETTINGS"} <= commands:
+        raise ValueError("K2 Standard Bed Assist editor or fan macro unavailable")
+    state = request("/printer/objects/query?k2_standard_bed_assist&k2_start_print_fast_stop")["status"]
+    if (state.get("k2_standard_bed_assist", {}).get("version") != 1 or
+            not state.get("k2_start_print_fast_stop", {}).get("active")):
+        raise ValueError("K2 Standard Bed Assist or Fast Stop is not active")
+
+
 def verify(setup, options=(), request=query):
     if request("/printer/info").get("state") != "ready":
         raise ValueError("Klipper has not reached Ready")
@@ -81,7 +91,9 @@ def verify(setup, options=(), request=query):
 
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "--preparation":
+        if sys.argv[1] == "--standard-assist":
+            verify_standard_assist()
+        elif sys.argv[1] == "--preparation":
             verify_preparation()
         elif sys.argv[1] == "--prtouch-mesh":
             verify_prtouch_mesh()

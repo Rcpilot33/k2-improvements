@@ -36,10 +36,16 @@ DEFAULTS = (
 )
 
 
-def update(contents, *, restoring=False):
+def update(contents, *, restoring=False, standard=False):
     """Return overrides text with every M191 setting present."""
     newline = "\r\n" if "\r\n" in contents else "\n"
     lines = contents.splitlines(keepends=True)
+    defaults = DEFAULTS
+    if standard:
+        # A pre-existing heater profile cannot enable the trial on upgrade.
+        overrides = {"bed_assist_enabled": "0", "bed_assist_bed_target": "100.0"}
+        defaults = [(key, overrides.get(key, value)) for key, value in DEFAULTS]
+        defaults.append(("standard_chamber_target", "0.0"))
     section_indexes = []
     for index, line in enumerate(lines):
         match = SECTION_RE.match(line)
@@ -56,7 +62,7 @@ def update(contents, *, restoring=False):
             contents += newline
         settings = "".join(
             "variable_%s: %s%s" % (name, value, newline)
-            for name, value in DEFAULTS
+            for name, value in defaults
         )
         return (
             contents
@@ -93,11 +99,11 @@ def update(contents, *, restoring=False):
     # OTA value or a low speed in a cycling profile is a user setting.
     cycle_keys = {"circulation_fan_high_speed", "circulation_fan_low_seconds",
                   "circulation_fan_high_seconds"}
-    if not restoring and legacy_index is not None and existing.isdisjoint(cycle_keys):
+    if not standard and not restoring and legacy_index is not None and existing.isdisjoint(cycle_keys):
         lines[legacy_index] = LEGACY_CIRCULATION_DEFAULT_RE.sub(
             r"\g<1>15.0\g<2>", lines[legacy_index])
 
-    missing = [item for item in DEFAULTS if item[0].casefold() not in existing]
+    missing = [item for item in defaults if item[0].casefold() not in existing]
     if not missing:
         return "".join(lines)
 
@@ -167,7 +173,8 @@ def main():
         original = source.read()
     try:
         updated = original if "--stc-only" in sys.argv[2:] else update(
-            original, restoring=os.environ.get("K2_KEEP_M191_SETTINGS") == "1")
+            original, restoring=os.environ.get("K2_KEEP_M191_SETTINGS") == "1",
+            standard="--standard" in sys.argv[2:])
         if os.path.isfile(os.path.join(os.path.dirname(path), "screws_tilt_adjust.cfg")):
             updated = ensure_stc_bed_drop(updated)
     except ValueError as exc:

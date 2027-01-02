@@ -85,7 +85,7 @@ is_cartographer_registered() {
 }
 is_fluidd()        { grep -ilq 'crealityk2' /usr/share/fluidd/assets/*.js 2>/dev/null; }
 is_macros() {
-    local custom="$PRINTER_CFG_DIR/custom"
+    local custom="$PRINTER_CFG_DIR/custom" module
     local main="$custom/main.cfg"
     [ -f "$main" ] && [ -f "$custom/m191.cfg" ] || return 1
     if [ -f "$custom/cartographer.cfg" ] &&
@@ -97,6 +97,14 @@ is_macros() {
         grep -Fxq '[include k2_standard_purge.cfg]' "$main" &&
         cmp -s "$custom/k2_standard_purge.cfg" "$INSTALLER_DIR/features/macros/start_print/k2_standard_purge.cfg" &&
         ! grep -Eq '^\[include (m191_settings|k2_m141_guard)\.cfg\]$' "$main" || return 1
+        if command -v standard_bed_assist_supported >/dev/null && standard_bed_assist_supported; then
+            grep -Fxq '[include bed_assist_standard.cfg]' "$main" &&
+            cmp -s "$custom/bed_assist_standard.cfg" "$INSTALLER_DIR/features/macros/m191/bed_assist_standard.cfg" &&
+            grep -q '_K2_STANDARD_BED_ASSIST BED=' "$custom/start_print_pro.cfg" || return 1
+            for module in k2_m191_settings_editor k2_standard_bed_assist; do
+                cmp -s "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras/$module.py" "$INSTALLER_DIR/features/macros/m191/$module.py" || return 1
+            done
+        fi
     fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ] || [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
         [ -e "$custom/start_print_pro.cfg" ] &&

@@ -22,7 +22,8 @@ command lowers the bed by up to 200 mm by default to provide room to remove the 
 plate and reach the adjustment screws. The final position is automatically
 limited to 0.5 mm below the configured Z maximum.
 
-On **K2 Standard**, the fan-only chamber setup omits Bed Assist. Edit
+On the [K2 Standard warmup trial](../../K2-STANDARD.md#experimental-bed-only-chamber-warmup),
+use **Bed Settings → Bed Assist → STC Bed Drop**. On other Standard setups, edit
 `bed_drop_distance` in the existing `[screws_tilt_adjust]` section of
 `custom/overrides.cfg` and perform a protected configuration restart while idle.
 Use **Update installer / apply updates** to load the corrected

@@ -170,6 +170,39 @@ class LiveSaveTests(unittest.TestCase):
             self.editor.cmd_save(self.command)
         self.assertEqual(self.path.read_text(), sample_text())
 
+    def test_both_soaks_and_standard_only_target(self):
+        text = sample_text().replace("variable_heat_soak: 4",
+                                     "variable_heat_soak: 4\nvariable_bed_mesh_soak: 5 # mesh")
+        text = text.replace("variable_bed_assist_enabled: 1",
+                            "variable_bed_assist_enabled: 0\nvariable_standard_chamber_target: 0")
+        self.path.write_text(text)
+        self.start_print.variables["bed_mesh_soak"] = 5
+        self.editor.cmd_open(self.command)
+        self.assertNotIn("standard_chamber_target", [item["key"] for item in self.editor.settings])
+        self.assertTrue(any("Mesh Heat Soak|5.0" in line for line in self.gcode.actions))
+        self.change("bed_mesh_soak", 12)
+        self.editor.cmd_save(self.command)
+        self.assertEqual(self.start_print.variables["bed_mesh_soak"], 12)
+        self.assertEqual(self.path.read_text(), text.replace("5 # mesh", "12.0 # mesh"))
+        self.printer.objects["k2_standard_bed_assist"] = object()
+        self.printer.objects["gcode_macro _K2_PRO_FINAL_Z_HOME"] = FakeMacro({})
+        self.printer.objects["toolhead"] = Mock()
+        self.printer.objects["toolhead"].get_status.return_value = {"axis_maximum": [262, 262, 270]}
+        self.printer.get_reactor = Mock()
+        self.m191.variables["standard_chamber_target"] = 0
+        self.editor.cmd_open(self.command)
+        self.change("standard_chamber_target", 38)
+        self.change("bed_assist_bed_target", 101)
+        with self.assertRaisesRegex(RuntimeError, "printer limit"):
+            self.editor.cmd_save(self.command)
+        self.change("bed_assist_bed_target", 100)
+        self.editor.cmd_save(self.command)
+        self.assertEqual(self.m191.variables["standard_chamber_target"], 38)
+        self.assertEqual(self.gcode.scripts, [])
+        for key, invalid in (("bed_mesh_soak", 121), ("standard_chamber_target", 41)):
+            with self.assertRaises(ValueError):
+                MODULE.validate_value(key, invalid)
+
     def test_pro_editor_exposes_and_enforces_actual_z_limit(self):
         self.printer.objects["gcode_macro _K2_PRO_FINAL_Z_HOME"] = FakeMacro({})
         self.printer.objects["toolhead"] = Mock()

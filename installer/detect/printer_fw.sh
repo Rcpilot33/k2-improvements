@@ -8,13 +8,24 @@ detect_installed_firmware() {
     fi
 }
 
-# Standard adaptive meshing is limited to the inspected stock profile.
-standard_adaptive_mesh_supported() {
+# The two Standard trials share RC4's inspected hardware profile.
+standard_trial_profile() {
     local board structure
     [ "$(detect_installed_firmware)" = 1.1.8.3 ] || return 1
     board=$(get_sn_mac.sh board 2>/dev/null) || return 1
     structure=$(get_sn_mac.sh structure_version 2>/dev/null) || return 1
     [ "$board" = CR0CN200400C10 ] && [ "$structure" = 0 ]
+}
+
+standard_adaptive_mesh_supported() { standard_trial_profile; }
+
+standard_bed_assist_supported() {
+    local cfg="${PRINTER_CFG_DIR:-$HOME/printer_data/config}"
+    [ "${K2_PRINTER_MODEL:-}" = F021 ] &&
+        [ ! -e "$cfg/custom/cartographer.cfg" ] &&
+        [ ! -e "$cfg/custom/.cartographer-install-pending" ] &&
+        ! grep -Eiq '^[[:space:]]*\[(mcu[[:space:]]+)?cartographer\]' "$cfg/printer.cfg" 2>/dev/null &&
+        standard_trial_profile
 }
 
 # Coverage only. Never use a firmware list to authorize setup or OTA repairs.

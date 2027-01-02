@@ -10,7 +10,8 @@ CFG="${1:-${HOME}/printer_data/config/custom/overrides.cfg}"
     exit 1
 }
 
-if grep -q '^[[:space:]]*variable_bed_mesh_soak:' "$CFG"; then
+if grep -q '^[[:space:]]*variable_bed_mesh_soak:' "$CFG" &&
+   grep -q '^[[:space:]]*variable_heat_soak:' "$CFG"; then
     echo "I: preserving existing variable_bed_mesh_soak in $CFG"
     exit 0
 fi
@@ -20,9 +21,12 @@ cp -p "$CFG" "$BACKUP"
 
 if ! awk '
 BEGIN { in_vars=0; inserted=0 }
-/^\[gcode_macro _START_PRINT_VARS\]$/ { in_vars=1 }
+/^\[/ { in_vars=($0 ~ /^\[gcode_macro _START_PRINT_VARS\]$/) }
+in_vars && /^[[:space:]]*variable_heat_soak:/ { machine=1 }
+in_vars && /^[[:space:]]*variable_bed_mesh_soak:/ { mesh=1 }
 in_vars && /^gcode:[[:space:]]*$/ && !inserted {
-    print "variable_bed_mesh_soak: 5                   # Minutes; use 0 when the printer is already heat soaked"
+    if (!machine) print "variable_heat_soak: 0                       # Minutes"
+    if (!mesh) print "variable_bed_mesh_soak: 5                   # Minutes; use 0 when the printer is already heat soaked"
     inserted=1
 }
 { print }
@@ -35,5 +39,5 @@ END { if (!inserted) exit 1 }
 fi
 
 mv "${CFG}.new" "$CFG"
-echo "I: added variable_bed_mesh_soak: 5 to $CFG"
+echo "I: added missing soak defaults to $CFG"
 echo "I: overrides backup at $BACKUP"

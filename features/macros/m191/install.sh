@@ -17,13 +17,28 @@ test -d "$CUSTOM" || mkdir -p "$CUSTOM"
 # add the main.cfg to printer.cfg
 "$PYTHON" ${SCRIPT_DIR}/../../../scripts/ensure_included.py \
     "$CFG_DIR/printer.cfg" custom/main.cfg
-# F021 has a thermostat and exhaust fan, no chamber heater or Bed Assist.
+# Keep the factory thermostat and fan-only M191 on the Standard.
 if [ "$macro_model" = F021 ]; then
+    . "$SCRIPT_DIR/../../../installer/detect/printer_fw.sh"
     ln -sfn "$SCRIPT_DIR/m191_standard.cfg" "$CUSTOM/m191.cfg"
     "$PYTHON" "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$CUSTOM/main.cfg" m191.cfg
     for include in m191_settings.cfg k2_m141_guard.cfg; do
         "$PYTHON" "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$CUSTOM/main.cfg" "$include" True
     done
+    if K2_PRINTER_MODEL="$macro_model" standard_bed_assist_supported; then
+        sh "$INSTALLER_BASE/installer/extras/fluidd-ui-overlay/install.sh"
+        for module in k2_m191_settings_editor k2_standard_bed_assist; do
+            ln -sfn "$SCRIPT_DIR/$module.py" "$KLIPPER_EXTRAS/$module.py"
+        done
+        ln -sfn "$SCRIPT_DIR/bed_assist_standard.cfg" "$CUSTOM/bed_assist_standard.cfg"
+        "$PYTHON" "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$CUSTOM/main.cfg" bed_assist_standard.cfg
+        touch /tmp/k2-klippy-code-restart-required
+        if ! K2_PRINTER_MODEL=F021 "$PYTHON" "$SCRIPT_DIR/configure_fluidd_layout.py"; then
+            echo "W: Bed Assist Fluidd grouping failed. Verify it before marking the update complete."
+        fi
+    else
+        "$PYTHON" "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$CUSTOM/main.cfg" bed_assist_standard.cfg True
+    fi
     if [ "${1:-}" != "--no-restart" ]; then
         sh "$SCRIPT_DIR/../../../scripts/klippy_code_restart.sh"
     fi

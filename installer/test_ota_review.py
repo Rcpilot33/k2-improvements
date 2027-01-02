@@ -56,6 +56,19 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "PR Touch"):
             runtime.verify_prtouch_mesh(request)
 
+    def test_standard_assist_requires_editor_and_fast_stop(self):
+        api = {"/printer/gcode/help": dict.fromkeys(("m191", "bed_assist", "k2_m191_settings")),
+               "/printer/objects/query?k2_standard_bed_assist&k2_start_print_fast_stop":
+                   {"status": {"k2_standard_bed_assist": {"version": 1},
+                               "k2_start_print_fast_stop": {"active": True}}}}
+        runtime.verify_standard_assist(api.__getitem__)
+        api["/printer/objects/query?k2_standard_bed_assist&k2_start_print_fast_stop"]["status"].pop("k2_start_print_fast_stop")
+        with self.assertRaisesRegex(ValueError, "Fast Stop"):
+            runtime.verify_standard_assist(api.__getitem__)
+        del api["/printer/gcode/help"]["bed_assist"]
+        with self.assertRaisesRegex(ValueError, "editor"):
+            runtime.verify_standard_assist(api.__getitem__)
+
     def test_standard_runtime_requires_fan_macro_without_bed_assist(self):
         api = {"/printer/info": {"state": "ready"},
                "/printer/gcode/help": dict.fromkeys(("start_print", "m191")),

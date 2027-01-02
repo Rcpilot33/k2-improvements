@@ -206,6 +206,36 @@ migration_pending_components
                     result, _ = self.run_scan([], present=(component,), script=script)
                     self.assertEqual(result, [component, component] if model == "F021" else [])
 
+    def test_bed_assist_upgrade_checks_profile_and_live_editor_before_completion(self):
+        for model, supported, expected in (("F021", 0, "k2-standard-bed-assist-v1"),
+                                            ("F021", 1, ""), ("F012", 1, "bed-assist-mesh-soak-v1"),
+                                            ("F008", 1, "bed-assist-mesh-soak-v1")):
+            script = f"""
+K2_PRINTER_MODEL={model}
+INSTALLER_DIR=/fixture
+standard_bed_assist_supported() {{ return {supported}; }}
+. "${{UPDATE_SCRIPT%/menus/update.sh}}/migrations/catalog.sh"
+migration_catalog | awk -F '|' '$1 != "{expected}" {{ print $1 }}' > "$MIGRATION_COMPLETED"
+migration_pending_components
+"""
+            self.assertEqual(self.run_scan([], script=script)[0], [])
+            if model == "F021" and expected:
+                script += """
+python3() { test "$2" != "$fail"; }
+for fail in --standard-assist macros; do
+    migration_mark_component_current macros && exit 9
+    migration_pending_components
+done
+fail=none
+"""
+            script += """
+migration_mark_component_current macros
+migration_mark_component_current macros
+migration_pending_components
+"""
+            result, _ = self.run_scan([], installed=("macros",), script=script)
+            self.assertEqual(result, ["macros"] * (3 if model == "F021" else 1) if expected else [])
+
     def test_standard_excludes_unsupported_hardware_even_in_old_snapshot(self):
         names = ("r3men-bed", "nozzle-camera", "nozzle-usb-cartographer",
                  "nozzle-camera-mount-compatibility")

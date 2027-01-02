@@ -31,6 +31,8 @@ SETTINGS = (
     ("bed_restore_tolerance", "Bed Restore Tolerance", 0.0, 20.0, "C", "number", True),
     ("chamber_wait_max_delta", "Chamber Wait Maximum Delta", 0.0, 20.0, "C", "number", True),
     ("heat_soak", "Machine Heat Soak", 0.0, 120.0, "min", "number", False),
+    ("bed_mesh_soak", "Mesh Heat Soak", 0.0, 120.0, "min", "number", False),
+    ("standard_chamber_target", "Bed-only Chamber Target", 0.0, 40.0, "C", "number", False),
     (BED_DROP, "STC Bed Drop", 0.0, float("inf"), "mm", "number", False),
 )
 SETTING_BY_KEY = {setting[0]: setting for setting in SETTINGS}
@@ -39,7 +41,7 @@ SETTING_BY_KEY = {setting[0]: setting for setting in SETTINGS}
 def section_for_key(key):
     if key == BED_DROP:
         return SCREWS_SECTION
-    if key == "heat_soak":
+    if key in ("heat_soak", "bed_mesh_soak"):
         return START_PRINT_SECTION_NAME
     return SECTION_NAME
 
@@ -120,7 +122,8 @@ def parse_settings(text):
     for required_section in (SECTION_NAME, START_PRINT_SECTION_NAME):
         if required_section.casefold() not in found_sections:
             raise ValueError("[%s] was not found" % required_section)
-    missing = [key for key in SETTING_BY_KEY if key != BED_DROP and key not in values]
+    optional = (BED_DROP, "standard_chamber_target", "bed_mesh_soak")
+    missing = [key for key in SETTING_BY_KEY if key not in optional and key not in values]
     if missing:
         raise ValueError("missing M191 settings: %s" % ", ".join(missing))
     return validate_settings(values)
@@ -150,7 +153,7 @@ def rewrite_settings(text, values):
                 if match:
                     if key in replaced:
                         raise ValueError("duplicate variable_%s" % key)
-                    if key == BED_DROP and float(match.group(2)) == values[key]:
+                    if float(match.group(2)) == values[key]:
                         output.append(line)
                     else:
                         output.append(match.group(1) + format_value(key, values[key]) + match.group(3))
@@ -232,6 +235,9 @@ class K2M191SettingsEditor:
 
     def _maximum(self, key):
         maximum = SETTING_BY_KEY[key][3]
+        if (key in ("bed_assist_bed_target", "bed_assist_degrees_above_commanded")
+                and self.printer.lookup_object("k2_standard_bed_assist", None) is not None):
+            return 100.0
         if key == BED_DROP:
             toolhead = self.printer.lookup_object("toolhead")
             eventtime = self.printer.get_reactor().monotonic()
@@ -242,7 +248,10 @@ class K2M191SettingsEditor:
             return maximum
         toolhead = self.printer.lookup_object("toolhead")
         eventtime = self.printer.get_reactor().monotonic()
-        return min(maximum, toolhead.get_status(eventtime)["axis_maximum"][2])
+        travel = toolhead.get_status(eventtime)["axis_maximum"][2]
+        if self.printer.lookup_object("k2_standard_bed_assist", None) is not None:
+            travel -= 0.5
+        return min(maximum, travel)
 
     def _action(self, message):
         self.gcode.respond_raw("// action:%s" % message)
@@ -270,6 +279,8 @@ class K2M191SettingsEditor:
         except (TypeError, ValueError) as exc:
             raise gcmd.error("Could not parse M191 settings: %s" % exc)
         self.session_digest = file_digest(text)
+        if self.printer.lookup_object("k2_standard_bed_assist", None) is None:
+            values.pop("standard_chamber_target", None)
         if not hasattr(self.printer.lookup_object(SCREWS_SECTION, None), BED_DROP):
             values.pop(BED_DROP, None)
         self.settings = [
@@ -296,7 +307,8 @@ class K2M191SettingsEditor:
         try:
             value = validate_value(key, value)
             if value > self._maximum(key):
-                raise ValueError("%s exceeds the printer Z limit" % key)
+                limit = "Z limit" if key in (BED_DROP, "bed_assist_z_height", "bed_restore_z_height") else "limit"
+                raise ValueError("%s exceeds the printer %s" % (key, limit))
         except ValueError as exc:
             raise gcmd.error(str(exc))
         self.settings[index]["current"] = value

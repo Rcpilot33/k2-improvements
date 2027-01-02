@@ -289,6 +289,25 @@ class ProStockProfileTests(unittest.TestCase):
                                                "BED_MESH_PROFILE", "SAVE_CONFIG"))
                                  for c in commands))
 
+    def test_standard_assist_is_opt_in_before_soaking_and_probing(self):
+        body = macro_body(HERE / "start_print_pro.cfg", "_K2_PRO_STOCK_START_PRINT")
+        for enabled in (False, True):
+            ctx = self.pro_context(False, 0, "")
+            printer = ctx["printer"]
+            printer["gcode_macro _K2_STANDARD"] = {}
+            printer["k2_standard_bed_assist"] = {"enabled": enabled}
+            printer["k2_prtouch_mesh"] = {"adaptive": True}
+            del printer["gcode_macro _M191_VARS"]
+            ctx["params"]["SOAK_TIME"] = "1"
+            cmds = render(body, ctx)
+            command = "_K2_STANDARD_BED_ASSIST BED=70.0"
+            self.assertEqual(cmds.count(command), int(enabled))
+            if enabled:
+                self.assertLess(cmds.index("M190 S70.0"), cmds.index(command))
+                self.assertLess(cmds.index(command), cmds.index("G4 P60000"))
+                self.assertLess(cmds.index("G4 P60000"), cmds.index("_PRTOUCH_ADAPTIVE_MESH"))
+            self.assertNotIn("chamber_heater", "\n".join(cmds))
+
     def test_standard_fan_only_single_z_startup(self):
         for probe in ("stock", "adaptive", "scan", "touch"):
             for target in ("0", "60"):

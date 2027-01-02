@@ -197,7 +197,13 @@ ota_verify_setup() {
     if [ -n "$missing" ]; then warn "Still needs review: $missing"; return 1; fi
     K2_PRINTER_MODEL="${K2_PRINTER_MODEL:-}" python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" "$setup" $options || return 1
     layouts=macros
-    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then layouts=; fi
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+        if [ "$setup" = stock-probe ] && command -v standard_bed_assist_supported >/dev/null && standard_bed_assist_supported; then
+            python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --standard-assist || return 1
+        else
+            layouts=
+        fi
+    fi
     carto_layout=cartographer
     for component in $options; do
         case "$component" in

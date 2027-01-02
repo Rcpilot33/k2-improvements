@@ -211,7 +211,17 @@ nozzle-camera-jimmyv-removal-v1|nozzle-camera-mount-compatibility|is_nozzle_came
 nozzle-usb-cartographer-protection-v1|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Refresh opted-in nozzle-camera AI and USB power protection without changing the selected wiring mode
 nozzle-usb-cartographer-boot-dependencies-v2|nozzle-usb-cartographer|is_nozzle_usb_cartographer|Order nozzle USB power after factory GPIO initialization and block Klipper startup until Cartographer USB is detected
 EOF
+    if [ "${K2_PRINTER_MODEL:-}" = F008 ] || [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
+        cat <<'EOF'
+bed-assist-mesh-soak-v1|macros|is_macros|Add Mesh Heat Soak to Bed Assist
+EOF
+    fi
     if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+        if command -v standard_bed_assist_supported >/dev/null && standard_bed_assist_supported; then
+            cat <<'EOF'
+k2-standard-bed-assist-v1|macros|is_macros|Add experimental bed-only warmup and both soak controls on K2 Standard (off by default)
+EOF
+        fi
         cat <<'EOF'
 k2-standard-single-z-fan-v1|macros|is_macros|Use single-Z startup, fan-only chamber control and 260 mm handoff on K2 Standard
 k2-standard-fixed-purge-v1|macros|is_macros|Add the K2 Standard fixed purge at the allowed front Y limit. Copy the updated fixed-purge slicer template and reslice.
