@@ -149,6 +149,22 @@ class ModelRoutingTests(unittest.TestCase):
         self.assertNotIn("baseline-report", status)
         self.assertLess(status.index("Setup profile"), status.index(title))
 
+    def test_standard_missing_macro_files_are_quiet(self):
+        for existing in (None, "main.cfg", "m191.cfg"):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp:
+                if existing:
+                    custom = Path(tmp) / "custom"
+                    custom.mkdir()
+                    content = b"[gcode_macro _K2_STANDARD]\n" if existing == "m191.cfg" else b""
+                    (custom / existing).write_bytes(content)
+                result = subprocess.run(
+                    [BASH, "-c", '. "$INSTALLER_DIR/installer/detect/features.sh" && is_macros'],
+                    env=dict(os.environ, INSTALLER_DIR=ROOT.as_posix(),
+                             K2_PRINTER_MODEL="F021", PRINTER_CFG_DIR=Path(tmp).as_posix()),
+                    capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout + result.stderr, "")
+
     def test_fixed_purge_fresh_upgrade_and_model_scope(self):
         harness = """
         set -e
