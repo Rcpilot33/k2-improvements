@@ -28,6 +28,7 @@ MESH_HELPER = EXTRAS + 'k2_prtouch_mesh.py'
 # Only this reviewed pair of START_PRINT versions can use the wrapper upgrade.
 PRE_ADAPTIVE_START = '574deaa8e2e649800c1fc81cdcf4ca3908757aae579c38ecffadee18039eaa07'
 ADAPTIVE_START = '79fb6e29ab985f6faa52da2fbfb3846a576e23f1c79b483a139e45f4c165bd4c'
+STANDARD_AWARE_START = 'e88165147a352ab36502c426d8c49eb465fb94a86fe19cdfd32a32ee0d992ff4'
 STOCK_LINKS = {
     MESH_CONFIG: 'installer/extras/prtouch-adaptive-mesh/',
     MESH_HELPER: 'installer/extras/prtouch-adaptive-mesh/',
@@ -259,20 +260,22 @@ def restore_stock(root, changes, profile):
 
 
 def checked_start_print(profile):
-    """Upgrade only the managed pre-adaptive macro, preserving its plate wrapper."""
+    """Upgrade known managed Plus macros, preserving the plate wrapper."""
     live = copied_sources(profile['changes'])
     saved = profile['sources']
     if live == saved:
         return None
     name = SAFE + 'start_print.cfg'
-    require(live.get(name) == ADAPTIVE_START and saved == {**live, name: PRE_ADAPTIVE_START},
+    prior = saved.get(name)
+    require(live.get(name) == STANDARD_AWARE_START and prior in (PRE_ADAPTIVE_START, ADAPTIVE_START)
+            and saved == {**live, name: prior},
             'Installer files changed. Review the saved START_PRINT or camera setup before restoring.')
     old = profile['changes'][CUSTOM + 'start_print.cfg'][0]
     data = raw(old)
     block = re.compile(rb'(?ms)^  # === BEGIN surface-selection wrapper ===\n.*?'
                        rb'^  # === END surface-selection wrapper ===\n\n')
     match = block.search(data)
-    require(hashlib.sha256(block.sub(b'', data, count=1)).hexdigest() == PRE_ADAPTIVE_START,
+    require(hashlib.sha256(block.sub(b'', data, count=1)).hexdigest() == prior,
             'Review the saved START_PRINT before restoring.')
     updated = (REPO / name).read_bytes()
     if match:

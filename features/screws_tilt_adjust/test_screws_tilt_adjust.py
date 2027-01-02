@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 
+import configparser
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import types
 import unittest
 from unittest.mock import Mock, patch
@@ -16,6 +21,47 @@ SPEC = importlib.util.spec_from_file_location(
     PACKAGE + ".screws_tilt_adjust", MODULE_PATH)
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
+BASH = shutil.which("bash") or "C:/Program Files/Git/bin/bash.exe"
+
+
+@unittest.skipUnless(Path(BASH).is_file(), "bash required")
+class StandardInstallTests(unittest.TestCase):
+    def test_fresh_upgrade_repeat_and_custom_profile(self):
+        profile = MODULE_PATH.with_name("screws_tilt_adjust_standard.cfg").read_bytes()
+        old = (b"# F021 provisional sampling points. Verify against the physical bed screws.\n"
+               + profile.split(b"\n", 1)[1].replace(b"17,", b"30,").replace(b"248,", b"230,")
+               .replace(b", 49", b", 30").replace(b", 219", b", 230"))
+        custom = old.replace(b"speed: 150", b"speed: 100")
+        # Stop at the config link, before any printer helpers or restarts.
+        script = """
+        HOME="$FIXTURE"
+        get_sn_mac.sh() { echo F021; }
+        ln() {
+            echo "$2"
+            case "$3" in *.cfg) cat "$2" > "$3"; exit 0 ;; esac
+        }
+        . "$0"
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "printer_data/config/custom/screws_tilt_adjust.cfg"
+            target.parent.mkdir(parents=True)
+            for case, previous in (("fresh", None), ("upgrade", old),
+                                   ("repeat", profile), ("custom", custom)):
+                with self.subTest(case=case):
+                    if previous is not None:
+                        target.write_bytes(previous)
+                    result = subprocess.run(
+                        [BASH, "-c", script, MODULE_PATH.with_name("install.sh").as_posix()],
+                        env=dict(os.environ, FIXTURE=Path(directory).as_posix()),
+                        capture_output=True, text=True, timeout=10)
+                    if case == "custom":
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("Preserved custom", result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertEqual(target.read_bytes(), custom)
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(target.read_bytes(), profile)
 
 
 class BedDropTests(unittest.TestCase):
@@ -76,6 +122,24 @@ class BedDropTests(unittest.TestCase):
 
 
 class SafeProbeCoordinateTests(unittest.TestCase):
+    def test_standard_screw_centers_in_probing_order(self):
+        profile = configparser.ConfigParser(interpolation=None)
+        profile.read(MODULE_PATH.with_name("screws_tilt_adjust_standard.cfg"))
+        macro = profile["gcode_macro SCREWS_TILT_CALCULATE"]["gcode"]
+        self.assertNotIn("Z_TILT_ADJUST", macro)
+        self.assertLess(macro.index("G28"), macro.index("_OG_SCREWS_TILT_CALCULATE"))
+        screws = profile["screws_tilt_adjust"]
+        for index, (name, x, y) in enumerate((
+                ("Front Left", 17, 49), ("Front Right", 248, 49),
+                ("Rear Right", 248, 219), ("Rear Left", 17, 219)), 1):
+            key = f"screw{index}"
+            self.assertEqual(screws[key + "_name"], name)
+            point = tuple(map(float, screws[key].split(",")))
+            self.assertEqual(point, (x, y))
+            for offset in (0., -15., 36.):
+                self.assertEqual(MODULE.calculate_safe_probe_coordinate(
+                    point[1], 0., 260., offset), y)
+
     def test_stock_probe_keeps_screw_coordinate(self):
         self.assertEqual(
             MODULE.calculate_safe_probe_coordinate(28., 0., 352., 0.),

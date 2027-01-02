@@ -1,6 +1,5 @@
 #!/bin/sh
-# Safe, resumable replacement for upstream no-carto.sh.
-# Installs the same stock-probe feature set without Cartographer.
+# Resumable setup for the stock PR Touch probe.
 
 _INSTALL_NO_CARTO_ORDER='entware|is_entware|features/entware/install.sh
 better-root|is_better_root|bootstrap/better-root/install.sh
@@ -18,9 +17,8 @@ menu_install_no_carto() {
     clear
     ui_heading 'INSTALL STOCK PROBE / NO-CARTOGRAPHER SETUP'
     printf '\n'
-    printf 'Safe, resumable replacement for Jacob10383%s no-carto.sh.\n' "'"
-    printf 'Installs the same stock PR Touch feature set while skipping components\n'
-    printf 'that are already installed. It does NOT install or remove Cartographer.\n\n'
+    printf 'Installs missing components for the stock PR Touch probe.\n'
+    printf 'This setup does not install or remove Cartographer.\n\n'
 
     if has_cartographer_configuration; then
         printf '%s\n\n' "$(c_yellow 'An existing Cartographer configuration was found.')"
@@ -48,6 +46,7 @@ menu_install_no_carto() {
 
     printf '\n%s\n' "$(c_yellow 'WARNING: this can take 5-15 minutes and will modify Klipper.')"
     printf '         Make sure no print is active.\n\n'
+    firmware_advisory "$K2_PRINTER_MODEL" "$(detect_installed_firmware)"
     if ! confirm "Proceed with stock probe / no-Cartographer setup?"; then return 0; fi
     migration_require_idle || return 1
     if [ "${bootstrap_needs_review:-0}" = 1 ]; then

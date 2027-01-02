@@ -88,7 +88,15 @@ class RepositoryRefreshTests(unittest.TestCase):
             remote, seed = self.make_remote(root)
             checkout = root / "checkout"
             recovery = root / "recovery"
+            retired = ("no-carto.sh", "gimme-the-jamin.sh")
+            for name in (*retired, "menu.sh"):
+                (seed / name).write_text("#!/bin/sh\n")
+            self.git_run("add", *retired, "menu.sh", cwd=seed)
+            self.commit_file(seed, "one\n", "old setup scripts")
+            self.git_run("push", cwd=seed)
             self.git_run("clone", "--branch", "main", str(remote), str(checkout))
+            (checkout / "settings").write_text("keep")
+            self.git_run("rm", *retired, cwd=seed)
             self.commit_file(seed, "two\n", "forward")
             self.git_run("push", cwd=seed)
 
@@ -96,6 +104,10 @@ class RepositoryRefreshTests(unittest.TestCase):
 
             self.assertIn("Fast-forward", output)
             self.assertEqual((checkout / "tracked.txt").read_text(), "two\n")
+            self.assertTrue((checkout / "menu.sh").is_file())
+            for name in retired:
+                self.assertFalse((checkout / name).exists())
+            self.assertEqual((checkout / "settings").read_text(), "keep")
             self.assertFalse(recovery.exists())
 
     def test_switch_from_single_branch_keeps_current_checkout_and_backup(self):
@@ -116,6 +128,39 @@ class RepositoryRefreshTests(unittest.TestCase):
             self.assertEqual(self.git_run("rev-parse", "--abbrev-ref", "@{upstream}", cwd=checkout), "origin/main")
             self.assertEqual((checkout / "settings").read_text(), "keep")
             self.assertEqual((backup / "settings").read_text(), "prior backup")
+
+    def test_standard_tester_can_switch_to_integration_then_follow_main(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            remote, seed = self.make_remote(root)
+            checkout, recovery = root / "checkout", root / "recovery"
+            self.git_run("checkout", "-b", "K2-standard-support", cwd=seed)
+            self.git_run("push", "origin", "K2-standard-support", cwd=seed)
+            self.git_run("clone", "--single-branch", "-b", "K2-standard-support", str(remote), str(checkout))
+            (checkout / "settings").write_text("keep")
+            self.git_run("checkout", "-b", "integration-testing", cwd=seed)
+            for value in ("merged", "updated"):
+                self.commit_file(seed, value, value)
+                self.git_run("push", "origin", "integration-testing", cwd=seed)
+                self.run_refresh(remote, checkout, recovery, branch="integration-testing")
+                self.assertEqual(self.git_run("rev-parse", "--abbrev-ref", "@{upstream}", cwd=checkout),
+                                 "origin/integration-testing")
+                self.assertEqual((checkout / "tracked.txt").read_text(), value)
+                self.assertEqual((checkout / "settings").read_text(), "keep")
+                self.assertFalse(recovery.exists())
+
+            self.git_run("checkout", "main", cwd=seed)
+            self.git_run("merge", "--ff-only", "integration-testing", cwd=seed)
+            for value in ("release", "release update"):
+                self.commit_file(seed, value, value)
+                self.git_run("push", "origin", "main", cwd=seed)
+                self.run_refresh(remote, checkout, recovery)
+                self.assertEqual(self.git_run("branch", "--show-current", cwd=checkout), "main")
+                self.assertEqual(self.git_run("rev-parse", "--abbrev-ref", "@{upstream}", cwd=checkout),
+                                 "origin/main")
+                self.assertEqual((checkout / "tracked.txt").read_text(), value)
+                self.assertEqual((checkout / "settings").read_text(), "keep")
+                self.assertFalse(recovery.exists())
 
     def test_missing_checkout_metadata_preserves_surviving_files(self):
         with tempfile.TemporaryDirectory() as temporary:

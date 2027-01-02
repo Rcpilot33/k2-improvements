@@ -54,6 +54,12 @@ if [ -e "$MIGRATION_STATE_DIR/../stock-probe-pending" ]; then
     run_logged_install probe-recovery menu_probe_recovery
     exit $?
 fi
+if ! check_firmware_profile "$K2_PRINTER_MODEL" "$(detect_installed_firmware)"; then
+    # Allow an existing checkout to pick up future hardware support without
+    # running bootstrap repair, migrations, or any printer setup actions.
+    if confirm 'Update installer files only?'; then migration_pull_installer no; fi
+    exit 1
+fi
 ota_bootstrap_preflight
 migration_offer_on_startup
 main_menu

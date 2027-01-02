@@ -1,4 +1,4 @@
-# K2 Improvements — K2 Plus and K2 Pro Menu Installer
+# K2 Improvements
 
 > [!TIP]
 > **Community and video guides**
@@ -7,13 +7,14 @@
 > - ▶️ [Watch Rcpilot33 K2 Improvements on YouTube](https://www.youtube.com/@Rcpilot33)
 
 > [!IMPORTANT]
-> **K2 Improvements supports the Creality K2 Plus (F008) and K2 Pro (F012).**
-> Both models can use the stock PR Touch probe or Cartographer.
+> **Creality K2 (F021), K2 Pro (F012), and K2 Plus (F008)** use the same
+> [SSH command](./INSTALL.md#install-from-main) and support stock PR Touch or Cartographer.
+> For the 260 mm K2, see the [K2 Standard setup guide](./K2-STANDARD.md).
 
 This fork is built on the primary technical work maintained by
 [Jacob10383/k2-improvements](https://github.com/Jacob10383/k2-improvements).
 It adds a guided, status-aware installer and documented installation,
-calibration, and maintenance workflows for both printers.
+calibration, and maintenance workflows for all three printers.
 
 ## Start here
 
@@ -56,12 +57,26 @@ insert a separate Creality-controlled bed-stabilization delay before
 
 ## Validated firmware
 
+The versions below describe test coverage. You can install or approve OTA
+repairs on other versions if the printer and hardware profile checks pass.
+Keep a backup before trying an untested release.
+
 | Printer | Firmware compatibility |
 |---|---|
+| K2 Standard (F021) | The installer recognizes `1.1.5.5` and `1.1.8.3`. For other versions, check the [board and structure requirements](./K2-STANDARD.md#install-over-ssh). |
 | K2 Plus (F008) | Expected to work from `1.1.3.13` through `1.1.8.0` based on tests across multiple releases. For a new installation, choose `1.1.5.2` or later within that range for Creality's firmware fixes. |
 | K2 Pro (F012) | `1.1.8.3` with stock PR Touch or Cartographer. Cartographer also completed a print on `1.1.5.5` after firmware recovery. |
 
-Use the firmware image for your printer model. Both models have a release numbered `1.1.5.5`.
+Use the firmware image for your printer model. Multiple models share firmware version numbers.
+
+The stock and Cartographer setup screens and OTA review
+show a warning for untested firmware. The existing confirmation lets you proceed.
+Hardware checks still apply. For example, START_PRINT Fast Stop requires firmware
+`1.1.5.5` or newer. A failed verification leaves the previous setup baseline in place.
+
+See the [OTA recovery guide](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816)
+for `1.1.8.9` and `1.1.8.16` on board `CR0CN200400C10` with the K2 Standard
+(F021, structure 0) or K2 Pro (F012). Physical validation is pending.
 
 ## Quick start
 
@@ -103,13 +118,15 @@ After installing the firmware or completing the reset:
 3. Record the root password and printer IP address.
 4. Connect over SSH as `root` on port `22` and make sure no print is active.
 
-On either printer, run this command over SSH to install from `main`.
+Run the same SSH command on the K2, K2 Pro, or K2 Plus to install from `main`.
 
 ```sh
 python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/main/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --menu
 ```
 
 Enter `y` when bootstrap offers to open the installer menu.
+If you tested the K2 on another branch, [switch to main](./K2-STANDARD.md#install-over-ssh)
+with this same command. Check that the menu shows **K2 INSTALLER** and **main**.
 
 Bootstrap prepares the required command-line tools, persistent root
 environment, and repository checkout. The menu then performs the printer setup
@@ -171,6 +188,7 @@ On the K2 Plus, run `G28`, `Z_TILT_ADJUST`, `G28 Z`,
 `BED_MESH_CALIBRATE PROFILE=default`, and `SAVE_CONFIG` in that order, then
 wait for the protected restart to finish before moving the printer.
 
+For the single-Z K2 Standard, follow the [stock probe steps](./K2-STANDARD.md#stock-probe-setup).
 For the single-Z K2 Pro, use the stock-probe Pro sequence in the
 [bed-mesh guide](./features/macros/bed_mesh/README.md).
 
@@ -227,6 +245,21 @@ replacement hardware is fitted. Run any required calibration after activation.
 | Automatic reporting photos | [Block reporting stills on K2 Plus 1.1.8.0](./installer/extras/reporting-photos/README.md) |
 | Secure Auth | [Overview](./features/secure-auth/README.md) · [Key setup](./features/secure-auth/SETUP.md) |
 | PR Touch `SAVE_CONFIG` cleanup | [Cleanup guide](./installer/extras/prtouch-cleanup/README.md) |
+
+## Release workflow
+
+- `main` is the released installer and the default for printers.
+- `integration-testing` holds the release candidate for final testing on all
+  four test printers. Record the commit tested on each printer. Check both
+  fresh setup and upgrades through **Update installer / apply updates**.
+- `development` combines ongoing work. Promote ready changes to
+  `integration-testing` and release the tested candidate to `main`.
+
+Start feature branches from `development` for ongoing work or from
+`integration-testing` for isolated changes to the candidate. Merge candidate
+fixes back into `development`. For a production hotfix, merge `main` back
+into `integration-testing` and then merge that branch into `development`.
+Retest the updated candidate before release.
 
 ## Documentation
 

@@ -19,11 +19,25 @@ python3 ${SCRIPT_DIR}/../../../scripts/ensure_included.py \
 sh "$SCRIPT_DIR/install_material_registration.sh" "$HOME/printer_data/config/custom" \
     "${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras"
 
-if [ "$macro_model" = F012 ]; then
-    echo "I: installing K2 Pro (F012) startup settings"
+if [ "$macro_model" != F008 ]; then
+    echo "I: installing single-Z ($macro_model) startup settings"
     ln -sf "$SCRIPT_DIR/start_print_pro.cfg" ~/printer_data/config/custom/start_print_pro.cfg
     python3 "$SCRIPT_DIR/../../../scripts/ensure_included.py" \
         ~/printer_data/config/custom/main.cfg start_print_pro.cfg
+fi
+
+if [ "$macro_model" = F021 ]; then
+    purge=k2_standard_purge.cfg
+    custom="$macro_config_dir/custom"
+    if [ -e "$custom/$purge" ] || [ -L "$custom/$purge" ]; then
+        cmp -s "$SCRIPT_DIR/$purge" "$custom/$purge" || {
+            echo "E: existing $custom/$purge differs from the managed macro. Review it before updating." >&2
+            exit 1
+        }
+    else
+        ln -s "$SCRIPT_DIR/$purge" "$custom/$purge"
+    fi
+    python3 "$SCRIPT_DIR/../../../scripts/ensure_included.py" "$custom/main.cfg" "$purge"
 fi
 
 # Stock PR Touch may stop Creality's artificial-Z approach at the nozzle and

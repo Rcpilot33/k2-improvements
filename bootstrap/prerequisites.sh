@@ -82,7 +82,7 @@ is_menu_command() {
 }
 
 install_menu_command() (
-    case "$1" in F008|F012) ;; *) return 1 ;; esac
+    case "$1" in F008|F012|F021) ;; *) return 1 ;; esac
     PATH="/mnt/UDISK/bin:/opt/bin:$PATH"
     source_file=/mnt/UDISK/root/k2-improvements/installer/k2.sh
     [ -s "$source_file" ] && [ -r /mnt/UDISK/root/k2-improvements/menu.sh ] || return 1

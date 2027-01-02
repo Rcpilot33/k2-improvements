@@ -114,10 +114,12 @@ main_menu() {
         fi
 
         ui_rule
-        if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
+        if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+            printf ' %s\n' "$(c_cyan 'K2 INSTALLER')"
+        elif [ "${K2_PRINTER_MODEL:-}" = F012 ]; then
             printf ' %s\n' "$(c_cyan 'K2 PRO INSTALLER')"
         else
-            printf ' %s\n' "$(c_cyan 'K2 PLUS COMPATIBILITY INSTALLER')"
+            printf ' %s\n' "$(c_cyan 'K2 PLUS INSTALLER')"
         fi
         printf '%s\n' '------------------------------------------------------------'
         printf ' Firmware : %s\n' "$(c_cyan "$fw")"

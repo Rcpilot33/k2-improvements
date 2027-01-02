@@ -10,7 +10,7 @@ from urllib.request import Request
 
 import kernel_install as w
 import kernel_progress as progress
-import kernel_slots as k
+import probe_environment as k
 
 
 class ProgressTests(unittest.TestCase):

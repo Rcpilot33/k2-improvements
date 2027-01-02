@@ -5,25 +5,6 @@ OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-to
 
 ota_baseline_firmware() { sed -n 's/^firmware=//p' "$OTA_SNAPSHOT" 2>/dev/null; }
 
-# Check the printer before restoring settings. Tested versions are guidance.
-ota_check_printer() {
-    local board
-    case "$1:$2" in
-        F012:1.1.8.9|F012:1.1.8.16)
-            board=$(get_sn_mac.sh board 2>/dev/null) || board=
-            if [ "$board" != CR0CN200400C10 ]; then
-                warn "Cannot verify the K2 Pro board for firmware $2."
-                return 1
-            fi ;;
-        F008:*|F012:*) ;;
-        *) warn "Unsupported printer model: ${1:-unknown}"; return 1 ;;
-    esac
-    if ! printf '%s\n' "$2" | grep -Eq '^[0-9]+(\.[0-9]+){3}$'; then
-        warn "Cannot verify the installed firmware version: ${2:-unknown}."
-        return 1
-    fi
-}
-
 ota_settings() {
     local action="$1" setup="$2"
     shift 2
@@ -197,16 +178,25 @@ ota_detect_options() {
 
 # Use the selected setup even when a firmware upgrade has erased its files.
 ota_filter_setup_options() {
-    awk -v setup="$1" '
-        setup == "cartographer" && ($0 == "global-prtouch-offsets" || $0 == "plate-aware-mesh" || $0 == "prtouch-adaptive-mesh") { next }
-        setup == "stock-probe" && ($0 == "global-touch-offsets" || $0 == "cartographer-plate-workflow") { next }
-        NF && !seen[$0]++
-    '
+    local option reason
+    awk 'NF && !seen[$0]++' | while IFS= read -r option; do
+        case "${K2_PRINTER_MODEL:-}:$1:$option" in
+            F021:*:r3men-bed|F021:*:nozzle-camera|F021:*:nozzle-usb-cartographer|F021:*:prtouch-adaptive-mesh)
+                reason='This option requires hardware unavailable on K2 Standard.' ;;
+            *:cartographer:global-prtouch-offsets|*:cartographer:plate-aware-mesh|*:cartographer:prtouch-adaptive-mesh)
+                reason='This option requires the stock probe.' ;;
+            *:stock-probe:global-touch-offsets|*:stock-probe:cartographer-plate-workflow)
+                reason='This option requires Cartographer.' ;;
+            *) printf '%s\n' "$option"; continue ;;
+        esac
+        if [ "${2:-}" = explain ]; then warn "Skipping $option. $reason"; fi
+    done
 }
 
 ota_write_snapshot() {
     local fw="$1" setup="$2" options="$3" state="$4" option tmp="$OTA_SNAPSHOT.new.$$"
     local model='K2 Plus'
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then model='K2 Standard'; fi
     if [ "${K2_PRINTER_MODEL:-}" = F012 ]; then model='K2 Pro'; fi
     [ -n "$fw" ] || { warn 'Installed firmware version is unknown; keeping previous snapshot'; return 1; }
     mkdir -p "$MIGRATION_STATE_DIR" || return 1
@@ -234,8 +224,9 @@ ota_verify_setup() {
     ota_bootstrap_check || return 1
     missing=$(ota_scan "$setup" "$options")
     if [ -n "$missing" ]; then warn "Still needs review: $missing"; return 1; fi
-    python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" "$setup" $options || return 1
+    K2_PRINTER_MODEL="${K2_PRINTER_MODEL:-}" python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" "$setup" $options || return 1
     layouts=macros
+    if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then layouts=; fi
     carto_layout=cartographer
     for component in $options; do
         case "$component" in
@@ -308,14 +299,18 @@ ota_review() (
     fw=$(detect_installed_firmware)
     printf 'Reviewing local setup. Installed firmware: %s, saved baseline: %s\n' \
         "${fw:-unknown}" "$(ota_baseline_firmware || echo 'none')"
-    ota_check_printer "${K2_PRINTER_MODEL:-}" "$fw" || return 1
+    check_firmware_profile "${K2_PRINTER_MODEL:-}" "$fw" || return 1
+    firmware_advisory "$K2_PRINTER_MODEL" "$fw"
+    if [ -n "$fw" ] && ! printer_fw_at_least "$fw" 1.1.5.5; then
+        info 'Skipping START_PRINT Fast Stop in this review. It requires a confirmed firmware version of 1.1.5.5 or newer.'
+    fi
     if ! ota_bootstrap_check; then
         confirm 'Repair bootstrap prerequisites first?' && migration_require_idle && ota_repair_bootstrap || return 1
     fi
     if [ -f "$OTA_SNAPSHOT" ]; then
         setup=$(sed -n 's/^setup=//p' "$OTA_SNAPSHOT")
         case "$setup" in cartographer|stock-probe) ;; *) warn 'Invalid setup in saved snapshot'; return 1 ;; esac
-        options=$(sed -n 's/^option=//p' "$OTA_SNAPSHOT" | ota_filter_setup_options "$setup")
+        options=$(sed -n 's/^option=//p' "$OTA_SNAPSHOT" | ota_filter_setup_options "$setup" explain) || return 1
     else
         if has_cartographer_configuration; then setup=cartographer; else setup=stock-probe; fi
         printf 'No saved setup snapshot. Detected %s. Select the previously installed setup:\n' "$setup"

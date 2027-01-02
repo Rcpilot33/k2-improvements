@@ -14,7 +14,7 @@ migration_component_label() {
         moonraker-source) echo 'Moonraker maintained K2 fork' ;;
         cartographer) echo 'Cartographer' ;;
         cartographer-bridge) echo 'Cartographer USB bridge' ;;
-        cartographer-preparation) echo 'Cartographer pre-print preparation' ;;
+        cartographer-preparation|cartographer-registration) echo 'Cartographer pre-print preparation' ;;
         macros) echo 'Macros (START_PRINT / M191 / bed mesh)' ;;
         save-config-restart) echo 'SAVE_CONFIG restart protection' ;;
         virtual-sdcard-guard) echo 'Virtual SD-card upload guard' ;;
@@ -51,7 +51,12 @@ migration_component_installed() {
             python3 "$INSTALLER_DIR/features/moonraker/source.py" \
                 "${HOME:-/mnt/UDISK/root}/moonraker" --check
             ;;
-        cartographer) is_cartographer ;;
+        cartographer)
+            if [ "${K2_PRINTER_MODEL:-}" = F021 ]; then
+                is_cartographer_setup_complete
+            else
+                is_cartographer
+            fi ;;
         cartographer-preparation) is_cartographer_preparation ;;
         macros) is_macros ;;
         save-config-restart) is_save_config_restart ;;
@@ -82,21 +87,31 @@ migration_component_installed() {
     esac
 }
 
+migration_model_compatible() {
+    case "$1" in
+        cartographer-preparation|cartographer-registration)
+            case "${K2_PRINTER_MODEL:-}" in F008|F012|F021) ;; *) return 1 ;; esac ;;
+    esac
+    case "${K2_PRINTER_MODEL:-}:$1" in
+        F021:r3men-bed|F021:nozzle-camera|F021:nozzle-camera-mount-compatibility|F021:nozzle-usb-cartographer|F021:prtouch-adaptive-mesh) return 1 ;;
+    esac
+    return 0
+}
+
 migration_component_applicable() {
+    migration_model_compatible "$1" || return 1
     if [ "$1" = prtouch-adaptive-mesh ]; then
         case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
         ! has_cartographer_configuration || return 1
     fi
     if [ "$1" = cartographer-preparation ]; then
-        case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
         cartographer_core_ready || return 1
-        # A failed restart can leave all three files in place. Retry until
-        # Klipper actually reports the hardware-free compatibility object.
+        # After a failed restart the files can exist without a live helper.
         [ -e "$MIGRATION_STATE_DIR/cartographer-preparation-pending" ] || ! is_cartographer_preparation
         return
     fi
     if [ "$1" = menu-command ]; then
-        case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+        case "${K2_PRINTER_MODEL:-}" in F008|F012|F021) ;; *) return 1 ;; esac
         [ "${INSTALLER_DIR:-}" = /mnt/UDISK/root/k2-improvements ] && ! is_menu_command
         return
     fi
@@ -493,13 +508,13 @@ migration_repair_component() {
     [ -n "$pwd_home" ] || pwd_home="${HOME:-/mnt/UDISK/root}"
     [ -n "$pwd_home" ] || pwd_home=/mnt/UDISK/root
 
+    migration_model_compatible "$component" || return 1
     case "$component" in
         menu-command)
             [ "$INSTALLER_DIR" = /mnt/UDISK/root/k2-improvements ] &&
                 install_menu_command "${K2_PRINTER_MODEL:-}"
             ;;
         cartographer-preparation|cartographer-registration)
-            case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
             cartographer_core_ready || return 1
             mkdir -p "$MIGRATION_STATE_DIR" || return 1
             touch "$MIGRATION_STATE_DIR/cartographer-preparation-pending" || return 1
@@ -769,6 +784,8 @@ migration_reconcile_fluidd_layout() {
             fi
             ;;
         macros)
+            # Standard retains factory M141 and has no Bed Assist editor.
+            [ "${K2_PRINTER_MODEL:-}" != F021 ] || return 0
             layout="$INSTALLER_DIR/features/macros/m191/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;

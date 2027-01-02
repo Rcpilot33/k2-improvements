@@ -73,6 +73,9 @@ run_logged_install ota-review confirm 'Apply repair?'
 
     def test_busy_printer_stops_install_paths_before_changes(self):
         common = """
+. installer/detect/printer_fw.sh
+K2_PRINTER_MODEL=F008
+detect_installed_firmware() { echo 1.1.8.0; }
 . installer/menus/update.sh
 . installer/menus/install_all.sh
 . installer/menus/install_no_carto.sh
@@ -249,7 +252,16 @@ test ! -e mnt/UDISK/tmp
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(config.read_bytes(), expected.encode())
 
-    def test_preparation_migration_retries_until_live_and_skips_stock(self):
+    def test_plus_preparation_migration_retries_until_live_and_skips_stock(self):
+        self.check_preparation_migration("F008")
+
+    def test_pro_preparation_migration_retries_until_live_and_skips_stock(self):
+        self.check_preparation_migration("F012")
+
+    def test_standard_preparation_migration_retries_until_live_and_skips_stock(self):
+        self.check_preparation_migration("F021")
+
+    def check_preparation_migration(self, model):
         # Use only a disposable printer tree. Simulate the root home, protected
         # restart and Moonraker response, not the update planner or repair.
         klippy = self.base / "klipper/klippy"
@@ -262,7 +274,7 @@ test ! -e mnt/UDISK/tmp
         overrides.write_text("# keep my settings\n")
         state = self.base / "state"
         state.mkdir()
-        self.env.update(MIGRATION_STATE_DIR=state.as_posix(), K2_PRINTER_MODEL="F008")
+        self.env.update(MIGRATION_STATE_DIR=state.as_posix(), K2_PRINTER_MODEL=model)
         setup = r"""
 export INSTALLER_DIR="$PWD"
 . installer/lib/common.sh
@@ -300,6 +312,8 @@ echo cartographer-preparation > "$MIGRATION_INSTALLED_SNAPSHOT"
         printer = self.cfg / "printer.cfg"
         printer.write_text("[prtouch_v3]\n")
         self.assertEqual(self.shell(plan).stdout, "")
+        self.assertNotEqual(self.shell(setup + "migration_repair_component cartographer-preparation").returncode, 0)
+        self.assertFalse((state / "cartographer-preparation-pending").exists())
         printer.write_text("[include custom/main.cfg]\n")
         self.assertEqual(self.shell(plan).stdout.strip(), "cartographer-preparation")
         apply = setup + """
@@ -397,6 +411,16 @@ cd "$CHECKOUT" && sh features/cartographer/register.sh
         self.assertEqual(includes[-1], "[include overrides.cfg]")
         self.assertEqual((self.cfg / "moonraker.conf").read_text().count("[include"), 1)
         # A later OTA can drop the include even if the migration has a receipt.
+        state = self.base / "state"
+        state.mkdir()
+        self.env["MIGRATION_STATE_DIR"] = state.as_posix()
+        (state / "completed-migrations").write_text("cartographer-ota-preparation-v1\n")
+        check = """
+. installer/detect/features.sh
+. installer/menus/ota_review.sh
+ota_component_ready cartographer-registration
+"""
+        self.assertEqual(self.shell(check).returncode, 0)
         compat = self.custom / "k2_prtouch_version_compat.cfg"
         compat.unlink()
         compat.write_text("# preserved\n[k2_prtouch_version_compat]\n")

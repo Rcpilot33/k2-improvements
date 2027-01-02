@@ -16,6 +16,15 @@ import test_stock_probe as fixtures
 
 
 class ProfileTests(unittest.TestCase):
+    def test_conversion_has_no_kernel_management_dependencies(self):
+        check = """
+import sys
+sys.path.insert(0, 'installer')
+import stock_probe
+assert not {'kernel_slots', 'kernel_install', 'kernel_sync', 'kernel_recovery'} & sys.modules.keys()
+"""
+        subprocess.run([sys.executable, '-IBS', '-c', check], cwd=p.REPO, check=True)
+
     setUp = fixtures.Conversion.setUp
     put = fixtures.Conversion.put
     link = fixtures.Conversion.link
@@ -311,6 +320,9 @@ class ProfileTests(unittest.TestCase):
             current = profiles.raw(profiles.checked_start_print(profile))
             self.assertEqual(current.count(wrapper), 1)
             self.assertEqual(current.replace(wrapper, b''), (p.REPO / name).read_bytes())
+            with patch.object(profiles, 'ADAPTIVE_START', digest), \
+                    patch.object(profiles, 'PRE_ADAPTIVE_START', 'unrelated'):
+                self.assertEqual(profiles.raw(profiles.checked_start_print(profile)), current)
             changes[key][0] = p.regular(wrapper + original + b'custom change\n')
             with self.assertRaisesRegex(ValueError, 'Review the saved START_PRINT'):
                 profiles.checked_start_print(profile)
@@ -415,6 +427,7 @@ class ProfileTests(unittest.TestCase):
     def test_stock_conversion_requires_backup_before_install_but_fresh_setup_does_not(self):
         script = """
             . installer/menus/install_all.sh
+            firmware_advisory() { :; }
             _INSTALL_ALL_ORDER='first|false|missing'
             K2_PRINTER_MODEL=F008
             clear() { :; }

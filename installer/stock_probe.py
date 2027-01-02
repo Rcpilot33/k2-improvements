@@ -13,7 +13,7 @@ from urllib.request import urlopen
 if __name__ == '__main__':
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import kernel_slots as kernel
+import probe_environment as kernel
 import probe_profiles as profiles
 from stock_probe_plan import CHECKOUT, CUSTOM, PROBE_LINK, Plan, REPO, require
 from stock_probe_store import BASELINE, STATE, Store
@@ -70,7 +70,7 @@ def check_restore_route(root, info, saved):
             and kernel.digest(REPO / 'features/cartographer/cartographer.init') == launcher.FINGERPRINTS[init],
             'Unexpected saved Cartographer service')
     launcher.identify({p: v for p, v in launcher.FINGERPRINTS.items() if p not in (init, launcher.CONFIG)},
-                      str(kernel.writer.SLOTS[info[0]][1]), True)
+                      str(kernel.SLOTS[info[0]][1]), True)
     if Path(launcher.PROBE).exists():
         require(profiles.scanner(root) == saved['scanner'] and
                 kernel.digest(Path(launcher.PROBE) / 'serial') == serial[1].decode(),
@@ -166,7 +166,7 @@ def prepare(root, store, info, version, boot, source=profiles.CARTO, backup_only
     if not carto and info[2] == kernel.DUAL:
         kernel.check_pr_touch()
     print('Checking firmware and current probe setup...')
-    require(kernel.digest(kernel.part(kernel.writer.SLOTS[info[0]][1])) == kernel.STOCK_PAIRS[version][1],
+    require(kernel.digest(kernel.part(kernel.SLOTS[info[0]][1])) == kernel.STOCK_PAIRS[version][1],
             'Active stock firmware filesystem mismatch')
     device = printer_id()
     if backup_only:

@@ -10,8 +10,9 @@ Already running K2 Improvements? Go directly to [optional extras](#optional-extr
 [installer updates](#updating), or [firmware OTA backup and recovery](#recover-after-a-firmware-ota).
 
 > [!IMPORTANT]
-> **The menu installer supports the Creality K2 Plus (F008) and K2 Pro (F012).**
-> Both printers use the same install command. The installer detects the model.
+> **Creality K2 (F021), K2 Pro (F012), and K2 Plus (F008)** use the same install command.
+> The installer detects the model. For the 260 mm K2, review the
+> [K2 Standard hardware checks and setup steps](./K2-STANDARD.md).
 
 ## Safety and compatibility
 
@@ -40,23 +41,19 @@ bed-mesh, and tuning workflows.
 Use firmware built for your printer model. The Plus and Pro both have a
 `1.1.5.5` release. In the OTA image, `sw-description` gives the firmware version.
 Inside `rootfs`, `DISTRIB_TARGET` in `/etc/openwrt_release` identifies the board as
-`CR0CN240110C10` for the Plus or `CR0CN200400C10` for the Pro.
+`CR0CN240110C10` for the Plus or `CR0CN200400C10` for the K2 Standard and Pro.
 
 On the K2 Plus, the installer is expected to work from `1.1.3.13` through
 `1.1.8.0`, inclusive. For a new Plus installation, choose `1.1.5.2` or later
 within the range for the stock firmware fixes introduced in `1.1.5.2`.
 
-OTA review can offer repairs on Plus and Pro releases outside the
-[tested versions](./README.md#validated-firmware). Verify your backup and
-review the list before confirming changes to Creality files. The installer
-still checks the model and installed version. Pro firmware `1.1.8.9` and
-`1.1.8.16` require board `CR0CN200400C10`. The custom kernel and optional
-features keep their own compatibility checks.
-
-If an older installer stopped after restoring settings, open **Update
-installer / apply updates → Update installer files only**. After the menu
-reloads, choose **Review installed setup and firmware change** to resume
-with the existing backup.
+Both setup paths and OTA review warn about
+firmware outside the [documented coverage](./README.md#validated-firmware).
+You can proceed with the usual confirmation. An offline review means physical
+testing is pending. If the installed version is unknown, verification cannot
+save a new baseline. Keep the previous backup until verification succeeds. Model, hardware profile and
+component checks still apply. See the
+[Standard recovery steps](./K2-STANDARD.md#recover-after-an-ota-to-1189-or-11816).
 
 ## Before installation
 
@@ -136,7 +133,7 @@ home, and installs the repository under:
 
 ### Install from main
 
-Run this command over SSH on the K2 Plus or K2 Pro.
+Run this command over SSH on the K2, K2 Pro, or K2 Plus.
 
 ```sh
 python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/Rcpilot33/k2-improvements/main/bootstrap.sh", "/tmp/bootstrap.sh")' && sh /tmp/bootstrap.sh --menu
@@ -146,7 +143,11 @@ The `--menu` path asks whether to open the installer after bootstrap. Enter
 `y` to continue. A blank answer, `n`, or input failure finishes bootstrap
 without opening the menu.
 
+Check that the branch is **main**. The K2 Standard heading is **K2 INSTALLER**.
 Choose **1. Status and diagnostics** to see which components are installed.
+If you previously used a testing branch, running the command above once
+switches the installer to `main`. Choose **6. Update installer / apply updates**
+to review pending changes without repeating setup.
 
 ### Bootstrap without the menu prompt
 
@@ -168,7 +169,7 @@ k2
 ```
 
 Exiting the menu returns you to the same directory. The shortcut opens the
-current checkout on both K2 Plus and K2 Pro, with either probe setup.
+current checkout on K2 Plus, K2 Pro and K2 Standard, with either probe setup.
 
 On an existing installation, use **Update installer / apply updates** and
 apply **SSH menu command (k2)**. This action needs no restart. The installer
@@ -393,7 +394,11 @@ excluded from the guided core installation paths.
 > preset you use in **OrcaSlicer or Creality Print**, even without KAMP.
 > The printer installer can't edit the presets on your computer.
 
-The `START_PRINT` macro uses the chamber target for print preparation and the
+On the **K2 Standard**, use the [K2 Standard templates](./installer/extras/kamp-adaptive-purge/slicer-templates/README.md#k2-standard-f021)
+for both fixed and adaptive purge. Follow the [K2 first print steps](./K2-STANDARD.md#stock-probe-setup)
+for the stock probe or [Cartographer setup](./K2-STANDARD.md#cartographer-setup) for a fitted probe.
+
+On the **K2 Pro and Plus**, the `START_PRINT` macro uses the chamber target for print preparation and the
 filament type to select the material's Z offset. A separate `M191` command
 doesn't pass the chamber target to `START_PRINT`.
 
@@ -432,6 +437,7 @@ Before the first print, create and save a bed mesh named `default` using the
 same `[bed_mesh] probe_count` that will be active during printing. The stock
 temperature-specific mesh workflow expects a compatible saved default mesh.
 
+On the single-Z **K2 Standard**, follow the [K2 stock probe steps](./K2-STANDARD.md#stock-probe-setup).
 On the single-Z **K2 Pro**, follow the [Pro bed-mesh steps](./features/macros/bed_mesh/README.md).
 On the dual-Z **K2 Plus**, run the following commands in the Fluidd console.
 
@@ -879,7 +885,9 @@ and FEL recovery equipment available. There is no automatic rollback.
 
 ### Recover after a firmware OTA
 
-After a firmware OTA on a configured K2 Plus or Pro, open the existing installer.
+After a firmware OTA, open the existing installer. If the menu already flags
+a firmware change and needs a newer installer, use **6 → 3, Update installer
+files only**, then **6 → 1** after the menu reloads.
 Before the menus open, it checks the Entware packages and tools, SFTP, PATH,
 boot links, root home, printer directories and installer checkout. It offers
 to repair missing prerequisites. If the checkout itself cannot launch, rerun
@@ -988,18 +996,6 @@ printer because Creality's build contains vendor-specific interfaces.
 
 See the [XS3002 recovery entry in the FAQ](./FAQ.md) for diagnostic commands,
 the confirmed failure sequence, and the validated recovery.
-
-## Legacy entry points
-
-The K2 Pro uses `menu.sh`. The K2 Plus also accepts these legacy entry points.
-
-```sh
-sh /mnt/UDISK/root/k2-improvements/gimme-the-jamin.sh
-sh /mnt/UDISK/root/k2-improvements/no-carto.sh
-```
-
-The menu paths are recommended because they report status, skip completed
-work, enforce prerequisites, and provide clearer recovery instructions.
 
 ## Additional help
 

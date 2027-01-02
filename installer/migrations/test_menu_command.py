@@ -91,6 +91,17 @@ test -z "$(migration_pending_components)"
         self.assertEqual(inode, self.command.stat().st_ino)
         self.assertEqual(sorted(p.name for p in self.bin.iterdir()), ["get_sn_mac.sh", "k2"])
 
+    def test_standard_command_upgrade_and_repeat_setup(self):
+        self.shell(r'''
+migration_pending_components > plan
+test "$(cat plan)" = menu-command
+migration_apply_components plan
+is_menu_command
+test -z "$(migration_pending_components)"
+install_menu_command F021
+is_menu_command
+''', model="F021")
+
     def test_conflict_preserved_and_failed_upgrade_retries(self):
         self.command.write_text("#!/bin/sh\necho custom\n")
         self.command.chmod(0o755)

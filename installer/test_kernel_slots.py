@@ -12,6 +12,7 @@ from unittest.mock import patch
 import zlib
 
 import kernel_slots as k
+import probe_environment as checks
 import kernel_install as writer
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,12 +54,19 @@ class SlotTests(unittest.TestCase):
         self.prompt = self.stack.enter_context(patch('builtins.input', return_value=''))
         self.reboot = self.stack.enter_context(patch.object(k.subprocess, 'run'))
         self.recovery = self.mock('kernel_recovery')
+        self.stack.enter_context(patch.object(checks, 'urlopen', side_effect=lambda url, timeout:
+            io.BytesIO(json.dumps({'result': self.recovery.get(url)}).encode())))
         self.recovery.before_switch.return_value = [1, 2]
 
     def mock(self, name, *args, **kwargs):
         m = patch.object(k, name, *args, **kwargs)
         self.addCleanup(m.stop)
-        return m.start()
+        mock = m.start()
+        if hasattr(checks, name):
+            shared = patch.object(checks, name, mock)
+            self.addCleanup(shared.stop)
+            shared.start()
+        return mock
 
     def guard(self, info, link, *, allow_homed=False):
         self.assertEqual(info, self.info)
@@ -428,6 +436,7 @@ class SlotTests(unittest.TestCase):
         for initial in (k.PARTITIONS[4], writer.PREVIOUS, k.PARTITIONS[5], writer.DUAL_PADDED):
             with tempfile.TemporaryDirectory() as d, patch.object(writer, 'check_storage'), \
                     patch.object(k, 'ROUTE', Path(d) / 'launcher'), \
+                    patch.object(checks, 'ROUTE', k.ROUTE), \
                     patch.dict(k.DUAL_ROUTES, {'B': Path(d) / 'dual-p7'}), \
                     patch.object(k, 'launcher_image', return_value=b'launcher'), \
                     patch.object(writer, 'load_image', return_value=b'image') as load:
@@ -644,7 +653,7 @@ class SlotTests(unittest.TestCase):
             return io.BytesIO(json.dumps({'result': result}).encode())
 
         k.guard.side_effect = REAL_GUARD
-        with patch.object(k, 'urlopen', side_effect=response), patch.object(k, 'probe') as probe:
+        with patch.object(checks, 'urlopen', side_effect=response), patch.object(checks, 'probe') as probe:
             k.run('verify', '1.1.8.2')
             self.assertEqual(probe.call_count, 2)
             self.assertIn('Running root          B (p7)', self.console.getvalue())
@@ -1121,7 +1130,7 @@ class SlotTests(unittest.TestCase):
 @unittest.skipUnless(os.name == 'posix', 'Printer file locking requires POSIX')
 class KernelLockTests(unittest.TestCase):
     def test_verification_allows_status_but_excludes_boot_changes(self):
-        with tempfile.NamedTemporaryFile() as file, patch.object(k, '__file__', file.name), \
+        with tempfile.NamedTemporaryFile() as file, patch.object(checks, '__file__', file.name), \
                 patch.object(k, 'run') as invoke, contextlib.redirect_stderr(io.StringIO()) as errors:
             def during_verify(action, version):
                 if action != 'verify':
@@ -1142,7 +1151,7 @@ class KernelLockTests(unittest.TestCase):
 
     def test_writer_blocks_readers_and_only_lock_contention_is_busy(self):
         import fcntl
-        with tempfile.NamedTemporaryFile() as file, patch.object(k, '__file__', file.name), \
+        with tempfile.NamedTemporaryFile() as file, patch.object(checks, '__file__', file.name), \
                 patch.object(k, 'run') as invoke, contextlib.redirect_stderr(io.StringIO()):
             fcntl.flock(file, fcntl.LOCK_EX)
             for action in ('summary', 'status', 'verify', 'switch'):
@@ -1170,7 +1179,7 @@ def run(action, version, mode):
 """
             (base / 'installer/kernel_slots.py').write_text(
                 source.replace('def locked_run(', fixture + '\ndef locked_run('))
-            for name in ('kernel_install', 'kernel_progress', 'kernel_sync', 'kernel_probe', 'kernel_recovery'):
+            for name in ('kernel_install', 'kernel_progress', 'kernel_sync', 'kernel_probe', 'kernel_recovery', 'probe_environment'):
                 (base / 'installer' / (name + '.py')).write_bytes((ROOT / 'installer' / (name + '.py')).read_bytes())
             script = """
 . installer/lib/common.sh

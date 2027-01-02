@@ -46,7 +46,7 @@ class ExtrasNumbering(unittest.TestCase):
     def test_visible_numbers_and_action_order(self):
         for model, carto, legacy in product(("F008", "F012", "F021"), ("0", "1"), ("0", "1")):
             with self.subTest(model=model, carto=carto, legacy=legacy):
-                actions = ["r3men-bed", "nozzle-camera", "3do-camera"]
+                actions = ["3do-camera"] if model == "F021" else ["r3men-bed", "nozzle-camera", "3do-camera"]
                 if model == "F008":
                     actions += ["reporting-photos"]
                 actions.append("kamp-adaptive-purge")
@@ -60,7 +60,7 @@ class ExtrasNumbering(unittest.TestCase):
                 if carto == "0" and model != "F021":
                     actions.append("prtouch-adaptive-mesh")
                 actions.append("secure-auth")
-                if carto == "1":
+                if carto == "1" and model != "F021":
                     actions.append("nozzle-usb-cartographer")
                 actions.append("batch")
                 numbers = [str(i) for i in range(1, len(actions) + 1)]

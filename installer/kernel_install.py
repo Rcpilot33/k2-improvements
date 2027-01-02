@@ -9,23 +9,19 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
+from probe_environment import DUAL_PADDED, LEGACY_PADDED, PREVIOUS, SLOTS
 from kernel_progress import MIB, report, track_blocks
 
 
 UDISK = Path('/mnt/UDISK')
 RELEASE = 'https://github.com/Rcpilot33/k2-improvements/releases/download/k2-plus-8ms-rc1/'
-# Recognize existing B-only installations without distributing the old image.
-LEGACY_PADDED = 'dd004df0080045fb79c005e25616dfecb0393b65afb8843a9bdf45292947cc9b'
-PREVIOUS = '4c45f5b5fea01d63415c2bed45c5d743dc383ba8442ec77184c8130d58e8e17d'
 SIZE = 16 * 1024 * 1024
 DEVICE = Path('/dev/mmcblk0p5')
 DUAL_HASH = '19a475eeb28747badb00b7ee17b34bb40b70ab97b71f0a3a430415a9a1bd36ee'
 DUAL_SIZE = 5392384
-DUAL_PADDED = 'a7599527bb1ddb26d850293897b883131f5d63cad8a24b64c2043fc56b824353'
 BLOCK = Path('/sys/class/block')
 START = {4: 94208, 5: 126976, 6: 159744, 7: 774144}
 SIZES = {4: SIZE, 5: SIZE, 6: 300 * MIB, 7: 300 * MIB}
-SLOTS = {'A': (4, 6), 'B': (5, 7)}
 
 
 def sha(data):

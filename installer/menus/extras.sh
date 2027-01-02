@@ -223,7 +223,7 @@ run_axis_twist_removal() {
 # Ordered allowlist: security, hardware conversion, removal and calibration
 # actions remain individual workflows. Plate selection precedes offset editors.
 extras_batch_names() {
-    printf '%s\n' r3men-bed
+    if [ "${K2_PRINTER_MODEL:-}" != F021 ]; then printf '%s\n' r3men-bed; fi
     if is_stock_nozzle_camera_available; then printf '%s\n' nozzle-camera; fi
     printf '%s\n' kamp-adaptive-purge
     if is_cartographer; then
@@ -434,10 +434,14 @@ menu_extras() {
         legacy=no
         if has_legacy_axis_twist; then legacy=yes; fi
         if [ -t 1 ]; then printf '\r\033[K'; fi
-        printf '\n Hardware\n'
-        extra_menu_item r3men-bed 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
+        if [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
+            printf '\n Hardware\n'
+            extra_menu_item r3men-bed 'R3MEN bed thermistor profile' "$(extra_state r3men-bed)"
+        fi
         printf '\n Camera\n'
-        extra_menu_item nozzle-camera 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
+        if [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
+            extra_menu_item nozzle-camera 'Stock nozzle camera stream' "$(extra_state nozzle-camera)"
+        fi
         extra_menu_item 3do-camera '3DO nozzle camera controls' "$camera_controls"
         if [ -n "$photos" ]; then
             extra_menu_item reporting-photos 'Automatic reporting photos' "$photos"
@@ -460,7 +464,7 @@ menu_extras() {
         fi
         printf '\n Security\n'
         extra_menu_item secure-auth 'Secure Auth' "$(extra_state secure-auth)"
-        if [ "$carto" = yes ]; then
+        if [ "$carto" = yes ] && [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
             printf '\n Nozzle-camera replacement\n'
             extra_menu_item nozzle-usb-cartographer 'JimmyV AI / nozzle USB power protection' "$(if is_nozzle_usb_cartographer; then state_installed; else state_not_installed; fi)"
         fi
@@ -527,15 +531,14 @@ install_extra() {
         case "$req" in
             is_cartographer)
                 printf '  This extra requires Cartographer to be installed first.\n'
-                printf '  On a fresh K2 Plus, install Cartographer via:\n\n'
+                printf '  Install Cartographer from either menu path.\n\n'
                 printf '    - Install or change setup -> Cartographer setup\n'
-                printf '    - Maintenance -> Core component installer -> cartographer\n'
-                printf '    - Or Jacob10383'"'"'s original gimme-the-jamin.sh\n\n'
+                printf '    - Maintenance -> Core component installer -> cartographer\n\n'
                 printf '  Once Cartographer is installed and Klipper has restarted with the\n'
                 printf '  new config, this extra will become available.\n\n'
                 ;;
             is_stock_probe)
-                printf '  This extra is for a K2 Plus using the stock PR Touch probe.\n'
+                printf '  This extra requires the stock PR Touch probe.\n'
                 printf '  Cartographer installations create adaptive meshes per print and use\n'
                 printf '  the separate Cartographer plate workflow.\n\n'
                 ;;
