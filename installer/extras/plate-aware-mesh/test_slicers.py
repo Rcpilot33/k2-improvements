@@ -104,6 +104,23 @@ class SlicerPreferenceTests(unittest.TestCase):
             self.assertEqual((self.custom / "main.cfg").read_text().count("[include plate_aware_mesh.cfg]"), 1)
 
     @unittest.skipUnless(Path(BASH).is_file(), "bash required")
+    def test_install_adds_only_missing_mesh_soak_and_refresh_preserves_it(self):
+        overrides, _ = self.install_fixture()
+        original = "[gcode_macro _START_PRINT_VARS]\nvariable_offset_PLA: -0.12\ngcode:\n"
+        overrides.write_text(original)
+        env = dict(os.environ, PRINTER_CFG_DIR=self.config.as_posix(),
+                   K2_PYTHON=Path(sys.executable).as_posix(), K2_PLATE_SLICERS="orca")
+        for _ in range(2):
+            result = subprocess.run([BASH, str(HERE / "install.sh"), "--no-restart"],
+                                    capture_output=True, env=env, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            contents = overrides.read_text()
+            self.assertEqual(contents.count("variable_bed_mesh_soak:"), 1)
+            self.assertIn("variable_bed_mesh_soak: 5 ", contents)
+            self.assertEqual("".join(line for line in contents.splitlines(keepends=True)
+                                     if not line.startswith("variable_bed_mesh_soak:")), original)
+
+    @unittest.skipUnless(Path(BASH).is_file(), "bash required")
     def test_invalid_choice_or_cartographer_preflight_changes_no_files(self):
         self.install_fixture()
         for carto, choice in ((False, "unknown"), (True, "orca")):
