@@ -26,6 +26,10 @@ def verify_prtouch_mesh(request=query):
         raise ValueError("PR Touch mesh mode, probe or first-layer scanner unavailable")
     if status["k2_prtouch_mesh"].get("grid_version") != 3:
         raise ValueError("Updated PR Touch grid handler is not loaded")
+    commands = {key.upper() for key in request("/printer/gcode/help")}
+    missing = {"PR_TOUCH_MESH_" + suffix for suffix in ("ADAPTIVE", "SAVED", "TOGGLE", "STATUS", "MODE")} - commands
+    if missing:
+        raise ValueError("Missing PR Touch mesh commands: " + ", ".join(sorted(missing)))
 
 
 def verify_preparation(request=query):

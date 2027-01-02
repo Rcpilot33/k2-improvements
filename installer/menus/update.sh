@@ -353,6 +353,7 @@ migration_mark_component_current() {
     case "$component" in
         prtouch-adaptive-mesh)
             python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --prtouch-mesh || return 1
+            python3 "$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py" "$component" || return 1
             ;;
         cartographer-preparation|cartographer-registration)
             is_cartographer_preparation &&
@@ -775,7 +776,7 @@ migration_reconcile_fluidd_layout() {
             layout="$INSTALLER_DIR/installer/extras/global-touch-offsets/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;
-        material-z-offsets|3do-camera)
+        material-z-offsets|3do-camera|prtouch-adaptive-mesh)
             layout="$INSTALLER_DIR/installer/extras/$component/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;

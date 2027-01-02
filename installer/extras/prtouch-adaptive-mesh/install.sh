@@ -20,4 +20,5 @@ esac
     "${PRINTER_CFG_DIR:-$HOME/printer_data/config}" "${KLIPPER_DIR:-$HOME/klipper}" \
     "${K2_ADAPTIVE_OTA:-0}"
 sh "$root/scripts/klippy_code_restart.sh"
-echo 'I: PR Touch mesh mode installed. Use PR_TOUCH_MESH_TOGGLE between prints.'
+"${K2_PYTHON:-python3}" -B "$here/configure_fluidd_layout.py"
+echo 'I: Refresh Fluidd to see the PR Touch Mesh buttons. Change modes between prints.'

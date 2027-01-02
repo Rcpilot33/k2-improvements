@@ -240,12 +240,16 @@ ota_verify_setup() {
     for component in $options; do
         case "$component" in
             cartographer-plate-workflow) carto_layout=$component ;;
-            global-touch-offsets|material-z-offsets|3do-camera) layouts="$layouts $component" ;;
+            global-touch-offsets|material-z-offsets|3do-camera|prtouch-adaptive-mesh) layouts="$layouts $component" ;;
         esac
     done
     if [ "$setup" = cartographer ]; then layouts="$layouts $carto_layout"; fi
     for component in $layouts; do
         if ! python3 "$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py" "$component"; then
+            if [ "$component" = prtouch-adaptive-mesh ] && [ "${PROBE_CONVERSION:-0}" = 1 ]; then
+                migration_reconcile_fluidd_layout "$component" || return 1
+                continue
+            fi
             [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ] && confirm "Restore the Fluidd macro grouping for $component?" &&
                 migration_reconcile_fluidd_layout "$component" || return 1
         fi

@@ -86,6 +86,9 @@ class NativeZReferenceTests(unittest.TestCase):
                              ["K2_PRTOUCH_MESH_MODE MODE=" + target])
         self.assertEqual(render(macro_body(path, "PR_TOUCH_MESH_MODE"), ctx),
                          ["K2_PRTOUCH_MESH_MODE MODE=STATUS"])
+        for mode in ("STATUS", "ADAPTIVE", "SAVED"):
+            self.assertEqual(render(macro_body(path, "PR_TOUCH_MESH_" + mode), ctx),
+                             ["K2_PRTOUCH_MESH_MODE MODE=" + mode])
 
     def test_adaptive_plus_finishes_tilt_then_homes_z_before_probing(self):
         ctx = context(existing_mesh=True)

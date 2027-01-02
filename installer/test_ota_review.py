@@ -22,7 +22,10 @@ SPEC.loader.exec_module(runtime)
 class RuntimeTests(unittest.TestCase):
     def test_adaptive_upgrade_requires_active_probe_scanner_and_mode(self):
         status = {"probe": {}, "k2_prtouch_mesh": {"mode": "SAVED"}}
+        commands = {"PR_TOUCH_MESH_MODE", "PR_TOUCH_MESH_TOGGLE"}
         def request(path):
+            if path == "/printer/gcode/help":
+                return commands
             return {"status": status}
         with self.assertRaisesRegex(ValueError, "scanner"):
             runtime.verify_prtouch_mesh(request)
@@ -33,6 +36,9 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "grid handler"):
             runtime.verify_prtouch_mesh(request)
         status["k2_prtouch_mesh"]["grid_version"] = 3
+        with self.assertRaisesRegex(ValueError, "PR_TOUCH_MESH_STATUS"):
+            runtime.verify_prtouch_mesh(request)
+        commands.update(("PR_TOUCH_MESH_ADAPTIVE", "PR_TOUCH_MESH_SAVED", "PR_TOUCH_MESH_STATUS"))
         runtime.verify_prtouch_mesh(request)
         status["k2_prtouch_mesh"]["mode"] = "ADAPTIVE"
         runtime.verify_prtouch_mesh(request)
