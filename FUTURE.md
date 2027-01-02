@@ -204,6 +204,18 @@ Keep raw logs, images and backups outside the repository.
   - [ ] Verify PR Touch offsets and a fresh full-bed mesh. Check that
     Cartographer calibration and saved PR Touch profiles stay separate.
 
+- [ ] **RC4 camera after cold boot** — On F021 1.1.8.3 check first frames
+  in Fluidd and Creality Print. One startup lost `cam_app` after a frame
+  timeout with two `webrtc_local` processes. Starting capture again and
+  refreshing in Creality Print restored both viewers. Confirm after reboot.
+- [ ] **Experimental Standard Bed Assist** — Test on RC4, F021 1.1.8.3,
+  stock PR Touch, in `k2-standard-adaptive-mesh`. Check the disabled default,
+  both soak timers, STC Bed Drop, settings after restart and no chamber heater.
+  Test fan cycling without boost first. Then check temperature and travel
+  limits, both boost modes, cancellation, timeout and bed restoration before
+  probing. Confirm saved and adaptive first layers. Check Mesh Heat Soak in
+  the Plus and Pro editors and confirm their active heating is unchanged.
+
 - [ ] **RC4 K2 Standard adaptive mesh** — Test `k2-standard-adaptive-mesh`
   from `integration-testing` on stock PR Touch, F021 firmware `1.1.8.3`,
   board `CR0CN200400C10`, structure `0`. The three stock module hashes
