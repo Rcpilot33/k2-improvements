@@ -13,6 +13,7 @@ global-touch-offsets|is_global_touch_offsets|Interactive Cartographer global Sca
 global-prtouch-offsets|is_global_prtouch_offsets|Default and plate-aware no-Carto global Z editor|installer/extras/global-prtouch-offsets/install.sh|is_stock_probe
 material-z-offsets|is_material_z_offsets|Interactive material Z-offset editor|installer/extras/material-z-offsets/install.sh|is_macros
 plate-aware-mesh|is_plate_aware_mesh|Saved meshes selected by build plate and temperature|installer/extras/plate-aware-mesh/install.sh|is_stock_probe
+prtouch-adaptive-mesh|is_prtouch_adaptive_mesh|Temporary adaptive mesh for each PR Touch print|installer/extras/prtouch-adaptive-mesh/install.sh|is_stock_probe
 secure-auth|is_secure_auth|Disable SSH password login (requires a tested public key)|features/secure-auth/install.sh|
 r3men-bed|is_r3men_bed|R3MEN graphite-bed thermistor profile|features/r3men-bed/install.sh|'
 
@@ -232,6 +233,9 @@ extras_batch_names() {
     fi
     if is_macros; then printf '%s\n' material-z-offsets; fi
     if check_3do_camera_installable 2>/dev/null; then printf '%s\n' 3do-camera; fi
+    if [ "${K2_PRINTER_MODEL:-}" != F021 ] && is_stock_probe && is_macros && ! has_cartographer_configuration; then
+        printf '%s\n' prtouch-adaptive-mesh
+    fi
 }
 
 extras_batch_install() {
@@ -451,6 +455,9 @@ menu_extras() {
             extra_menu_item global-prtouch-offsets 'Global No-Carto Z Offsets' "$(extra_state global-prtouch-offsets)"
         fi
         extra_menu_item material-z-offsets 'Material Z Offsets' "$(extra_state material-z-offsets)"
+        if [ "$carto" = no ] && [ "${K2_PRINTER_MODEL:-}" != F021 ]; then
+            extra_menu_item prtouch-adaptive-mesh 'Adaptive mesh every print (PR Touch)' "$(extra_state prtouch-adaptive-mesh)"
+        fi
         printf '\n Security\n'
         extra_menu_item secure-auth 'Secure Auth' "$(extra_state secure-auth)"
         if [ "$carto" = yes ]; then

@@ -56,7 +56,10 @@ class ExtrasNumbering(unittest.TestCase):
                     actions += ["cartographer-plate-workflow", "global-touch-offsets"]
                 else:
                     actions += ["plate-aware-mesh", "global-prtouch-offsets"]
-                actions += ["material-z-offsets", "secure-auth"]
+                actions.append("material-z-offsets")
+                if carto == "0" and model != "F021":
+                    actions.append("prtouch-adaptive-mesh")
+                actions.append("secure-auth")
                 if carto == "1":
                     actions.append("nozzle-usb-cartographer")
                 actions.append("batch")

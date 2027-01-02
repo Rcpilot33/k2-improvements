@@ -30,6 +30,7 @@ migration_component_label() {
         global-prtouch-offsets) echo 'Global No-Carto Z Offsets' ;;
         material-z-offsets) echo 'Material Z Offsets' ;;
         plate-aware-mesh) echo 'Plate-aware saved meshes' ;;
+        prtouch-adaptive-mesh) echo 'PR Touch adaptive mesh' ;;
         nozzle-camera) echo 'Stock nozzle camera stream' ;;
         3do-camera) echo '3DO nozzle camera controls' ;;
         stock-chamber-camera) echo 'Stock Chamber Camera Optimization' ;;
@@ -67,6 +68,7 @@ migration_component_installed() {
         global-prtouch-offsets) is_global_prtouch_offsets ;;
         material-z-offsets) is_material_z_offsets ;;
         plate-aware-mesh) is_plate_aware_mesh ;;
+        prtouch-adaptive-mesh) is_prtouch_adaptive_mesh ;;
         nozzle-camera) is_nozzle_camera ;;
         3do-camera) is_3do_camera_controls ;;
         stock-chamber-camera) is_stock_chamber_camera ;;
@@ -81,6 +83,10 @@ migration_component_installed() {
 }
 
 migration_component_applicable() {
+    if [ "$1" = prtouch-adaptive-mesh ]; then
+        case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+        ! has_cartographer_configuration || return 1
+    fi
     if [ "$1" = cartographer-preparation ]; then
         case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
         cartographer_core_ready || return 1
@@ -196,6 +202,9 @@ migration_component_present() {
         plate-aware-mesh)
             [ -e "$custom/plate_aware_mesh.cfg" ]
             ;;
+        prtouch-adaptive-mesh)
+            grep -Fxq '[include prtouch_adaptive_mesh.cfg]' "$custom/main.cfg" 2>/dev/null
+            ;;
         3do-camera)
             [ -e "$custom/nozzle_camera_3do.cfg" ] || [ -L "$custom/nozzle_camera_3do.cfg" ]
             ;;
@@ -224,7 +233,7 @@ migration_capture_installed_components() {
     : > "$temporary"
     for component in cartographer save-config-restart virtual-sdcard-guard abort_homing \
         screws_tilt_adjust macros r3men-bed kamp-adaptive-purge \
-        cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer fluidd better-init start-print-fast-stop; do
+        cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer fluidd better-init start-print-fast-stop prtouch-adaptive-mesh; do
         if migration_component_installed "$component" 2>/dev/null ||
            migration_component_present "$component" 2>/dev/null; then
             printf '%s\n' "$component" >> "$temporary"
@@ -313,7 +322,7 @@ migration_pending_components() {
             count = split("moonraker-source fluidd cartographer cartographer-preparation save-config-restart virtual-sdcard-guard memory-diagnostics abort_homing " \
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
-                "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
+                "material-z-offsets plate-aware-mesh prtouch-adaptive-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
                 "stock-chamber-camera reporting-photos start-print-fast-stop memory-management menu-command", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)
@@ -342,6 +351,9 @@ migration_mark_component_current() {
     local component temporary
     component="$1"
     case "$component" in
+        prtouch-adaptive-mesh)
+            python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --prtouch-mesh || return 1
+            ;;
         cartographer-preparation|cartographer-registration)
             is_cartographer_preparation &&
                 python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --preparation || {
@@ -599,6 +611,11 @@ migration_repair_component() {
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/installer/extras/plate-aware-mesh/install.sh" --no-restart
             ;;
+        prtouch-adaptive-mesh)
+            ! has_cartographer_configuration || return 1
+            HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 K2_ADAPTIVE_OTA="${OTA_REVIEW_ACTIVE:-0}" \
+                sh "$INSTALLER_DIR/installer/extras/prtouch-adaptive-mesh/install.sh"
+            ;;
         stock-chamber-camera)
             return 1
             ;;
@@ -664,7 +681,7 @@ migration_component_restart_kind() {
         menu-command) echo none ;;
         stock-chamber-camera) echo none ;;
         reporting-photos) echo none ;;
-        memory-management|cartographer-bridge|cartographer-preparation|cartographer-registration) echo code ;;
+        memory-management|cartographer-bridge|cartographer-preparation|cartographer-registration|prtouch-adaptive-mesh) echo code ;;
         cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
             ;;

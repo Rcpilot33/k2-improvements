@@ -73,6 +73,45 @@ def expand_mesh(commands, ctx):
 
 
 class NativeZReferenceTests(unittest.TestCase):
+    def test_adaptive_macros_allow_kamp_margin_and_persistent_toggle(self):
+        path = (HERE.parents[2] / "installer/extras/prtouch-adaptive-mesh"
+                / "prtouch_adaptive_mesh.cfg")
+        ctx = context()
+        ctx["printer"]["gcode_macro _KAMP_Settings"] = {"purge_margin": 9}
+        self.assertEqual(render(macro_body(path, "_PRTOUCH_ADAPTIVE_MESH"), ctx),
+                         ["K2_PRTOUCH_ADAPTIVE MARGIN=10.5"])
+        for current, target in ((True, "SAVED"), (False, "ADAPTIVE")):
+            ctx["printer"]["k2_prtouch_mesh"] = {"adaptive": current}
+            self.assertEqual(render(macro_body(path, "PR_TOUCH_MESH_TOGGLE"), ctx),
+                             ["K2_PRTOUCH_MESH_MODE MODE=" + target])
+        self.assertEqual(render(macro_body(path, "PR_TOUCH_MESH_MODE"), ctx),
+                         ["K2_PRTOUCH_MESH_MODE MODE=STATUS"])
+
+    def test_adaptive_plus_finishes_tilt_then_homes_z_before_probing(self):
+        ctx = context(existing_mesh=True)
+        ctx["printer"]["k2_prtouch_mesh"] = {"adaptive": True}
+        ctx["printer"]["gcode_macro _START_PRINT_VARS"]["bed_mesh_soak"] = 5
+        body = macro_body(HERE / "start_print.cfg", "START_PRINT")
+        cmds = render(body, ctx)
+        mesh = cmds.index("_PRTOUCH_ADAPTIVE_MESH")
+        tilt = cmds.index("Z_TILT_ADJUST")
+        self.assertEqual(cmds[:tilt].count("G4 P60000"), 5)
+        self.assertIn("BOX_NOZZLE_CLEAN", cmds[tilt:mesh])
+        self.assertEqual(cmds[mesh-2:mesh], ["G28 Z", "BED_MESH_CLEAR"])
+        self.assertIn("K2_PRTOUCH_GLOBAL_Z_APPLY SURFACE=high_temp", cmds[mesh:])
+        self.assertFalse(any(c.startswith(("BED_MESH_PROFILE", "MESH_IF_NEEDED", "SAVE_CONFIG"))
+                             for c in cmds))
+        ctx["params"]["SOAK_TIME"] = "0"
+        self.assertNotIn("G4 P60000", render(body, ctx))
+
+    def test_saved_mode_and_cartographer_match_existing_workflows(self):
+        body = macro_body(HERE / "start_print.cfg", "START_PRINT")
+        for carto in (True, False):
+            ctx = context(existing_mesh=True, cartographer=carto)
+            original = render(body, ctx)
+            ctx["printer"]["k2_prtouch_mesh"] = {"adaptive": carto}
+            self.assertEqual(render(body, ctx), original)
+
     def start_commands(self, **options):
         ctx = context(**options)
         return expand_mesh(render(macro_body(HERE / "start_print.cfg", "START_PRINT"),
@@ -189,6 +228,21 @@ class ProStockProfileTests(unittest.TestCase):
             "toolhead": {"homed_axes": axes, "axis_maximum": [302, 302, 303, 0]},
         })
         return ctx
+
+    def test_adaptive_pro_use_final_z_without_tilt(self):
+        path = HERE / "start_print_pro.cfg"
+        for prepared in (0, 1):
+            ctx = self.pro_context(True, prepared, "xyz")
+            printer = ctx["printer"]
+            printer["k2_prtouch_mesh"] = {"adaptive": True}
+            commands = render(macro_body(path, "_K2_PRO_STOCK_START_PRINT"), ctx)
+            mesh = commands.index("_PRTOUCH_ADAPTIVE_MESH")
+            self.assertEqual(commands[mesh-1], "_K2_PRO_FINAL_Z_HOME")
+            self.assertEqual(render(macro_body(path, "_K2_PRO_FINAL_Z_HOME"), ctx)[-2:],
+                             ["G28 Z", "BED_MESH_CLEAR"])
+            self.assertFalse(any(c.startswith(("Z_TILT_ADJUST", "_CREATE_MESH",
+                                               "BED_MESH_PROFILE", "SAVE_CONFIG"))
+                                 for c in commands))
 
     def test_stock_preparation_and_chute_handoff(self):
         pro = HERE / "start_print_pro.cfg"

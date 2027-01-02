@@ -92,6 +92,39 @@ migration_is_complete() {
                 self.assertEqual(output, ["a|macros|first", "b|macros|second|detail"])
                 self.assertEqual(calls, ["installed:macros"])
 
+    def test_adaptive_mesh_only_repairs_opted_in_stock_printers(self):
+        name = "prtouch-adaptive-mesh"
+        catalog = [f"{name}-v1|{name}|is_prtouch_adaptive_mesh|reason"]
+        for model in ("F008", "F012", "F021", "unknown"):
+            script = f"K2_PRINTER_MODEL={model}; has_cartographer_configuration() {{ return 1; }}; migration_pending_components"
+            wanted = [name] if model in ("F008", "F012") else []
+            self.assertEqual(self.run_scan(catalog, script=script)[0], [])
+            for state in ("installed", "present", "snapshot"):
+                flags = {state: (name,)}
+                self.assertEqual(self.run_scan(catalog, script=script, **flags)[0], wanted)
+                self.assertEqual(self.run_scan(catalog, script=script, completed=(name + "-v1",), **flags)[0], [])
+                carto = script.replace("return 1", "return 0")
+                self.assertEqual(self.run_scan(catalog, script=carto, **flags)[0], [])
+
+    def test_mesh_update_requires_runtime_verification_before_acknowledging(self):
+        component = "prtouch-adaptive-mesh"
+        script = """
+K2_PRINTER_MODEL=F008
+INSTALLER_DIR=/fixture
+has_cartographer_configuration() { return 1; }
+python3() { test "$2" = --prtouch-mesh && test "$ready" = yes; }
+ready=no
+migration_mark_component_current prtouch-adaptive-mesh && exit 5
+migration_pending_components
+ready=yes
+migration_mark_component_current prtouch-adaptive-mesh
+migration_pending_components
+cat "$MIGRATION_COMPLETED"
+"""
+        output, _ = self.run_scan([f"{component}-v1|{component}|check|reason"],
+                                  installed=(component,), script=script)
+        self.assertEqual(output, [component, component + "-v1"])
+
     def test_pro_updates_are_offered_once_to_existing_installs(self):
         script = '''
 . "${UPDATE_SCRIPT%/menus/update.sh}/migrations/catalog.sh"

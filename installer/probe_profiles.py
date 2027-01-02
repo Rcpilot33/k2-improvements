@@ -21,14 +21,22 @@ OVERRIDES = CUSTOM + 'overrides.cfg'
 KAMP = CUSTOM + 'kamp_settings.cfg'
 SLICERS = CUSTOM + 'plate-workflow-slicers.json'
 GLOBAL = CUSTOM + 'prtouch_global_z.json'
+MESH_MODE = CUSTOM + 'prtouch_mesh_mode.json'
+MESH_CONFIG = CUSTOM + 'prtouch_adaptive_mesh.cfg'
+MESH_HELPER = EXTRAS + 'k2_prtouch_mesh.py'
+# Only this reviewed pair of START_PRINT versions can use the wrapper upgrade.
+PRE_ADAPTIVE_START = '574deaa8e2e649800c1fc81cdcf4ca3908757aae579c38ecffadee18039eaa07'
+ADAPTIVE_START = '79fb6e29ab985f6faa52da2fbfb3846a576e23f1c79b483a139e45f4c165bd4c'
 STOCK_LINKS = {
+    MESH_CONFIG: 'installer/extras/prtouch-adaptive-mesh/',
+    MESH_HELPER: 'installer/extras/prtouch-adaptive-mesh/',
     CUSTOM + 'global_prtouch_offsets.cfg': 'installer/extras/global-prtouch-offsets/',
     EXTRAS + 'k2_prtouch_global_z.py': 'installer/extras/global-prtouch-offsets/',
     CUSTOM + 'prtouch_touchscreen.cfg': 'features/prtouch-touchscreen/',
     EXTRAS + 'k2_prtouch_touchscreen.py': 'features/prtouch-touchscreen/',
     CUSTOM + 'plate_aware_mesh.cfg': 'installer/extras/plate-aware-mesh/',
 }
-SETTINGS = (PRINTER, OVERRIDES, KAMP, SLICERS, GLOBAL, MAIN, CUSTOM + 'cartographer.cfg')
+SETTINGS = (PRINTER, OVERRIDES, KAMP, SLICERS, GLOBAL, MESH_MODE, MAIN, CUSTOM + 'cartographer.cfg')
 MARKER = '#*# <---------------------- SAVE_CONFIG'
 
 
@@ -143,6 +151,9 @@ def load(root, setup, version, device):
     profile = decode(path.read_bytes())
     require((profile['setup'], profile['firmware'], profile['device']) == (setup, version, device),
             'Saved profile is for another printer or firmware. Use a fresh setup or review the backup.')
+    # Older archives predate this opt-in extra. Keep their files on disk intact.
+    for name in (MESH_CONFIG, MESH_HELPER, MESH_MODE):
+        profile['files'].setdefault(name, None)
     return profile
 
 
@@ -195,7 +206,7 @@ def finish_first_install(root, profile):
     require('[include cartographer.cfg]' in text.splitlines() and '[prtouch_v3]' not in body,
             'Complete the Cartographer installation first')
     changes = {}
-    for name in (*STOCK_LINKS, GLOBAL, SLICERS):
+    for name in (*STOCK_LINKS, GLOBAL, MESH_MODE, SLICERS):
         current = snapshot(root / name)
         if current is not None:
             require(current == files[name], 'Stock option changed since backup: ' + name)
@@ -206,7 +217,7 @@ def finish_first_install(root, profile):
     shared = shared_calibration(saved)
     if shared != saved:
         changes[PRINTER] = regular((body + shared).encode(), config['mode'])
-    for name in (MAIN, PRINTER, *STOCK_LINKS, GLOBAL, SLICERS):
+    for name in (MAIN, PRINTER, *STOCK_LINKS, GLOBAL, MESH_MODE, SLICERS):
         if name in changes:
             replace(root / name, changes[name])
 
@@ -229,7 +240,7 @@ def restore_stock(root, changes, profile):
     require(stock_hardware(files[PRINTER]) == stock_hardware(changes[PRINTER][1]),
             'Stock printer.cfg hardware settings changed. Review before restoring.')
     set_change(root, changes, PRINTER, files[PRINTER])
-    for name in (OVERRIDES, KAMP, SLICERS, GLOBAL):
+    for name in (OVERRIDES, KAMP, SLICERS, GLOBAL, MESH_MODE):
         set_change(root, changes, name, files[name])
     main = raw(changes[MAIN][1]).decode()
     for name, folder in STOCK_LINKS.items():
@@ -246,11 +257,34 @@ def restore_stock(root, changes, profile):
     set_change(root, changes, MAIN, regular(main.encode(), files[MAIN]['mode']))
 
 
+def checked_start_print(profile):
+    """Upgrade only the managed pre-adaptive macro, preserving its plate wrapper."""
+    live = copied_sources(profile['changes'])
+    saved = profile['sources']
+    if live == saved:
+        return None
+    name = SAFE + 'start_print.cfg'
+    require(live.get(name) == ADAPTIVE_START and saved == {**live, name: PRE_ADAPTIVE_START},
+            'Installer files changed. Review the saved START_PRINT or camera setup before restoring.')
+    old = profile['changes'][CUSTOM + 'start_print.cfg'][0]
+    data = raw(old)
+    block = re.compile(rb'(?ms)^  # === BEGIN surface-selection wrapper ===\n.*?'
+                       rb'^  # === END surface-selection wrapper ===\n\n')
+    match = block.search(data)
+    require(hashlib.sha256(block.sub(b'', data, count=1)).hexdigest() == PRE_ADAPTIVE_START,
+            'Review the saved START_PRINT before restoring.')
+    updated = (REPO / name).read_bytes()
+    if match:
+        anchor = re.search(rb'(?m)^  STATUS_MSG .*MSG="Preheating', updated)
+        require(anchor, 'Missing START_PRINT preheat step')
+        updated = updated[:anchor.start()] + match.group() + updated[anchor.start():]
+    return regular(updated, old['mode'])
+
+
 def restore_cartographer(root, profile, store):
     # Only reverse a known conversion. Never replay unrelated system files or
     # roll back settings outside the verified conversion's write set.
-    require(copied_sources(profile['changes']) == profile['sources'],
-            'Installer files changed. Review the saved START_PRINT or camera setup before restoring.')
+    updated_start = checked_start_print(profile)
     changes = {}
     for name, (carto, stock) in profile['changes'].items():
         live = snapshot(store.path(name))
@@ -265,6 +299,8 @@ def restore_cartographer(root, profile, store):
             if carto and 'link' in carto and carto['link'].startswith(CHECKOUT + '/'):
                 source = Path(os.path.normpath(carto['link'])).relative_to(CHECKOUT)
                 require((REPO / source).is_file(), 'Missing source: ' + name)
+        if name == CUSTOM + 'start_print.cfg' and updated_start:
+            carto = updated_start
         set_change(root, changes, name, carto)
     for name in SETTINGS + tuple(STOCK_LINKS):
         set_change(root, changes, name, profile['files'][name])

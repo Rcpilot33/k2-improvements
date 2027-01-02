@@ -160,12 +160,13 @@ class Store:
         setup = phase.split()[0]
         require(setup in ('stock-probe', 'cartographer'), 'File changes incomplete')
         # This file can keep removed extras eligible for future migrations.
-        # Only retire the three outgoing choices after verification succeeds.
+        # Retire outgoing choices only after verification succeeds.
         previous = self.root / STATE / 'updater/installed-before-update'
         if previous.exists():
             require(not previous.is_symlink(), 'Unexpected linked update snapshot')
             removed = ({b'cartographer', b'cartographer-plate-workflow', b'global-touch-offsets'}
-                       if setup == 'stock-probe' else {b'global-prtouch-offsets', b'plate-aware-mesh'})
+                       if setup == 'stock-probe' else {b'global-prtouch-offsets', b'plate-aware-mesh',
+                                                     b'prtouch-adaptive-mesh'})
             original = previous.read_bytes()
             filtered = b''.join(line for line in original.splitlines(True) if line.strip() not in removed)
             if filtered != original:

@@ -20,6 +20,20 @@ SPEC.loader.exec_module(runtime)
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_adaptive_upgrade_requires_active_probe_scanner_and_mode(self):
+        status = {"probe": {}, "k2_prtouch_mesh": {"mode": "SAVED"}}
+        def request(path):
+            return {"status": status}
+        with self.assertRaisesRegex(ValueError, "scanner"):
+            runtime.verify_prtouch_mesh(request)
+        status["prime_tower"] = {}
+        runtime.verify_prtouch_mesh(request)
+        status["k2_prtouch_mesh"]["mode"] = "ADAPTIVE"
+        runtime.verify_prtouch_mesh(request)
+        del status["k2_prtouch_mesh"]
+        with self.assertRaisesRegex(ValueError, "PR Touch"):
+            runtime.verify_prtouch_mesh(request)
+
     def test_only_accepts_registered_macros_and_updaters_for_selected_setup(self):
         api = {"/printer/info": {"state": "ready"},
                "/printer/gcode/help": dict.fromkeys(("start_print", "bed_assist")),
@@ -688,7 +702,7 @@ migration_offer_on_startup
         self.assertIn("option=material-z-offsets", self.snapshot.read_text())
 
     def test_probe_specific_options_on_first_review_backup_and_existing_snapshot(self):
-        stock = {"global-prtouch-offsets", "plate-aware-mesh"}
+        stock = {"global-prtouch-offsets", "plate-aware-mesh", "prtouch-adaptive-mesh"}
         carto = {"global-touch-offsets", "cartographer-plate-workflow"}
         detected = stock | carto | {"material-z-offsets"}
         for setup, choice, model, label, allowed in (
@@ -736,6 +750,8 @@ ota_review
         native.write_bytes(b"#*# SAVE_CONFIG\n#*# z_offset = 0.025\n")
         overrides = custom / "overrides.cfg"
         table = custom / "prtouch_global_z.json"
+        mode = custom / "prtouch_mesh_mode.json"
+        mode.write_bytes(b'{"mode":"SAVED"}')
         overrides.write_bytes(b"variable_offset_PETG: 0.012\n")
         table.write_bytes(b'{"version":1,"offsets":{"default":0.0}}\n')
         archive = self.state / "settings-stock-probe.zip"
@@ -765,9 +781,11 @@ migration_offer_on_startup
         self.assertEqual(run("ota_save_before_update", "y\n", fw="1.1.5.5").returncode, 0)
         with zipfile.ZipFile(archive) as z:
             self.assertIn(b"option=global-prtouch-offsets", z.read("verified-setup"))
+            self.assertEqual(z.read(mode.name), mode.read_bytes())
             self.assertNotIn("printer.cfg", z.namelist())
         original = archive.read_bytes()
         table.unlink()
+        mode.unlink()
         overrides.write_bytes(b"variable_offset_PETG: 0.0\n")
         self.assertNotEqual(run("ota_review", activity="printing").returncode, 0)
         self.assertFalse(table.exists())
@@ -779,8 +797,9 @@ migration_offer_on_startup
         self.assertFalse(table.exists())
         self.assertNotEqual(run("ota_review", "y\n\n").returncode, 0)
         self.assertEqual(overrides.read_bytes(), b"variable_offset_PETG: 0.012\n")
-        completed = run("ota_review", "y\n")
+        completed = run("ota_review", "y\ny\n")
         self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(mode.read_bytes(), b'{"mode":"SAVED"}')
         self.assertEqual(table.read_bytes(), b'{"version":1,"offsets":{"default":0.0}}\n')
         self.assertEqual(native.read_bytes(), b"#*# SAVE_CONFIG\n#*# z_offset = 0.025\n")
         self.assertEqual(archive.read_bytes(), original)

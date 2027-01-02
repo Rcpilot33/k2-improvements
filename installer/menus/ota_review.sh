@@ -1,7 +1,7 @@
 #!/bin/sh
 # The OTA baseline is independent of the pre-git-pull migration snapshot.
 OTA_SNAPSHOT="$MIGRATION_STATE_DIR/verified-setup"
-OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer memory-diagnostics secure-auth'
+OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh prtouch-adaptive-mesh nozzle-camera 3do-camera nozzle-usb-cartographer memory-diagnostics secure-auth'
 
 ota_baseline_firmware() { sed -n 's/^firmware=//p' "$OTA_SNAPSHOT" 2>/dev/null; }
 
@@ -198,7 +198,7 @@ ota_detect_options() {
 # Use the selected setup even when a firmware upgrade has erased its files.
 ota_filter_setup_options() {
     awk -v setup="$1" '
-        setup == "cartographer" && ($0 == "global-prtouch-offsets" || $0 == "plate-aware-mesh") { next }
+        setup == "cartographer" && ($0 == "global-prtouch-offsets" || $0 == "plate-aware-mesh" || $0 == "prtouch-adaptive-mesh") { next }
         setup == "stock-probe" && ($0 == "global-touch-offsets" || $0 == "cartographer-plate-workflow") { next }
         NF && !seen[$0]++
     '

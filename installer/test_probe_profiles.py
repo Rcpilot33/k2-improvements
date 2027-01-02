@@ -1,4 +1,5 @@
 """Rehearse complete profile switches with synthetic stock firmware."""
+import hashlib
 import subprocess
 import sys
 import unittest
@@ -116,6 +117,27 @@ class ProfileTests(unittest.TestCase):
         self.switch(profiles.CARTO, 'RESTORE PR TOUCH')
         self.assertEqual(self.plan.text(p.PRINTER), stock)
 
+    def test_verified_previous_start_updates_only_the_managed_body(self):
+        name = p.SAFE + 'start_print.cfg'
+        key = p.CUSTOM + 'start_print.cfg'
+        original = b'old managed macro\n'
+        digest = hashlib.sha256(original).hexdigest()
+        wrapper = (b'  # === BEGIN surface-selection wrapper ===\n'
+                   b'  CARTOGRAPHER_SCAN_MODEL LOAD={SURFACE}\n'
+                   b'  # === END surface-selection wrapper ===\n\n')
+        changes = {key: [p.regular(wrapper + original), None]}
+        profile = dict(changes=changes, sources={name: digest})
+        with patch.object(profiles, 'PRE_ADAPTIVE_START', digest):
+            current = profiles.raw(profiles.checked_start_print(profile))
+            self.assertEqual(current.count(wrapper), 1)
+            self.assertEqual(current.replace(wrapper, b''), (p.REPO / name).read_bytes())
+            changes[key][0] = p.regular(wrapper + original + b'custom change\n')
+            with self.assertRaisesRegex(ValueError, 'Review the saved START_PRINT'):
+                profiles.checked_start_print(profile)
+            profile['sources']['camera'] = 'changed'
+            with self.assertRaisesRegex(ValueError, 'Installer files changed'):
+                profiles.checked_start_print(profile)
+
     def test_changed_installer_sources_stop_before_overwriting_the_printer(self):
         self.to_stock()
         with patch.object(profiles, 'copied_sources', return_value={'start_print.cfg': 'different'}):
@@ -136,6 +158,30 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(self.plan.text(p.PRINTER), stock)
         with self.assertRaisesRegex(ValueError, 'power cycle'):
             app.check_pending(self.store, fixtures.VERSION, 'second', fixtures.INFO, profiles.STOCK)
+
+    def test_legacy_carto_profile_round_trip_preserves_stock_mesh_mode(self):
+        self.to_stock()
+        old = profiles.load(self.root, profiles.CARTO, fixtures.VERSION, 'printer')
+        names = (profiles.MESH_CONFIG, profiles.MESH_HELPER, profiles.MESH_MODE)
+        for name in names:
+            old['files'].pop(name)
+        profiles.save(self.root, old)
+        original = profiles.path_for(self.root, profiles.CARTO).read_bytes()
+        for name in names[:2]:
+            self.link(name, profiles.STOCK_LINKS[name] + name.split('/')[-1])
+        self.put(profiles.MAIN, self.plan.text(profiles.MAIN) + '[include prtouch_adaptive_mesh.cfg]\n')
+        self.put(profiles.MESH_MODE, '{"mode":"SAVED"}')
+        before = {name: p.snapshot(self.root / name) for name in names}
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.finish(profiles.CARTO)
+        self.assertEqual(profiles.path_for(self.root, profiles.CARTO).read_bytes(), original)
+        for name in names:
+            self.assertIsNone(p.snapshot(self.root / name))
+        self.assertNotIn('prtouch_adaptive_mesh.cfg', self.plan.text(profiles.MAIN))
+        self.switch(profiles.CARTO, 'RESTORE PR TOUCH')
+        self.finish(profiles.STOCK)
+        self.assertEqual(before, {name: p.snapshot(self.root / name) for name in names})
+        self.assertEqual(self.plan.text(profiles.MAIN).count('[include prtouch_adaptive_mesh.cfg]'), 1)
 
     def test_stock_extras_do_not_carry_to_cartographer(self):
         self.to_stock()

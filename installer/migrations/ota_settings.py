@@ -9,7 +9,7 @@ import tempfile
 import zipfile
 
 
-FILES = ("overrides.cfg", "cartographer.cfg", "prtouch_global_z.json",
+FILES = ("overrides.cfg", "cartographer.cfg", "prtouch_global_z.json", "prtouch_mesh_mode.json",
          "plate-workflow-slicers.json", "kamp_settings.cfg")
 
 

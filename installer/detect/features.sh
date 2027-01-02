@@ -215,6 +215,20 @@ is_axis_twist_removed() {
     _axis_twist_removal_check --verify-only
 }
 is_stock_probe() { ! is_cartographer; }
+is_prtouch_adaptive_mesh() {
+    local custom="$PRINTER_CFG_DIR/custom" extras="${KLIPPER_DIR:-/usr/share/klipper}/klippy/extras"
+    local src="$INSTALLER_DIR/installer/extras/prtouch-adaptive-mesh"
+    case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+    ! has_cartographer_configuration &&
+    cmp -s "$src/k2_prtouch_mesh.py" "$extras/k2_prtouch_mesh.py" &&
+    cmp -s "$src/prtouch_adaptive_mesh.cfg" "$custom/prtouch_adaptive_mesh.cfg" &&
+    cmp -s "$INSTALLER_DIR/features/prime_tower/prime_tower.py" "$extras/prime_tower.py" &&
+    grep -Fxq '[prime_tower]' "$custom/prime_tower.cfg" &&
+    grep -Fxq '[include prime_tower.cfg]' "$custom/main.cfg" &&
+    grep -Fxq '[include prtouch_adaptive_mesh.cfg]' "$custom/main.cfg" &&
+    grep -q '_PRTOUCH_ADAPTIVE_MESH' "$custom/start_print.cfg" &&
+    { [ "$K2_PRINTER_MODEL" = F008 ] || grep -q '_PRTOUCH_ADAPTIVE_MESH' "$custom/start_print_pro.cfg"; }
+}
 is_plate_aware_mesh() {
     local custom="$PRINTER_CFG_DIR/custom"
     local cfg="$custom/plate_aware_mesh.cfg"
