@@ -358,12 +358,16 @@ def launcher_image(slot='B', build=CUSTOM):
     launcher.identify(fingerprints, root, build == DUAL)
     require(os.access('/bin/sleep', os.X_OK) and os.access('/usr/bin/python3', os.X_OK),
             'Probe launcher runtime unavailable.')
+    return render_launcher(slot, build, digest(usb / 'serial'), fingerprints[launcher.CONFIG])
+
+
+def render_launcher(slot, build, serial_hash, config_hash):
+    root = str(writer.SLOTS[slot][1])
     template = Path(launcher.__file__).read_text()
     template = template.replace("CUSTOM_ROOT = '7'", "CUSTOM_ROOT = '%s'" % root)
     if build == DUAL:
         template = template.replace('DUAL = False', 'DUAL = True')
-    return template.replace('@SERIAL@', digest(usb / 'serial')).replace(
-        '@CONFIG@', fingerprints[launcher.CONFIG]).encode()
+    return template.replace('@SERIAL@', serial_hash).replace('@CONFIG@', config_hash).encode()
 
 
 def check_launcher(slot='B', build=CUSTOM):

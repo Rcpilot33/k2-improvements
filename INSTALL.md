@@ -213,7 +213,7 @@ unavailable.
 | Keep stock PR Touch | **Install or change setup → Stock probe** | Installs the supported core stack without Cartographer. |
 | Install Cartographer | **Install or change setup → Cartographer setup** | Installs Cartographer and offers the required mount-offset picker. |
 | Convert an installed stock setup | **Install or change setup → Convert stock setup to Cartographer** | Retains and skips compatible components already installed by the stock path. |
-| Return to the original probe | [Install or change setup → Return to stock PR Touch](#return-to-stock-pr-touch) | Experimental, K2 Plus stock kernel only. |
+| Return to the original probe | [Install or change setup → Return to stock PR Touch](#return-to-stock-pr-touch) | Experimental, K2 Plus stock or dual-slot custom kernel. |
 | Install an optional feature | **Optional extras** | Shows its current state and runs only that installer. |
 | Repair a core component | **Maintenance and recovery → Core component installer** | Opens the advanced individual-component menu. |
 
@@ -229,8 +229,10 @@ reports installed, skipped, and failed steps.
 ### Return to stock PR Touch
 
 **Experimental. Hardware testing is pending.** This separate, supervised
-operation is for the K2 Plus (F008) running its matching stock kernel on
-1.1.8.0 or 1.1.8.2 with a verified Cartographer V4 6.2.0 USB bridge setup.
+operation is for the K2 Plus (F008) on 1.1.8.0 or 1.1.8.2 with a verified
+Cartographer V4 6.2.0 setup. Run the matching stock kernel (USB bridge)
+or the dual-slot custom kernel (native USB) with the same slot selected for
+next boot. One-time boots and legacy custom builds are unsupported.
 It leaves both firmware slots and the next boot selection alone. Fresh stock
 installs still use **Stock probe**. Existing users get the menu entry through
 **Update installer**. Updating alone never changes the probe.
@@ -258,7 +260,7 @@ installs still use **Stock probe**. Existing users get the menu entry through
    homing guard and installed components. The installer refreshes the stock
    OTA baseline after these checks. Supervise the first homing and a fresh
    full-bed mesh. Check the result and calibrate the first layer before
-   resuming normal printing. Keep the stock kernel selected for this test.
+   resuming normal printing. Keep the same kernel selected throughout.
 
 If interrupted, reopen the installer. **0** leaves recovery pending.
 **2** offers rollback before the new baseline is committed. Confirm cold
@@ -276,9 +278,13 @@ Both stages log to `/mnt/UDISK/printer_data/logs/k2-installer.log`.
 
 ### Switch back to a saved probe setup
 
-On the supported K2 Plus stock kernels above, confirming a conversion
+On either supported K2 Plus kernel above, confirming a conversion
 automatically saves and verifies the outgoing setup before changes begin.
-The first **Convert stock setup to Cartographer** installation also backs
+The running kernel determines the USB route even if the saved profile came
+from the other kernel. Native USB requires a matching launcher already
+installed for this slot and the saved scanner configuration. If missing or
+mismatched, switch to stock before starting the restore. A first
+**Convert stock setup to Cartographer** installation requires stock and backs
 up a verified stock setup. With no saved Cartographer profile, follow
 the normal installation and calibration steps.
 

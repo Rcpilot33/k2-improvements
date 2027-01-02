@@ -133,8 +133,8 @@ the [complete installation guide](./INSTALL.md).
 | Keep stock PR Touch | **Install or change setup → Stock probe** |
 | Install Cartographer directly | **Install or change setup → Cartographer setup** |
 | Add Cartographer later | **Install or change setup → Convert stock setup to Cartographer** |
-| Return a managed K2 Plus to its original probe | [Install or change setup → Return to stock PR Touch](./INSTALL.md#return-to-stock-pr-touch) (experimental, stock kernel only) |
-| Switch back to a saved probe setup | [Restore a Cartographer or PR Touch profile](./INSTALL.md#switch-back-to-a-saved-probe-setup) (experimental, K2 Plus stock kernel only) |
+| Return a managed K2 Plus to its original probe | [Install or change setup → Return to stock PR Touch](./INSTALL.md#return-to-stock-pr-touch) (experimental, stock or dual-slot custom kernel) |
+| Switch back to a saved probe setup | [Restore a Cartographer or PR Touch profile](./INSTALL.md#switch-back-to-a-saved-probe-setup) (experimental, K2 Plus stock or dual-slot custom kernel) |
 | Add one optional feature | **Optional extras** |
 | Repair one core component | **Maintenance and recovery → Core component installer** |
 | Check or switch K2 Plus boot slots, or install the optional custom kernel | [Maintenance and recovery → Kernel and firmware](./INSTALL.md#k2-plus-kernel-and-firmware) |

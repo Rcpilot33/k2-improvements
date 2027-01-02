@@ -36,6 +36,62 @@ class ProfileTests(unittest.TestCase):
         self.switch(profiles.CARTO, 'RETURN PR TOUCH')
         self.finish(profiles.STOCK)
 
+    def test_cross_kernel_restore_and_return_preserve_launcher_and_backups(self):
+        self.to_stock()
+        k = app.kernel
+        cfg = p.CUSTOM + 'cartographer.cfg'
+        saved = profiles.load(self.root, profiles.CARTO, fixtures.VERSION, 'printer')
+        fingerprint = hashlib.sha256(profiles.raw(saved['files'][cfg])).hexdigest()
+        for slot in ('B', 'A'):
+            info = (slot, slot, k.DUAL)
+            route = k.DUAL_ROUTES[slot]
+            data = k.render_launcher(slot, k.DUAL, '1' * 64, fingerprint)
+            path = self.root / route.relative_to('/')
+            path.write_bytes(data)
+            path.chmod(0o755)
+            with patch.object(k, 'check_pr_touch'), patch.object(k.launcher, 'identify'), \
+                    patch.object(k, 'guard', return_value='idle') as guard, \
+                    patch.object(k, 'digest', side_effect=lambda file: k.STOCK_PAIRS[fixtures.VERSION][1]
+                                 if str(file).startswith('/dev/') else hashlib.sha256(file.read_bytes()).hexdigest()), \
+                    patch('builtins.input', side_effect=['RESTORE CARTOGRAPHER', 'RESTORE PR TOUCH']):
+                app.prepare(self.root, self.store, info, fixtures.VERSION, 'first', profiles.STOCK)
+                self.assertEqual(p.snapshot(self.root / p.PROBE_LINK), dict(link=str(route)))
+                with self.assertRaisesRegex(ValueError, 'kernel changed'):
+                    app.check_pending(self.store, fixtures.VERSION, 'second', (slot, slot, k.STOCK), profiles.CARTO)
+                app.check_pending(self.store, fixtures.VERSION, 'second', info, profiles.CARTO)
+                guard.assert_called_with(info, route)
+                self.finish(profiles.CARTO)
+                app.prepare(self.root, self.store, info, fixtures.VERSION, 'second', profiles.CARTO)
+                guard.assert_called_with(info, route)
+                self.assertIsNone(p.snapshot(self.root / p.PROBE_LINK))
+                self.assertEqual(path.read_bytes(), data)
+                self.finish(profiles.STOCK)
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.assertEqual(p.snapshot(self.root / p.PROBE_LINK), dict(link=str(k.BRIDGE)))
+        self.store.rollback('third')
+        self.assertIsNone(p.snapshot(self.root / p.PROBE_LINK))
+
+    def test_missing_wrong_and_modified_native_launchers_refused_before_staging(self):
+        self.to_stock()
+        k = app.kernel
+        info = ('B', 'B', k.DUAL)
+        saved = profiles.load(self.root, profiles.CARTO, fixtures.VERSION, 'printer')
+        path = self.root / k.DUAL_ROUTES['B'].relative_to('/')
+        with self.assertRaisesRegex(ValueError, 'Missing native'):
+            app.check_restore_route(self.root, info, saved)
+        cfg = hashlib.sha256(profiles.raw(saved['files'][p.CUSTOM + 'cartographer.cfg'])).hexdigest()
+        for data in (k.render_launcher('A', k.DUAL, '1' * 64, cfg),
+                     k.render_launcher('B', k.DUAL, '1' * 64, '2' * 64),
+                     k.render_launcher('B', k.DUAL, '1' * 64, cfg) + b'# edit'):
+            path.write_bytes(data)
+            path.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'does not match'):
+                app.check_restore_route(self.root, info, saved)
+        saved['changes'][p.PROBE_LINK][0] = dict(link='/tmp/unmanaged')
+        with self.assertRaisesRegex(ValueError, 'Unrecognized saved'):
+            app.check_restore_route(self.root, fixtures.INFO, saved)
+        self.assertFalse(self.store.pending.exists())
+
     def test_round_trip_full_save_config_material_offsets_and_shared_settings(self):
         self.put(profiles.KAMP, 'carto purge')
         self.put(profiles.SLICERS, '{"slicers":"orca"}')

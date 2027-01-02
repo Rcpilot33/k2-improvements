@@ -206,10 +206,27 @@ class Conversion(unittest.TestCase):
                 plan.printer_config(bad, TEMPLATE)
         self.assertFalse(self.store.pending.exists())
 
-    def test_custom_kernel_and_wrong_next_boot_refused(self):
-        for info in (('B', 'B', app.kernel.DUAL), ('A', 'B', INFO[2]), ('B', 'B', 'unknown')):
+    def test_conversion_requires_matching_permanent_boot_and_supported_build(self):
+        for info in (('B', 'B', app.kernel.CUSTOM), ('A', 'B', INFO[2]), ('B', 'B', 'unknown'),
+                     ('A', 'A', app.kernel.STOCK_182), ('B', 'A', app.kernel.DUAL)):
             with patch.object(app.kernel, 'state', return_value=info), self.assertRaises(ValueError):
-                app.stock_kernel(VERSION)
+                app.conversion_kernel(VERSION)
+        for version, stock in app.kernel.STOCK_NOTES.items():
+            for slot in ('A', 'B'):
+                for build, release in ((stock, version), (app.kernel.DUAL, None)):
+                    info = (slot, slot, build)
+                    with patch.object(app.kernel, 'state', return_value=info), \
+                            patch.object(app.kernel, 'check_layout'), \
+                            patch.object(app.kernel, 'boot_info', return_value=('hash', (release, build))) as boot:
+                        self.assertEqual(app.conversion_kernel(version), info)
+                        if build == app.kernel.DUAL:
+                            with self.assertRaisesRegex(ValueError, 'first Cartographer'):
+                                app.conversion_kernel(version, first_install=True)
+                        else:
+                            self.assertEqual(app.conversion_kernel(version, first_install=True), info)
+                        boot.return_value = ('hash', (version, 'wrong'))
+                        with self.assertRaisesRegex(ValueError, 'image mismatch'):
+                            app.conversion_kernel(version)
 
     def test_cancel_and_changed_guard_do_not_stage(self):
         with patch.object(app.kernel, 'digest', return_value=app.kernel.STOCK_PAIRS[VERSION][1]), \

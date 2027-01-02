@@ -9,7 +9,7 @@ menu_install_paths() {
         printf '\n Current setup: %s\n\n' "$(c_cyan "$(detect_install_profile)")"
 
         if has_cartographer_configuration; then
-            ui_menu_item 1 'Return to stock PR Touch' "$(c_yellow 'EXPERIMENTAL - PLUS STOCK KERNEL')"
+            ui_menu_item 1 'Return to stock PR Touch' "$(c_yellow 'EXPERIMENTAL - K2 PLUS')"
             ui_menu_item 2 'Repair or complete Cartographer setup' "$(state_available)"
         else
             local profile
@@ -76,7 +76,7 @@ probe_conversion() {
 menu_return_to_stock() {
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || { warn 'Return to PR Touch requires a K2 Plus.'; return 1; }
     ui_heading 'RETURN TO STOCK PR TOUCH - EXPERIMENTAL'
-    printf 'Stock kernel only. Keep the printer cold, idle and unhomed with 3DO video off.\n'
+    printf 'Stock or dual-slot custom kernel. Keep the printer cold, idle and unhomed with 3DO video off.\n'
     printf 'Verify the current setup before changing the probe.\n'
     local missing
     missing=$(ota_scan cartographer "$(ota_setup_options cartographer)") || return 1

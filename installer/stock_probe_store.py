@@ -67,13 +67,16 @@ class Store:
                 parent == self.root / 'mnt/UDISK/opt/etc/init.d'), 'Unexpected linked directory: ' + name)
         return path
 
-    def create(self, changes, version, slot, boot, source='cartographer', probe=None, restored=False):
+    def create(self, changes, version, slot, boot, source='cartographer', probe=None, restored=False,
+               build=None):
         require(source in ('cartographer', 'stock-probe'), 'Unknown probe setup')
         require(not os.path.lexists(self.pending), 'Finish the pending conversion first')
         self.check(changes, 0)
         record = dict(changes=changes, version=version, slot=slot, boot=boot,
                       source=source, probe=probe, restored=restored,
                       baseline=snapshot(self.root / BASELINE))
+        if build is not None:
+            record['build'] = build
         data = json.dumps(record).encode()
         self.pending.parent.mkdir(parents=True, exist_ok=True)
         tmp = Path(tempfile.mkdtemp(dir=self.pending.parent, prefix='probe-backup-'))

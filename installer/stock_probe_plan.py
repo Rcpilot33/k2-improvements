@@ -17,6 +17,7 @@ PRINTER = CFG + 'printer.cfg'
 USB = 'installer/extras/nozzle-usb-cartographer/'
 SAFE = 'features/macros/start_print/'
 CARTO = 'features/cartographer/'
+PROBE_LINK = 'mnt/UDISK/bin/usb_bridge_new'
 SECTION = re.compile(r'^[ \t]*\[([^\]\r\n]+)\][ \t]*(?:[#;][^\n]*)?$', re.M)
 SAVE = re.compile(r'^#\*#\s*\[([^\]\r\n]+)\][^\n]*$', re.M)
 
@@ -238,7 +239,7 @@ class Plan:
             require(not any(os.path.lexists(self.root / f) for f in (init, boot, power + '.k2-factory'))
                     and 'k2-nozzle-usb' not in self.text(service), 'Unexpected nozzle USB startup dependency')
 
-    def build(self):
+    def build(self, route=CHECKOUT + '/' + CARTO + 'usb_bridge_new'):
         printer = self.text(PRINTER)
         header = re.search(r'(?m)^# Version: .+$', printer)
         require(header and printer.startswith('# F008\n'), 'Missing F008 firmware configuration header')
@@ -248,9 +249,11 @@ class Plan:
         restored = printer_config(printer, templates[0])
         self.restore_drivers()
         self.camera()
+        require(snapshot(self.root / PROBE_LINK) == dict(link=str(route)),
+                'Unexpected Cartographer service link')
+        self.change(PROBE_LINK)
         for path, source in (('etc/init.d/cartographer', 'cartographer.init'),
                              ('opt/etc/init.d/S50cartographer', 'cartographer.init'),
-                             ('mnt/UDISK/bin/usb_bridge_new', 'usb_bridge_new'),
                              ('mnt/UDISK/bin/cartographer.sh', 'cartographer.sh')):
             self.managed(path, CARTO + source)
             self.change(path)
