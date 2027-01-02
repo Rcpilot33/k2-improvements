@@ -156,6 +156,7 @@ case "$choice" in
 esac
 
 FRONT_TRAVEL=0
+KEEP_MESH_MAX=0
 case "$PROFILE" in
     jimmyv_*)
         FRONT_DEFAULT=n
@@ -187,6 +188,35 @@ case "$PROFILE" in
             n|N|no|NO) ;;
             *) echo 'ERROR: answer y or n; no settings changed' >&2; exit 1 ;;
         esac
+
+        # A mount change sets the front edge. Keep tighter user limits on
+        # the right and rear unless the operator explicitly resets them.
+        if [ -n "$CURRENT_MESH_MAX" ] && [ "$CURRENT_MESH_MAX" != "$JIMMYV_MESH_MAX" ]; then
+            echo "Current mesh_max: $CURRENT_MESH_MAX. JimmyV preset: $JIMMYV_MESH_MAX."
+            if awk -v current="$CURRENT_MESH_MAX" -v preset="$JIMMYV_MESH_MAX" -v center="$MESH_ZERO_REFERENCE" '
+                BEGIN {
+                    if (split(current, v, ",") != 2) exit 1
+                    split(preset, limit, ",")
+                    split(center, ref, ",")
+                    for (i = 1; i <= 2; i++) {
+                        if (v[i] !~ /^[ \t]*[0-9]+([.][0-9]+)?[ \t]*$/ ||
+                            v[i]+0 <= ref[i]+0 || v[i]+0 > limit[i]+0) exit 1
+                    }
+                }'; then
+                KEEP_MESH_MAX=1
+            else
+                echo "Current mesh_max cannot be carried over. Press Enter to cancel."
+            fi
+            printf 'Replace the current mesh_max with the preset? [y/N]: '
+            IFS= read -r RESET_MAX || exit 1
+            case "$RESET_MAX" in
+                y|Y|yes|YES) KEEP_MESH_MAX=0 ;;
+                ''|n|N|no|NO)
+                    if [ "$KEEP_MESH_MAX" = 0 ]; then echo "cancelled"; exit 0; fi
+                    echo "Keeping mesh_max: $CURRENT_MESH_MAX" ;;
+                *) echo 'ERROR: answer y or n; no settings changed' >&2; exit 1 ;;
+            esac
+        fi
         ;;
 esac
 
@@ -200,7 +230,7 @@ NEW_CFG="${OVERRIDES_CFG}.new"
 trap 'rm -f "$NEW_CFG"' EXIT HUP INT TERM
 
 awk -v profile="$PROFILE" -v front_travel="$FRONT_TRAVEL" -v stock_endstop="$STOCK_ENDSTOP" -v stock_min="$STOCK_MIN" \
-    -v jimmyv_mesh_max="$JIMMYV_MESH_MAX" \
+    -v jimmyv_mesh_max="$JIMMYV_MESH_MAX" -v keep_mesh_max="$KEEP_MESH_MAX" \
     -v custom_x="$CUSTOM_X" -v custom_y="$CUSTOM_Y" \
     -v custom_mesh_min="$CUSTOM_MESH_MIN" -v custom_mesh_max="$CUSTOM_MESH_MAX" \
     -v custom_stepper="$CUSTOM_STEPPER" '
@@ -212,21 +242,21 @@ function emit_values(section) {
     } else if (profile == "jimmyv_legacy" && section == "[bed_mesh]") {
         print "# cartographer-offset-setup: JimmyV legacy mount"
         print "mesh_min: 5, " 36 - front_travel
-        print "mesh_max: " jimmyv_mesh_max
+        if (!keep_mesh_max) print "mesh_max: " jimmyv_mesh_max
     } else if (profile == "jimmyv_final_12" && section == "[cartographer]") {
         print "# cartographer-offset-setup: JimmyV final mount without 3DO camera"
         print "y_offset: 12"
     } else if (profile == "jimmyv_final_12" && section == "[bed_mesh]") {
         print "# cartographer-offset-setup: JimmyV final mount without 3DO camera"
         print "mesh_min: 5, " 12 - front_travel
-        print "mesh_max: " jimmyv_mesh_max
+        if (!keep_mesh_max) print "mesh_max: " jimmyv_mesh_max
     } else if (profile == "jimmyv_final_17" && section == "[cartographer]") {
         print "# cartographer-offset-setup: JimmyV final mount with 3DO camera"
         print "y_offset: 17"
     } else if (profile == "jimmyv_final_17" && section == "[bed_mesh]") {
         print "# cartographer-offset-setup: JimmyV final mount with 3DO camera"
         print "mesh_min: 5, " 17 - front_travel
-        print "mesh_max: " jimmyv_mesh_max
+        if (!keep_mesh_max) print "mesh_max: " jimmyv_mesh_max
     } else if (profile ~ /^jimmyv_/ && front_travel > 0 && section == "[k2_cartographer_scan_guard]") {
         print "# cartographer-offset-setup: mesh-only front travel"
         print "mount_profile: " profile
@@ -250,6 +280,7 @@ function emit_values(section) {
     }
 }
 function is_managed_key(section, line) {
+    if (keep_mesh_max && section == "[bed_mesh]" && line ~ /^[ \t]*mesh_max[ \t]*:/) return 0
     if (section == "[cartographer]" && line ~ /^[ \t]*[xy]_offset[ \t]*:/) return 1
     if (section == "[bed_mesh]" && line ~ /^[ \t]*mesh_(min|max)[ \t]*:/) return 1
     if (section == "[stepper_y]" && line ~ /^[ \t]*position_(endstop|min)[ \t]*:/) return 1

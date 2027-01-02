@@ -104,6 +104,18 @@ the same key is not already present in `overrides.cfg`.
 
 ## Preservation and safety
 
+When selecting a JimmyV preset, the picker compares any existing `mesh_max`
+override with the printer's preset. Press Enter to keep tighter limits, or
+answer **y** to reset both axes to the preset. The new mount and front travel
+selection still determine `mesh_min`. For example, switching to the final 3DO
+mount with front travel enabled sets `mesh_min: 5, 11` and can retain
+`mesh_max: 340, 335` on the Plus.
+
+Both maximum coordinates must exceed the model's center coordinates and
+stay within the JimmyV preset. If the picker cannot carry over a value,
+Enter cancels without changing the file. The Stranula and Custom choices
+still use their own limits.
+
 ### Optional mesh-only front travel (hardware validation pending)
 
 JimmyV mounts use no Y-homing spacers. Each JimmyV preset offers a separate
