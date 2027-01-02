@@ -9,7 +9,8 @@ from pathlib import Path
 import re
 import zipfile
 
-from stock_probe_plan import (CHECKOUT, CUSTOM, EXTRAS, PRINTER, REPO, SAFE, SAVE, USB,
+from stock_probe_plan import (CARTO_UPDATER, CFG, CHECKOUT, CUSTOM, EXTRAS, MOONRAKER,
+                              PRINTER, REPO, SAFE, SAVE, USB, check_moonraker_base, remove_moonraker_updater,
                               overrides, regular, require, section, sections, shared_calibration,
                               snapshot, without_include)
 from stock_probe_store import BASELINE, STATE, replace
@@ -281,13 +282,53 @@ def checked_start_print(profile):
     return regular(updated, old['mode'])
 
 
+def restore_moonraker(live, carto, stock):
+    # The original conversion removed one registration. Other services can
+    # legitimately change the shared file while PR Touch is installed.
+    original = raw(carto).decode().replace('\r\n', '\n')
+    require(remove_moonraker_updater(original) == raw(stock).decode().replace('\r\n', '\n'),
+            'Unexpected Moonraker changes in the saved profile')
+    if live == stock:
+        return carto
+    text = raw(live).decode()
+    check_moonraker_base(text)
+    newline = '\r\n' if '\r\n' in text else '\n'
+    if not text.endswith('\n'):
+        text += newline
+    return regular((text + '[include ' + CARTO_UPDATER + ']' + newline).encode(), live['mode'])
+
+
+def describe_moonraker(live, stock):
+    """Explain a changed shared file without logging credentials or option values."""
+    if live == stock:
+        return
+    before, now = (raw(value).decode() for value in (stock, live))
+    if before == now:
+        change = 'permissions only'
+    elif before.splitlines() == now.splitlines():
+        change = 'line endings'
+    else:
+        change = 'contents'
+    print('Keeping current moonraker.conf (%s changed). Adding only the Cartographer updater.' % change)
+    for label, text in (('after original conversion', before), ('now', now)):
+        present = any(name.split() == ['include', 'filament-manager-api.cfg']
+                      for name, _ in sections(text.replace('\r\n', '\n')))
+        print('  FilamentDeck include %s: %s' % (label, 'present' if present else 'absent'))
+
+
 def restore_cartographer(root, profile, store):
     # Only reverse a known conversion. Never replay unrelated system files or
     # roll back settings outside the verified conversion's write set.
     updated_start = checked_start_print(profile)
+    require(MOONRAKER in profile['changes'] and CFG + CARTO_UPDATER in profile['changes'],
+            'Missing saved Moonraker registration')
     changes = {}
     for name, (carto, stock) in profile['changes'].items():
         live = snapshot(store.path(name))
+        if name == MOONRAKER:
+            # Keep the precise snapshot we merged against for recheck and rollback.
+            changes[name] = [live, restore_moonraker(live, carto, stock)]
+            continue
         if name == PRINTER:
             require(stock_hardware(live) == stock_hardware(stock),
                     'Printer hardware settings changed since conversion')

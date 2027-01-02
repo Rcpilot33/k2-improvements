@@ -36,6 +36,75 @@ class ProfileTests(unittest.TestCase):
         self.switch(profiles.CARTO, 'RETURN PR TOUCH')
         self.finish(profiles.STOCK)
 
+    def test_filamentdeck_already_present_survives_reinstall_restore_and_rollback(self):
+        fd = '[include filament-manager-api.cfg]\n'
+        fluidd = '[include updates/fluidd.cfg]\n'
+        carto = '[include updates/cartographer.cfg]\n'
+        moon = self.put(p.MOONRAKER, '[server]\n' + fd + carto + fluidd)
+        api = self.put(p.CFG + 'filament-manager-api.cfg', '[filament_manager]\n')
+        self.to_stock()
+        self.assertEqual(moon.read_text(), '[server]\n' + fd + fluidd)
+        path = profiles.path_for(self.root, profiles.CARTO)
+        archive = path.read_bytes()
+        current = ('[server]\n# keep these settings\n' + fluidd + '\n' + fd).encode()
+        moon.write_bytes(current)
+        moon.chmod(0o600)
+        with patch('builtins.print') as log:
+            profiles.describe_moonraker(p.snapshot(moon), p.regular(('[server]\n' + fd + fluidd).encode()))
+        log.assert_any_call('  FilamentDeck include after original conversion: present')
+        log.assert_any_call('  FilamentDeck include now: present')
+        self.assertNotIn('keep these settings', str(log.call_args_list))
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.assertEqual(p.snapshot(moon), p.regular(current + carto.encode(), 0o600))
+        self.assertEqual(path.read_bytes(), archive)
+        self.store.rollback('second')
+        self.assertEqual(p.snapshot(moon), p.regular(current, 0o600))
+        self.store.archive()
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.finish(profiles.CARTO)
+        self.switch(profiles.CARTO, 'RESTORE PR TOUCH')
+        self.finish(profiles.STOCK)
+        self.assertEqual(p.snapshot(moon), p.regular(current, 0o600))
+        self.assertEqual(api.read_text(), '[filament_manager]\n')
+
+    def test_legacy_profile_preserves_new_includes_file_mode_and_line_endings(self):
+        self.to_stock()
+        moon = self.root / p.MOONRAKER
+        current = b'[server]\r\n[include *.cfg]\r\n[include filament-manager-api.cfg]'
+        moon.write_bytes(current)
+        moon.chmod(0o640)
+        self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.assertEqual(p.snapshot(moon), p.regular(current + b'\r\n[include updates/cartographer.cfg]\r\n', 0o640))
+        self.store.rollback('second')
+        self.assertEqual(p.snapshot(moon), p.regular(current, 0o640))
+
+    def test_moonraker_conflicts_and_unmanaged_updater_stop_before_backup(self):
+        self.to_stock()
+        moon = self.root / p.MOONRAKER
+        for conflict in ('[include updates/cartographer.cfg]', '[update_manager Cartographer]',
+                         '[include updates/*.cfg]', '[include ./updates/carto*.cfg]'):
+            current = '[server]\n' + conflict + '\n'
+            moon.write_text(current)
+            with self.assertRaisesRegex(ValueError, 'Conflicting Cartographer'):
+                self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+            self.assertEqual(moon.read_text(), current)
+        moon.write_text('[server]\n[include filament-manager-api.cfg]\n')
+        self.put(p.CFG + p.CARTO_UPDATER, '[update_manager user]\n')
+        with self.assertRaisesRegex(ValueError, 'Managed file changed'):
+            self.switch(profiles.STOCK, 'RESTORE CARTOGRAPHER')
+        self.assertFalse(self.store.pending.exists())
+        self.assertFalse(profiles.path_for(self.root, profiles.STOCK).exists())
+
+    def test_invalid_saved_moonraker_delta_and_nonregular_live_config_refused(self):
+        stock = p.regular(b'[server]\n')
+        carto = p.regular(b'[server]\n[include updates/cartographer.cfg]\n')
+        for value in (None, {'link': '/tmp/other'}):
+            with self.assertRaisesRegex(ValueError, 'Missing or linked'):
+                profiles.restore_moonraker(value, carto, stock)
+        for extra in (b'[include updates/cartographer.cfg]\n', b'[include unrelated.cfg]\n'):
+            with self.assertRaises(ValueError):
+                profiles.restore_moonraker(stock, p.regular(profiles.raw(carto) + extra), stock)
+
     def test_cross_kernel_restore_and_return_preserve_launcher_and_backups(self):
         self.to_stock()
         k = app.kernel

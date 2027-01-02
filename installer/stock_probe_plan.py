@@ -1,5 +1,6 @@
 """Plan a reversible conversion of a managed F008 setup. No printer writes."""
 import base64
+import fnmatch
 import importlib.util
 import os
 from pathlib import Path
@@ -18,6 +19,8 @@ USB = 'installer/extras/nozzle-usb-cartographer/'
 SAFE = 'features/macros/start_print/'
 CARTO = 'features/cartographer/'
 PROBE_LINK = 'mnt/UDISK/bin/usb_bridge_new'
+MOONRAKER = CFG + 'moonraker.conf'
+CARTO_UPDATER = 'updates/cartographer.cfg'
 SECTION = re.compile(r'^[ \t]*\[([^\]\r\n]+)\][ \t]*(?:[#;][^\n]*)?$', re.M)
 SAVE = re.compile(r'^#\*#\s*\[([^\]\r\n]+)\][^\n]*$', re.M)
 
@@ -132,6 +135,29 @@ def overrides(text):
 def without_include(text, name):
     return re.sub(r'(?im)^[ \t]*\[include[ \t]+' + re.escape(name) +
                   r'\][ \t]*(?:[#;][^\n]*)?(?:\n|$)', '', text)
+
+
+def check_moonraker_base(text):
+    """An existing updater or matching wildcard would load the registration twice."""
+    headers = [name for name, _ in sections(text.replace('\r\n', '\n'))]
+    require(headers.count('server') == 1, 'Review the Moonraker server configuration')
+    for name in headers:
+        require('cartographer' not in name, 'Conflicting Cartographer section in moonraker.conf')
+        parts = name.split(None, 1)
+        if len(parts) == 2 and parts[0] == 'include':
+            pattern = os.path.normpath(parts[1]).split('/')
+            target = (('/' + CFG if parts[1].startswith('/') else '') + CARTO_UPDATER).split('/')
+            require(len(pattern) != len(target) or not all(
+                    fnmatch.fnmatchcase(part, glob) for part, glob in zip(target, pattern)),
+                    'Conflicting Cartographer wildcard include in moonraker.conf')
+
+
+def remove_moonraker_updater(text):
+    updated, count = re.subn(r'(?im)^[ \t]*\[include[ \t]+' + re.escape(CARTO_UPDATER) +
+                             r'\][ \t]*(?:[#;][^\r\n]*)?(?:\r?\n|$)', '', text)
+    require(count == 1, 'Expected one Cartographer updater include in moonraker.conf')
+    check_moonraker_base(updated)
+    return updated
 
 
 def main_config(text, removed):
@@ -258,14 +284,10 @@ class Plan:
             self.managed(path, CARTO + source)
             self.change(path)
         require(not list((self.root / 'etc/rc.d').glob('*cartographer*')), 'Unexpected Cartographer boot hooks')
-        moon = CFG + 'moonraker.conf'
-        updated = without_include(self.text(moon), 'updates/cartographer.cfg')
-        require(updated != self.text(moon) and not re.search(r'(?im)^\s*\[.*cartographer', updated),
-                'Review the Cartographer Moonraker updater')
-        self.edit(moon, updated)
-        require([key for key, _ in sections(self.text(CFG + 'updates/cartographer.cfg'))]
+        self.edit(MOONRAKER, remove_moonraker_updater(self.data(MOONRAKER).decode()))
+        require([key for key, _ in sections(self.text(CFG + CARTO_UPDATER))]
                 == ['update_manager cartographer'], 'Review custom Moonraker updater sections')
-        self.change(CFG + 'updates/cartographer.cfg')
+        self.change(CFG + CARTO_UPDATER)
         source = SAFE + 'start_print.cfg'
         start = CUSTOM + 'start_print.cfg'
         if not (self.root / start).is_symlink():

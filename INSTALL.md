@@ -303,6 +303,11 @@ material offsets, KAMP and plate workflow settings where installed.
 Changes made to those settings on the other probe stay in its own backup.
 Unsaved runtime changes are excluded.
 
+Restoring Cartographer adds its updater include to the current
+`moonraker.conf` so other services added since conversion stay configured.
+Conflicting Cartographer registrations stop the restore for review. Rollback
+restores the Moonraker configuration from just before the attempted switch.
+
 Use the same printer, firmware, scanner, mount, wiring, nozzle, bed and
 CFS arrangement. The installer checks printer and firmware identity,
 compares hardware configuration and checks scanner identity on return.

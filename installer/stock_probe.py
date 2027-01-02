@@ -191,6 +191,8 @@ def prepare(root, store, info, version, boot, source=profiles.CARTO, backup_only
           (kernel.kernel_label(info[0], info[2]), version, source, len(changes)))
     print('Cartographer connection:', 'native USB' if info[2] == kernel.DUAL else 'USB bridge')
     if saved:
+        if not carto:
+            profiles.describe_moonraker(changes[profiles.MOONRAKER][0], saved['changes'][profiles.MOONRAKER][1])
         profiles.describe(outgoing, saved)
         print('Restore the entire saved SAVE_CONFIG including calibration and mesh profiles.')
         print('Continue only with the same probe, mount, wiring, nozzle, bed and CFS arrangement.')
