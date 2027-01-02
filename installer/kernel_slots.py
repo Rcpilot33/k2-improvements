@@ -317,14 +317,14 @@ def check_layout():
         require(name not in ('swupdate', 'sysupgrade', 'fw_setenv'), 'Another update is active.')
 
 
-def idle(s, cartographer=True, *, verify_only=False):
+def idle(s, cartographer=True, *, allow_homed=False):
     require(s['webhooks']['state'] == 'ready' and s['motor_control']['motor_ready'] is True
             and s['print_stats']['state'] in ('standby', 'complete')
             and s['pause_resume']['is_paused'] is False and s['virtual_sdcard']['is_active'] is False
             and s['idle_timeout']['state'] in ('Ready', 'Idle')
             and ('k2_nozzle_video' not in s or s['k2_nozzle_video']['running'] is False),
             'Wait for ready motors, idle and 3DO off.')
-    if not verify_only:
+    if not allow_homed:
         require(s['toolhead']['homed_axes'] == '', 'This action requires unhomed axes.')
     for name in ('extruder', 'heater_bed', 'heater_generic chamber_heater'):
         h = s[name]
@@ -441,7 +441,7 @@ def probe(native, route):
             (owners.pop() / 'cmdline').read_bytes().split(b'\0')[:5]), 'Check the Klipper probe connection.')
 
 
-def guard(info, route, *, verify_only=False):
+def guard(info, route, *, allow_homed=False):
     check_layout()
     require(state() == info, 'Boot state changed. Recheck the printer.')
     query = ('webhooks=state&motor_control=motor_ready&print_stats=state&pause_resume=is_paused'
@@ -458,7 +458,7 @@ def guard(info, route, *, verify_only=False):
     with urlopen(base + 'query?' + query, timeout=4) as response:
         status = json.load(response)['result']['status']
     require('k2_nozzle_video' not in objects or 'k2_nozzle_video' in status, '3DO status unavailable.')
-    idle(status, route is not None, verify_only=verify_only)
+    idle(status, route is not None, allow_homed=allow_homed)
     if route is not None:
         probe(info[2] in CUSTOM_BUILDS, route)
     current = pair()
@@ -991,7 +991,7 @@ def run(action, version, mode='cartographer'):
     else:
         route = launcher_path(active, notes) if notes in CUSTOM_BUILDS else BRIDGE
     verify_only = action == 'verify'
-    before = guard(info, route, verify_only=verify_only)
+    before = guard(info, route, allow_homed=verify_only)
     i, records = inspect_pair(before, selected)
     require(records[i].get(b'version', b'1.1.8.0') == version.encode(), 'Settings version mismatch.')
     if action == 'trial':
@@ -1041,12 +1041,12 @@ def run(action, version, mode='cartographer'):
             return
     hashes, other_build = verify_images(info, version, allow_mixed=verify_only and not trial_verify)
     if verify_only and hashes[6] != hashes[7]:
-        require(guard(info, route, verify_only=True) == before, 'State changed while checking slots.')
+        require(guard(info, route, allow_homed=True) == before, 'State changed while checking slots.')
         print('  Both image pairs and the active setup verified. Keep slot %s selected.' % active)
         return
     require(other_build in NOTES, 'Inactive kernel is not supported for switching.')
     check_slot_probe(OTHER[active], other_build, route, verify_only=verify_only)
-    require(guard(info, route, verify_only=verify_only) == before, 'State changed while checking slots.')
+    require(guard(info, route, allow_homed=verify_only) == before, 'State changed while checking slots.')
     if verify_only:
         print('  Both slots and the active setup verified.')
         return

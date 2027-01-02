@@ -156,7 +156,13 @@ def prepare(root, store, info, version, boot, source=profiles.CARTO, backup_only
     carto = source == profiles.CARTO
     target = profiles.STOCK if carto else profiles.CARTO
     route = carto_route(info) if carto else None
-    before = kernel.guard(info, route)
+
+    def check_printer():
+        # Preparing profiles only saves or stages files. Recovery and
+        # verification after the power cycle still require unhomed axes.
+        return kernel.guard(info, route, allow_homed=True)
+
+    before = check_printer()
     if not carto and info[2] == kernel.DUAL:
         kernel.check_pr_touch()
     print('Checking firmware and current probe setup...')
@@ -165,7 +171,7 @@ def prepare(root, store, info, version, boot, source=profiles.CARTO, backup_only
     device = printer_id()
     if backup_only:
         profile = profiles.capture(root, source, version, device)
-        require(kernel.guard(info, route) == before, 'Printer changed while saving settings')
+        require(check_printer() == before, 'Printer changed while saving settings')
         profiles.save(root, profile)
         return
     saved = profiles.load(root, target, version, device)
@@ -210,12 +216,12 @@ def prepare(root, store, info, version, boot, source=profiles.CARTO, backup_only
     if input('Type %s to stage, or Enter to cancel > ' % phrase) != phrase:
         print('Cancelled. No changes.')
         return
-    require(kernel.guard(info, route) == before and plan() == (changes, outgoing),
+    require(check_printer() == before and plan() == (changes, outgoing),
             'Setup changed. Review again.')
     profiles.save(root, outgoing)
     store.create(changes, version, info[0], boot, source,
                  outgoing['scanner'] if carto else saved['scanner'], bool(saved), build=info[2])
-    require(kernel.guard(info, route) == before, 'Printer changed. Restore the pending backup.')
+    require(check_printer() == before, 'Printer changed. Restore the pending backup.')
     store.apply()
     print('Files staged. Do not home, print or use a software restart.')
     power_instructions(target)

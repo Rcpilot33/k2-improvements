@@ -76,8 +76,8 @@ probe_conversion() {
 menu_return_to_stock() {
     [ "${K2_PRINTER_MODEL:-}" = F008 ] || { warn 'Return to PR Touch requires a K2 Plus.'; return 1; }
     ui_heading 'RETURN TO STOCK PR TOUCH - EXPERIMENTAL'
-    printf 'Stock or dual-slot custom kernel. Keep the printer cold, idle and unhomed with 3DO video off.\n'
-    printf 'Verify the current setup before changing the probe.\n'
+    printf 'Stock or dual-slot custom kernel. Axes may stay homed during setup.\n'
+    printf 'Keep the printer idle with 3DO video off and all heaters off and below 50 C.\n'
     local missing
     missing=$(ota_scan cartographer "$(ota_setup_options cartographer)") || return 1
     if [ -n "$missing" ]; then warn "Finish setup review first: $missing"; return 1; fi

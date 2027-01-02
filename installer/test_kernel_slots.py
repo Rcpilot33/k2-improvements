@@ -60,7 +60,7 @@ class SlotTests(unittest.TestCase):
         self.addCleanup(m.stop)
         return m.start()
 
-    def guard(self, info, link, *, verify_only=False):
+    def guard(self, info, link, *, allow_homed=False):
         self.assertEqual(info, self.info)
         self.assertEqual(link, self.link)
         return self.data
@@ -1081,7 +1081,7 @@ class SlotTests(unittest.TestCase):
     def test_unsafe_print_state(self):
         s = self.ready_status()
         k.idle(s)
-        k.idle({**s, 'toolhead': {'homed_axes': 'xyz'}}, verify_only=True)
+        k.idle({**s, 'toolhead': {'homed_axes': 'xyz'}}, allow_homed=True)
         for key, field, value in [('print_stats', 'state', 'printing'), ('pause_resume', 'is_paused', True),
                                   ('extruder', 'target', 200), ('heater_bed', 'temperature', 50),
                                   ('heater_generic chamber_heater', 'power', 1), ('toolhead', 'homed_axes', 'x'),
@@ -1091,7 +1091,7 @@ class SlotTests(unittest.TestCase):
                 k.idle({**s, key: {**s[key], field: value}})
             if key != 'toolhead':
                 with self.assertRaises(RuntimeError):
-                    k.idle({**s, key: {**s[key], field: value}}, verify_only=True)
+                    k.idle({**s, key: {**s[key], field: value}}, allow_homed=True)
 
 
 @unittest.skipUnless(os.name == 'posix', 'Printer file locking requires POSIX')

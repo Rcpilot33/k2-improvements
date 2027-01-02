@@ -239,8 +239,8 @@ installs still use **Stock probe**. Existing users get the menu entry through
 
 1. Complete any pending setup review. Verify the stock PR Touch hardware
    is intact and connected. Leave Cartographer connected for the initial
-   checks. Keep the printer idle, cold and unhomed with heaters and 3DO
-   video off. Stay at the printer throughout.
+   checks. Keep the printer idle with 3DO video off and all heaters off
+   and below 50 °C. Axes may already be homed. Stay at the printer throughout.
 2. Choose **Install or change setup → Return to stock PR Touch**. Review
    the plan before typing `RETURN PR TOUCH` for the first conversion or
    `RESTORE PR TOUCH` for a saved profile. Enter cancels. The installer
@@ -287,6 +287,10 @@ mismatched, switch to stock before starting the restore. A first
 **Convert stock setup to Cartographer** installation requires stock and backs
 up a verified stock setup. With no saved Cartographer profile, follow
 the normal installation and calibration steps.
+
+You can start either conversion with homed axes once the printer is idle,
+3DO video is off and all heaters are off and below 50 °C. Leave the axes
+unhomed after the full power cycle until verification finishes.
 
 To return, choose **Install or change setup → Restore saved Cartographer
 setup** or **Return to stock PR Touch**. Review the saved settings and
