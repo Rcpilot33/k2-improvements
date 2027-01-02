@@ -92,6 +92,56 @@ migration_is_complete() {
                 self.assertEqual(output, ["a|macros|first", "b|macros|second|detail"])
                 self.assertEqual(calls, ["installed:macros"])
 
+    def test_adaptive_mesh_only_repairs_opted_in_stock_printers(self):
+        name = "prtouch-adaptive-mesh"
+        catalog = [line for line in (ROOT / "installer/migrations/catalog.sh").read_text().splitlines()
+                   if line.startswith(name + "-")]
+        completed = (name + "-v1", name + "-v2", name + "-v3", name + "-v4")
+        self.assertEqual([line.split("|")[0] for line in catalog], list(completed))
+        for model in ("F008", "F012", "F021", "unknown"):
+            script = f"K2_PRINTER_MODEL={model}; has_cartographer_configuration() {{ return 1; }}; migration_pending_components"
+            wanted = [name] if model in ("F008", "F012") else []
+            self.assertEqual(self.run_scan(catalog, script=script)[0], [])
+            for state in ("installed", "present", "snapshot"):
+                flags = {state: (name,)}
+                self.assertEqual(self.run_scan(catalog, script=script, **flags)[0], wanted)
+                self.assertEqual(self.run_scan(catalog, script=script, completed=completed[:1], **flags)[0], wanted)
+                self.assertEqual(self.run_scan(catalog, script=script, completed=completed[:2], **flags)[0], wanted)
+                self.assertEqual(self.run_scan(catalog, script=script, completed=completed[:3], **flags)[0], wanted)
+                self.assertEqual(self.run_scan(catalog, script=script, completed=completed, **flags)[0], [])
+                carto = script.replace("return 1", "return 0")
+                self.assertEqual(self.run_scan(catalog, script=carto, **flags)[0], [])
+
+    def test_mesh_update_requires_runtime_verification_before_acknowledging(self):
+        component = "prtouch-adaptive-mesh"
+        script = """
+K2_PRINTER_MODEL=F008
+INSTALLER_DIR=/fixture
+has_cartographer_configuration() { return 1; }
+python3() {
+    case "$2" in
+        --prtouch-mesh) test "$ready" = yes ;;
+        prtouch-adaptive-mesh) test "$grouped" = yes ;;
+        *) return 1 ;;
+    esac
+}
+ready=no
+grouped=no
+migration_mark_component_current prtouch-adaptive-mesh && exit 5
+migration_pending_components
+ready=yes
+migration_mark_component_current prtouch-adaptive-mesh && exit 6
+migration_pending_components
+grouped=yes
+migration_mark_component_current prtouch-adaptive-mesh
+migration_pending_components
+cat "$MIGRATION_COMPLETED"
+"""
+        catalog = [f"{component}-v{i}|{component}|check|reason" for i in (1, 2, 3, 4)]
+        output, _ = self.run_scan(catalog, completed=tuple(component + f"-v{i}" for i in (1, 2, 3)),
+                                  installed=(component,), script=script)
+        self.assertEqual(output, [component, component] + [component + f"-v{i}" for i in (1, 2, 3, 4)])
+
     def test_standard_cancel_upgrade_retry_and_fresh_install(self):
         component = "start-print-fast-stop"
         for model, eligible in (("F021", True), ("F021", False),

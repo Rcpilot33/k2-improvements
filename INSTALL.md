@@ -159,8 +159,22 @@ python3 -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githu
 
 The default when no menu flag is supplied is also `--no-menu`.
 
-Bootstrap keeps the SSH connection open. Reconnect to start a login shell with the
-new root home, then open the menu with the following command.
+### Open the menu over SSH
+
+Reconnect after bootstrap so the shell loads the new root home and Entware
+command path. From any directory, type
+
+```sh
+k2
+```
+
+Exiting the menu returns you to the same directory. The shortcut opens the
+current checkout on K2 Plus, K2 Pro and K2 Standard, with either probe setup.
+
+On an existing installation, use **Update installer / apply updates** and
+apply **SSH menu command (k2)**. This action needs no restart. The installer
+preserves an existing command named `k2`. You can always open the menu by
+its full path, including before applying the update.
 
 ```sh
 sh /mnt/UDISK/root/k2-improvements/menu.sh
@@ -200,16 +214,119 @@ unavailable.
 | Keep stock PR Touch | **Install or change setup → Stock probe** | Installs the supported core stack without Cartographer. |
 | Install Cartographer | **Install or change setup → Cartographer setup** | Installs Cartographer and offers the required mount-offset picker. |
 | Convert an installed stock setup | **Install or change setup → Convert stock setup to Cartographer** | Retains and skips compatible components already installed by the stock path. |
+| Return to the original probe | [Install or change setup → Return to stock PR Touch](#return-to-stock-pr-touch) | Experimental, K2 Plus stock or dual-slot custom kernel. |
 | Install an optional feature | **Optional extras** | Shows its current state and runs only that installer. |
 | Repair a core component | **Maintenance and recovery → Core component installer** | Opens the advanced individual-component menu. |
+
+**Optional extras** numbers the visible choices in order within the grouped
+menu. Numbers can change with the printer model, probe setup or removal of
+legacy Axis Twist. Use the labels on the current screen. Batch install has
+its own numbered list.
 
 The guided installers run dependencies in order. Before each step, the menu
 checks the installed state and skips completed components. The final summary
 reports installed, skipped, and failed steps.
 
-The stock installer does not remove an existing Cartographer installation or
-convert a Cartographer printer back to stock PR Touch. It stops when
-Cartographer is detected.
+### Return to stock PR Touch
+
+**Experimental. Hardware testing is pending.** This separate, supervised
+operation is for the K2 Plus (F008) on 1.1.8.0 or 1.1.8.2 with a verified
+Cartographer V4 6.2.0 setup. Run the matching stock kernel (USB bridge)
+or the dual-slot custom kernel (native USB) with the same slot selected for
+next boot. One-time boots and legacy custom builds are unsupported.
+It leaves both firmware slots and the next boot selection alone. Fresh stock
+installs still use **Stock probe**. Existing users get the menu entry through
+**Update installer**. Updating alone never changes the probe.
+
+1. Complete any pending setup review. Verify the stock PR Touch hardware
+   is intact and connected. Leave Cartographer connected for the initial
+   checks. Keep the printer idle with 3DO video and all heaters off. Wait
+   for the hotend to drop below 50 °C. The bed and chamber may still be
+   cooling. Axes may already be homed. Stay at the printer throughout.
+2. Choose **Install or change setup → Return to stock PR Touch**. Review
+   the plan before typing `RETURN PR TOUCH` for the first conversion or
+   `RESTORE PR TOUCH` for a saved profile. Enter cancels. The installer
+   saves a verified backup on UDISK and restores the matching factory
+   probe section and drivers. It removes Cartographer services, the plate
+   selector, touch offsets and obsolete meshes. With no previous PR Touch
+   profile, material Z offsets start at zero and shared tuning stays in
+   place. A saved profile restores its own offsets and meshes. If the
+   nozzle camera was removed, AI protection stays enabled and Klipper
+   stops waiting for Cartographer USB at startup.
+3. Wait for **Files staged**. Do not home, print or issue a software
+   restart. Power off completely. Disconnect Cartographer while off and
+   check the stock hardware. Power on and reopen the installer. Choose
+   **1** only after a full power cycle. A changed boot ID alone cannot
+   distinguish a cold boot from a software reboot.
+4. Wait for verification of the running probe, expected meshes and offset,
+   homing guard and installed components. The installer refreshes the stock
+   OTA baseline after these checks. Supervise the first homing and a fresh
+   full-bed mesh. Check the result and calibrate the first layer before
+   resuming normal printing. Keep the same kernel selected throughout.
+
+If interrupted, reopen the installer. **0** leaves recovery pending.
+**2** offers rollback before the new baseline is committed. Confirm cold
+and idle, then type the displayed phrase for the setup you left. After
+restoration, power off, reconnect or disconnect the scanner as directed
+while off, power on and verify through the installer.
+If a check reports conflicting edits or a damaged backup, leave the printer
+stopped and inspect the log. Avoid editing files, updating or switching
+kernels while recovery is pending.
+
+The pending backup is under
+`/mnt/UDISK/root/.k2-improvements/installer-state/stock-probe-pending/`.
+Successful verification retains it as `stock-probe-backup-<timestamp>/`.
+Both stages log to `/mnt/UDISK/printer_data/logs/k2-installer.log`.
+
+### Switch back to a saved probe setup
+
+On either supported K2 Plus kernel above, confirming a conversion
+automatically saves and verifies the outgoing setup before changes begin.
+The running kernel determines the USB route even if the saved profile came
+from the other kernel. Native USB requires a matching launcher already
+installed for this slot and the saved scanner configuration. If missing or
+mismatched, switch to stock before starting the restore. A first
+**Convert stock setup to Cartographer** installation requires stock and backs
+up a verified stock setup. With no saved Cartographer profile, follow
+the normal installation and calibration steps.
+
+You can start either conversion with homed axes once the printer is idle,
+3DO video is off and the hotend is below 50 °C. All three heaters must
+report zero target and zero power. The bed and chamber may still be warm
+while staging. For verification after the full power cycle, leave the axes
+unhomed and wait until all three temperatures are below 50 °C.
+
+To return, choose **Install or change setup → Restore saved Cartographer
+setup** or **Return to stock PR Touch**. Review the saved settings and
+differences. Confirm with `RESTORE CARTOGRAPHER` or `RESTORE PR TOUCH`.
+Wait for **Files staged**, power off fully and connect or disconnect
+the scanner as directed. Power on and reopen the installer to verify.
+Supervise homing and run a fresh full mesh before printing.
+
+Each profile includes the full `printer.cfg` and a separate copy of its
+`SAVE_CONFIG` block. Returning restores that probe's saved calibration,
+mesh profiles and shared saved values such as input shaping and heater
+tuning. It also restores managed settings including overrides, M191,
+material offsets, KAMP and plate workflow settings where installed.
+Changes made to those settings on the other probe stay in its own backup.
+Unsaved runtime changes are excluded.
+
+Restoring Cartographer adds its updater include to the current
+`moonraker.conf` so other services added since conversion stay configured.
+Conflicting Cartographer registrations stop the restore for review. Rollback
+restores the Moonraker configuration from just before the attempted switch.
+
+Use the same printer, firmware, scanner, mount, wiring, nozzle, bed and
+CFS arrangement. The installer checks printer and firmware identity,
+compares hardware configuration and checks scanner identity on return.
+It cannot detect every physical change. If anything changed, cancel and
+review the setup before reusing calibration.
+
+Profiles live separately from OTA and pending recovery backups under
+`/mnt/UDISK/root/.k2-improvements/installer-state/probe-profiles/`.
+The files are `cartographer.zip` and `stock-probe.zip`. Each changed
+backup retains the prior version as `*.previous.zip`. A damaged or
+incompatible profile stops the conversion for review.
 
 ## Main menu reference
 

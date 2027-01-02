@@ -1,7 +1,7 @@
 #!/bin/sh
 # The OTA baseline is independent of the pre-git-pull migration snapshot.
 OTA_SNAPSHOT="$MIGRATION_STATE_DIR/verified-setup"
-OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer memory-diagnostics secure-auth'
+OTA_OPTIONS='r3men-bed kamp-adaptive-purge cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh prtouch-adaptive-mesh nozzle-camera 3do-camera nozzle-usb-cartographer memory-diagnostics secure-auth'
 
 ota_baseline_firmware() { sed -n 's/^firmware=//p' "$OTA_SNAPSHOT" 2>/dev/null; }
 
@@ -156,9 +156,9 @@ ota_filter_setup_options() {
     local option reason
     awk 'NF && !seen[$0]++' | while IFS= read -r option; do
         case "${K2_PRINTER_MODEL:-}:$1:$option" in
-            F021:*:r3men-bed|F021:*:nozzle-camera|F021:*:nozzle-usb-cartographer)
+            F021:*:r3men-bed|F021:*:nozzle-camera|F021:*:nozzle-usb-cartographer|F021:*:prtouch-adaptive-mesh)
                 reason='This option requires hardware unavailable on K2 Standard.' ;;
-            *:cartographer:global-prtouch-offsets|*:cartographer:plate-aware-mesh)
+            *:cartographer:global-prtouch-offsets|*:cartographer:plate-aware-mesh|*:cartographer:prtouch-adaptive-mesh)
                 reason='This option requires the stock probe.' ;;
             *:stock-probe:global-touch-offsets|*:stock-probe:cartographer-plate-workflow)
                 reason='This option requires Cartographer.' ;;
@@ -179,7 +179,8 @@ ota_write_snapshot() {
         printf 'firmware=%s\nmodel=%s\nsetup=%s\nstate=%s\n' "$fw" "$model" "$setup" "$state"
         for option in $options; do printf 'option=%s\n' "$option"; done
     } > "$tmp" || return 1
-    if [ "$state" = captured ] || [ ! -f "$MIGRATION_STATE_DIR/settings-$setup.zip" ]; then
+    if [ "$state" = captured ] || [ "${PROBE_CONVERSION:-0}" = 1 ] ||
+       [ ! -f "$MIGRATION_STATE_DIR/settings-$setup.zip" ]; then
         ota_settings save "$setup" "$tmp" || { rm -f "$tmp"; return 1; }
     fi
     mv "$tmp" "$OTA_SNAPSHOT"
@@ -198,12 +199,16 @@ ota_verify_setup() {
     for component in $options; do
         case "$component" in
             cartographer-plate-workflow) carto_layout=$component ;;
-            global-touch-offsets|material-z-offsets|3do-camera) layouts="$layouts $component" ;;
+            global-touch-offsets|material-z-offsets|3do-camera|prtouch-adaptive-mesh) layouts="$layouts $component" ;;
         esac
     done
     if [ "$setup" = cartographer ]; then layouts="$layouts $carto_layout"; fi
     for component in $layouts; do
         if ! python3 "$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py" "$component"; then
+            if [ "$component" = prtouch-adaptive-mesh ] && [ "${PROBE_CONVERSION:-0}" = 1 ]; then
+                migration_reconcile_fluidd_layout "$component" || return 1
+                continue
+            fi
             [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ] && confirm "Restore the Fluidd macro grouping for $component?" &&
                 migration_reconcile_fluidd_layout "$component" || return 1
         fi
@@ -257,7 +262,7 @@ ota_bootstrap_preflight() {
 
 ota_review() (
     local setup options available fw name missing manual extra tmp choice requirement repair_nozzle_usb=0
-    local offsets_after_restart=0
+    local offsets_after_restart=0 nozzle_mode=--ota-repair
     OTA_REVIEW_ACTIVE=1
     fw=$(detect_installed_firmware)
     printf 'Reviewing local setup. Installed firmware: %s, saved baseline: %s\n' \
@@ -336,7 +341,13 @@ ota_review() (
             fi
             case "$name" in
                 nozzle-usb-cartographer)
-                    info 'This review will ask how the Cartographer probe is wired before restoring nozzle-camera protection.'
+                    if [ "$setup" = stock-probe ]; then
+                        [ "${K2_PRINTER_MODEL:-}" = F008 ] || { warn 'Review nozzle-camera protection manually.'; return 1; }
+                        info 'Confirm the factory nozzle camera is still absent before restoring AI protection.'
+                        nozzle_mode=--restore-stock-ai
+                    else
+                        info 'This review will ask how the Cartographer probe is wired before restoring nozzle-camera protection.'
+                    fi
                     repair_nozzle_usb=1 ;;
                 secure-auth)
                     warn "Review $name in Optional extras to confirm the current SSH settings."
@@ -346,7 +357,7 @@ ota_review() (
         done
         if [ -s "$tmp" ]; then
             if grep -Eq '^(cartographer|save-config-restart|better-init|screws_tilt_adjust|abort_homing|virtual-sdcard-guard|macros|start-print-fast-stop)$' "$tmp"; then
-                info "These repairs modify files supplied by Creality."
+                info "These repairs modify files supplied by Creality. Firmware $fw may have untested changes."
             fi
             if [ "$offsets_after_restart" = 1 ]; then
                 info 'Global No-Carto Z Offsets will be repaired after the first restart, then activated with a second restart.'
@@ -359,10 +370,11 @@ ota_review() (
             fi
         fi
         if [ "$repair_nozzle_usb" = 1 ] && ! ota_component_ready nozzle-usb-cartographer; then
-            info 'Checking Cartographer wiring and restoring nozzle USB protection...'
+            info 'Checking hardware and restoring nozzle-camera protection...'
             # The hardware installer checks live print status. Recover Moonraker
             # and Klipper first when they were part of the automatic repairs.
-            K2_DEFER_FIRMWARE_RESTART=0 sh "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/install.sh" --ota-repair || {
+            K2_DEFER_FIRMWARE_RESTART=0 MIGRATION_STATE_DIR="$MIGRATION_STATE_DIR" \
+                sh "$INSTALLER_DIR/installer/extras/nozzle-usb-cartographer/install.sh" "$nozzle_mode" || {
                 warn 'Nozzle-camera protection is still pending. Retry from this review.'
                 return 1
             }

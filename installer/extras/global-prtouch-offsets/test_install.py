@@ -202,9 +202,9 @@ class Tests(unittest.TestCase):
         self.assertLess(start.index("K2_PRTOUCH_GLOBAL_Z_RESET"), start.index("  BOX_START_PRINT"))
         self.assertLess(start.index("BED_MESH_PROFILE LOAD={mesh_name}"), start.index("K2_PRTOUCH_GLOBAL_Z_APPLY"))
         extras = (c.ROOT / "installer/menus/extras.sh").read_text()
-        self.assertIn("ui_menu_item 6 'Global No-Carto Z Offsets'", extras)
+        self.assertIn("extra_menu_item global-prtouch-offsets 'Global No-Carto Z Offsets'", extras)
         self.assertIn("global-prtouch-offsets/install.sh|is_stock_probe", extras)
-        self.assertIn("ui_menu_item 6 'Global Carto Z Offsets'", extras)
+        self.assertIn("extra_menu_item global-touch-offsets 'Global Carto Z Offsets'", extras)
 
 
 if __name__ == "__main__":

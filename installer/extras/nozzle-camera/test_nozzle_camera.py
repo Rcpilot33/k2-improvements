@@ -51,7 +51,7 @@ class NozzleCameraTests(unittest.TestCase):
         self.assertIn("is_nozzle_camera()", self.detect)
         self.assertIn("nozzle-camera|is_nozzle_camera", self.menu)
         self.assertIn("Stock nozzle camera stream", self.menu)
-        self.assertIn("2) run_extra_name nozzle-camera", self.menu)
+        self.assertIn("extra_menu_item nozzle-camera 'Stock nozzle camera stream'", self.menu)
 
     def test_updater_recognizes_the_new_component(self):
         self.assertIn("nozzle-camera) echo 'Stock nozzle camera stream'", self.update)

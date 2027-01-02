@@ -65,6 +65,18 @@ class EnsureM191SettingsTests(unittest.TestCase):
         self.assertIn("variable_circulation_fan_speed: 15.0\n", updated)
         self.assertNotIn("variable_circulation_fan_speed: 25.0\n", updated)
 
+    def test_preserves_saved_low_speed_during_ota_and_subsequent_refresh(self):
+        original = ("[gcode_macro _M191_VARS]\n"
+                    "variable_circulation_fan_speed: 25.0\n"
+                    "gcode:\n")
+        restored = MODULE.update(original, restoring=True)
+        self.assertIn("variable_circulation_fan_speed: 25.0\n", restored)
+        self.assertEqual(MODULE.update(restored), restored)
+        tuned = restored.replace("low_seconds: 45.0", "low_seconds: 75.0").replace(
+            "high_seconds: 20.0", "high_seconds: 50.0")
+        self.assertEqual(MODULE.update(tuned, restoring=True), tuned)
+        self.assertEqual(MODULE.update(tuned), tuned)
+
     def test_preserves_commented_legacy_fan_selection(self):
         original = (
             "[gcode_macro _M191_VARS]\n"

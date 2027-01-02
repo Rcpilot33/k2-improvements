@@ -21,6 +21,32 @@ SPEC.loader.exec_module(runtime)
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_adaptive_upgrade_requires_active_probe_scanner_and_mode(self):
+        status = {"probe": {}, "k2_prtouch_mesh": {"mode": "SAVED"}}
+        commands = {"PR_TOUCH_MESH_MODE", "PR_TOUCH_MESH_TOGGLE"}
+        def request(path):
+            if path == "/printer/gcode/help":
+                return commands
+            return {"status": status}
+        with self.assertRaisesRegex(ValueError, "scanner"):
+            runtime.verify_prtouch_mesh(request)
+        status["prime_tower"] = {}
+        with self.assertRaisesRegex(ValueError, "grid handler"):
+            runtime.verify_prtouch_mesh(request)
+        status["k2_prtouch_mesh"]["grid_version"] = 2
+        with self.assertRaisesRegex(ValueError, "grid handler"):
+            runtime.verify_prtouch_mesh(request)
+        status["k2_prtouch_mesh"]["grid_version"] = 3
+        with self.assertRaisesRegex(ValueError, "PR_TOUCH_MESH_STATUS"):
+            runtime.verify_prtouch_mesh(request)
+        commands.update(("PR_TOUCH_MESH_ADAPTIVE", "PR_TOUCH_MESH_SAVED", "PR_TOUCH_MESH_STATUS"))
+        runtime.verify_prtouch_mesh(request)
+        status["k2_prtouch_mesh"]["mode"] = "ADAPTIVE"
+        runtime.verify_prtouch_mesh(request)
+        del status["k2_prtouch_mesh"]
+        with self.assertRaisesRegex(ValueError, "PR Touch"):
+            runtime.verify_prtouch_mesh(request)
+
     def test_standard_runtime_requires_fan_macro_without_bed_assist(self):
         api = {"/printer/info": {"state": "ready"},
                "/printer/gcode/help": dict.fromkeys(("start_print", "m191")),
@@ -115,6 +141,24 @@ python3() { return "$RUNTIME_STATUS"; }
         result.stderr = result.stderr.decode()
         return result
 
+    def test_ota_macro_repair_keeps_saved_fan_speed_on_retry(self):
+        overrides = self.state / "overrides.cfg"
+        overrides.write_text("[gcode_macro _M191_VARS]\nvariable_circulation_fan_speed: 25.0\ngcode:\n")
+        script = """
+INSTALLER_DIR=$PWD
+OTA_REVIEW_ACTIVE=1
+sh() {
+    test "$1" = "$INSTALLER_DIR/features/macros/install.sh" || return 1
+    command python3 -B features/macros/overrides/ensure_m191_settings.py "$MIGRATION_STATE_DIR/overrides.cfg"
+}
+migration_repair_component macros
+"""
+        for _ in range(2):
+            result = self.shell(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("variable_circulation_fan_speed: 25.0\n", overrides.read_text())
+            self.assertEqual(overrides.read_text().count("variable_circulation_fan_high_speed:"), 1)
+
     def test_retry_only_advances_snapshot_after_success(self):
         original = self.snapshot.read_bytes()
         for settings in ({"RUNTIME_STATUS": "1"}, {"FW": ""}):
@@ -181,7 +225,52 @@ check_firmware_profile "$K2_PRINTER_MODEL" "$FW" && ota_setup_installed "$SETUP"
                     self.assertIn("state=verified", saved)
                     self.assertNotIn("option=", saved)
 
-    def test_core_repairs_allow_unlisted_firmware_after_confirmation(self):
+    def test_unlisted_ota_retry_keeps_settings_and_completed_migrations(self):
+        completed = self.state / "completed-migrations"
+        completed.write_text("k2-plus-memory-restart-only-v8\n")
+        pending = self.state / "settings-restart-pending"
+        script = """
+has_cartographer_configuration() { return 0; }
+extra_line() { :; }
+ota_component_ready() {
+    case "$1" in
+        better-init|macros|global-prtouch-offsets|3do-camera)
+            [ -f "$MIGRATION_STATE_DIR/repaired" ] ;;
+        *) return 0 ;;
+    esac
+}
+migration_apply_components() {
+    cat "$1" >> "$MIGRATION_STATE_DIR/repaired"
+    rm -f "$MIGRATION_STATE_DIR/settings-restart-pending"
+}
+ota_review
+"""
+        original = ("firmware=1.1.8.0\nmodel=K2 Plus\nsetup=cartographer\n"
+                    "option=kamp-adaptive-purge\noption=global-prtouch-offsets\n")
+        self.snapshot.write_text(original)
+        archive = self.state / "settings-cartographer.zip"
+        archive.write_bytes(b"saved settings")
+        pending.touch()
+        repaired = self.state / "repaired"
+        for answer in ("\n", "n\n"):
+            result = self.shell(script, answer, FW="1.1.8.2")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Firmware 1.1.8.2 may have untested changes", result.stdout)
+            self.assertTrue(pending.exists())
+            self.assertFalse(repaired.exists())
+            self.assertEqual(self.snapshot.read_text(), original)
+        for answer in ("y\n", ""):
+            result = self.shell(script, answer, FW="1.1.8.2")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(repaired.read_text().splitlines(), ["better-init", "macros"])
+            self.assertFalse(pending.exists())
+            self.assertEqual(self.snapshot.read_text().splitlines(), [
+                "firmware=1.1.8.2", "model=K2 Plus", "setup=cartographer",
+                "state=verified", "option=kamp-adaptive-purge"])
+            self.assertEqual(archive.read_bytes(), b"saved settings")
+            self.assertEqual(completed.read_text(), "k2-plus-memory-restart-only-v8\n")
+
+    def test_core_repairs_allow_unlisted_versions_after_confirmation(self):
         script = """
 extra_line() { :; }
 ota_component_ready() { [ "$1" != macros ] || [ -f "$MIGRATION_STATE_DIR/repaired" ]; }
@@ -435,6 +524,25 @@ ota_review
         self.assertIn("option=nozzle-usb-cartographer", self.snapshot.read_text())
         self.assertNotIn("wiring prompt", self.shell(script, CHOICE="back").stdout)
 
+    def test_stock_return_repair_only_offers_ai_for_existing_guard(self):
+        self.snapshot.write_text('firmware=1.1.8.0\nmodel=K2 Plus\nsetup=stock-probe\noption=nozzle-usb-cartographer\n')
+        result = self.shell("""
+extra_line() { :; }
+ota_component_ready() {
+    [ "$1" != nozzle-usb-cartographer ] || [ -f "$MIGRATION_STATE_DIR/repaired" ]
+}
+sh() {
+    echo "repair $2"
+    [ "$2" = --restore-stock-ai ] && touch "$MIGRATION_STATE_DIR/repaired"
+}
+migration_mark_component_current() { echo "record $1"; }
+ota_review
+""")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("repair --restore-stock-ai", result.stdout)
+        self.assertIn("record nozzle-usb-cartographer", result.stdout)
+        self.assertNotIn("--ota-repair", result.stdout)
+
     def test_nested_idle_check_during_ota_repair(self):
         harness = """
 . scripts/stock_nozzle_camera.sh
@@ -685,7 +793,7 @@ migration_offer_on_startup
         self.assertIn("option=material-z-offsets", self.snapshot.read_text())
 
     def test_probe_specific_options_on_first_review_backup_and_existing_snapshot(self):
-        stock = {"global-prtouch-offsets", "plate-aware-mesh"}
+        stock = {"global-prtouch-offsets", "plate-aware-mesh", "prtouch-adaptive-mesh"}
         carto = {"global-touch-offsets", "cartographer-plate-workflow"}
         detected = stock | carto | {"material-z-offsets"}
         for setup, choice, model, label, allowed in (
@@ -733,6 +841,8 @@ ota_review
         native.write_bytes(b"#*# SAVE_CONFIG\n#*# z_offset = 0.025\n")
         overrides = custom / "overrides.cfg"
         table = custom / "prtouch_global_z.json"
+        mode = custom / "prtouch_mesh_mode.json"
+        mode.write_bytes(b'{"mode":"SAVED"}')
         overrides.write_bytes(b"variable_offset_PETG: 0.012\n")
         table.write_bytes(b'{"version":1,"offsets":{"default":0.0}}\n')
         archive = self.state / "settings-stock-probe.zip"
@@ -762,9 +872,11 @@ migration_offer_on_startup
         self.assertEqual(run("ota_save_before_update", "y\n", fw="1.1.5.5").returncode, 0)
         with zipfile.ZipFile(archive) as z:
             self.assertIn(b"option=global-prtouch-offsets", z.read("verified-setup"))
+            self.assertEqual(z.read(mode.name), mode.read_bytes())
             self.assertNotIn("printer.cfg", z.namelist())
         original = archive.read_bytes()
         table.unlink()
+        mode.unlink()
         overrides.write_bytes(b"variable_offset_PETG: 0.0\n")
         self.assertNotEqual(run("ota_review", activity="printing").returncode, 0)
         self.assertFalse(table.exists())
@@ -776,8 +888,9 @@ migration_offer_on_startup
         self.assertFalse(table.exists())
         self.assertNotEqual(run("ota_review", "y\n\n").returncode, 0)
         self.assertEqual(overrides.read_bytes(), b"variable_offset_PETG: 0.012\n")
-        completed = run("ota_review", "y\n")
+        completed = run("ota_review", "y\ny\n")
         self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(mode.read_bytes(), b'{"mode":"SAVED"}')
         self.assertEqual(table.read_bytes(), b'{"version":1,"offsets":{"default":0.0}}\n')
         self.assertEqual(native.read_bytes(), b"#*# SAVE_CONFIG\n#*# z_offset = 0.025\n")
         self.assertEqual(archive.read_bytes(), original)

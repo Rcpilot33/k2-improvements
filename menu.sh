@@ -50,6 +50,10 @@ done
 
 require_root
 ensure_path
+if [ -e "$MIGRATION_STATE_DIR/../stock-probe-pending" ]; then
+    run_logged_install probe-recovery menu_probe_recovery
+    exit $?
+fi
 if ! check_firmware_profile "$K2_PRINTER_MODEL" "$(detect_installed_firmware)"; then
     # Allow an existing checkout to pick up future hardware support without
     # running bootstrap repair, migrations, or any printer setup actions.

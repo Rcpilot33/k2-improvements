@@ -6,6 +6,10 @@
 # This wrapper establishes clearance before allowing _HOME_Z to run.
 
 import math
+import os
+
+
+PENDING = '/mnt/UDISK/root/.k2-improvements/installer-state/stock-probe-pending'
 
 
 class PRTouchSafeXY:
@@ -22,6 +26,7 @@ class PRTouchSafeXY:
         self.position_max = config.getsection('stepper_z').getfloat(
             'position_max')
         self.original_home_z = None
+        self.original_g28 = None
         self.original_safe_move_z = None
         self.guard_pending = False
         self.printer.register_event_handler('klippy:ready', self._handle_ready)
@@ -51,7 +56,15 @@ class PRTouchSafeXY:
             self.gcode.register_command(
                 '_HOME_Z', self.cmd_HOME_Z,
                 desc='Establish PR Touch Z clearance before homing XY travel')
+            if os.path.lexists(PENDING):
+                self.original_g28 = self.gcode.register_command('G28', None)
+                if self.original_g28 is None:
+                    raise self.printer.config_error('Cannot guard G28 during PR Touch conversion')
+                self.gcode.register_command('G28', self.cmd_G28)
         except Exception:
+            if self.original_g28 is not None:
+                self.gcode.register_command('G28', self.original_g28)
+                self.original_g28 = None
             self.gcode.register_command('_HOME_Z', None)
             self.gcode.register_command('SAFE_MOVE_Z', None)
             self.gcode.register_command('_HOME_Z', original_home_z)
@@ -59,6 +72,17 @@ class PRTouchSafeXY:
             self.original_home_z = None
             self.original_safe_move_z = None
             raise
+
+    def get_status(self, eventtime):
+        return {'conversion_guard': self.original_g28 is not None}
+
+    def _check_conversion(self, gcmd):
+        if self.original_g28 is not None and os.path.lexists(PENDING):
+            raise gcmd.error('Complete the PR Touch conversion in the installer before homing')
+
+    def cmd_G28(self, gcmd):
+        self._check_conversion(gcmd)
+        return self.original_g28(gcmd)
 
     def _get_recorded_z(self, eventtime, toolhead):
         recorded_z = getattr(toolhead, 'z_pos', None)
@@ -82,6 +106,7 @@ class PRTouchSafeXY:
             and start_z - recorded_z >= self.ARTIFICIAL_REFERENCE_GAP)
 
     def cmd_SAFE_MOVE_Z(self, gcmd):
+        self._check_conversion(gcmd)
         # Master-server also uses a bare STA=0 command as the stock handler's
         # stop/cleanup acknowledgement. Pass it through before reading DIS,
         # which is intentionally absent from that command. Preserve any arm
@@ -109,6 +134,7 @@ class PRTouchSafeXY:
         return result
 
     def cmd_HOME_Z(self, gcmd):
+        self._check_conversion(gcmd)
         guard_pending = self.guard_pending
         self.guard_pending = False
         toolhead = self.printer.lookup_object('toolhead')

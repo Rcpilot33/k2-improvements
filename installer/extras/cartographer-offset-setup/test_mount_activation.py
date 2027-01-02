@@ -217,6 +217,55 @@ class MountActivationTests(unittest.TestCase):
                 self.assertIn('probe_count: 15, 15', saved)
                 self.assertEqual((self.custom / 'cartographer.cfg').read_text(), self.baseline)
 
+    def test_switch_to_3do_keeps_reduced_max_and_repeat_is_a_noop(self):
+        self.assertEqual(self.run_picker('3\ny\n').returncode, 0)
+        limit = 'mesh_max: 335, 330  # edge clearance'
+        original = self.overrides.read_text().replace('mesh_max: 345, 340', limit)
+        self.overrides.write_text(original)
+        result = self.run_picker('4\ny\n\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Keeping mesh_max: 335, 330', result.stdout)
+        saved = self.overrides.read_text()
+        self.assertIn(limit, saved)
+        self.assertEqual(saved.count('mesh_max:'), 1)
+        self.assertIn('mesh_min: 5, 11', saved)
+        self.assertIn('mount_profile: jimmyv_final_17', saved)
+        self.assertIn('y_offset: 17', saved)
+        self.restart_log.unlink()
+        result = self.run_picker('4\ny\nn\n')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.overrides.read_text(), saved)
+        self.assertFalse(self.restart_log.exists())
+
+    def test_smaller_limits_survive_repair_unless_explicitly_reset(self):
+        for model, limit, preset in (('F008', '340, 335', '345, 340'),
+                                     ('F012', '290.5,290', '295, 290')):
+            with self.subTest(model=model):
+                current = self.original.replace('[bed_mesh]\n', '[bed_mesh]\nmesh_max: ' + limit + '\n')
+                self.overrides.write_text(current + '[cartographer]\ny_offset: 17\n')
+                result = self.run_picker('4\nn\n\n', TEST_PRINTER_MODEL=model,
+                                         K2_DEFER_FIRMWARE_RESTART='1')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('mesh_max: ' + limit, self.overrides.read_text())
+                self.assertIn('mesh_min: 5, 17', self.overrides.read_text())
+                self.assertFalse(self.restart_log.exists())
+                result = self.run_picker('4\nn\ny\n', TEST_PRINTER_MODEL=model)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('mesh_max: ' + preset, self.overrides.read_text())
+                self.assertNotIn('mesh_max: ' + limit, self.overrides.read_text())
+                self.restart_log.unlink()
+
+    def test_invalid_or_cross_model_limits_require_explicit_reset(self):
+        for limit in ('335, 330', '295, 291', '140, 285', '295, bad', '290,285,280'):
+            with self.subTest(limit=limit):
+                current = self.original.replace('[bed_mesh]\n', '[bed_mesh]\nmesh_max: ' + limit + '\n')
+                self.overrides.write_text(current)
+                result = self.run_picker('4\nn\n\n', TEST_PRINTER_MODEL='F012')
+                self.assertIn('cancelled', result.stdout)
+                self.assertEqual(self.overrides.read_text(), current)
+                self.assertFalse(self.query_log.exists())
+                self.assertFalse(self.restart_log.exists())
+
     def test_disabled_default_does_not_write_runtime_opt_in(self):
         result = self.run_picker()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

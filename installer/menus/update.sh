@@ -10,6 +10,7 @@ REPOSITORY_RECOVERY_ROOT="${REPOSITORY_RECOVERY_ROOT:-/mnt/UDISK/root/.k2-improv
 
 migration_component_label() {
     case "$1" in
+        menu-command) echo 'SSH menu command (k2)' ;;
         moonraker-source) echo 'Moonraker maintained K2 fork' ;;
         cartographer) echo 'Cartographer' ;;
         cartographer-preparation|cartographer-registration) echo 'Cartographer pre-print preparation' ;;
@@ -27,6 +28,7 @@ migration_component_label() {
         global-prtouch-offsets) echo 'Global No-Carto Z Offsets' ;;
         material-z-offsets) echo 'Material Z Offsets' ;;
         plate-aware-mesh) echo 'Plate-aware saved meshes' ;;
+        prtouch-adaptive-mesh) echo 'PR Touch adaptive mesh' ;;
         nozzle-camera) echo 'Stock nozzle camera stream' ;;
         3do-camera) echo '3DO nozzle camera controls' ;;
         nozzle-usb-cartographer) echo 'Nozzle-camera AI / USB protection' ;;
@@ -40,6 +42,7 @@ migration_component_label() {
 
 migration_component_installed() {
     case "$1" in
+        menu-command) is_menu_command ;;
         moonraker-source)
             python3 "$INSTALLER_DIR/features/moonraker/source.py" \
                 "${HOME:-/mnt/UDISK/root}/moonraker" --check
@@ -65,6 +68,7 @@ migration_component_installed() {
         global-prtouch-offsets) is_global_prtouch_offsets ;;
         material-z-offsets) is_material_z_offsets ;;
         plate-aware-mesh) is_plate_aware_mesh ;;
+        prtouch-adaptive-mesh) is_prtouch_adaptive_mesh ;;
         nozzle-camera) is_nozzle_camera ;;
         3do-camera) is_3do_camera_controls ;;
         nozzle-usb-cartographer) is_nozzle_usb_cartographer ;;
@@ -82,17 +86,26 @@ migration_model_compatible() {
             case "${K2_PRINTER_MODEL:-}" in F008|F012|F021) ;; *) return 1 ;; esac ;;
     esac
     case "${K2_PRINTER_MODEL:-}:$1" in
-        F021:r3men-bed|F021:nozzle-camera|F021:nozzle-camera-mount-compatibility|F021:nozzle-usb-cartographer) return 1 ;;
+        F021:r3men-bed|F021:nozzle-camera|F021:nozzle-camera-mount-compatibility|F021:nozzle-usb-cartographer|F021:prtouch-adaptive-mesh) return 1 ;;
     esac
     return 0
 }
 
 migration_component_applicable() {
     migration_model_compatible "$1" || return 1
+    if [ "$1" = prtouch-adaptive-mesh ]; then
+        case "${K2_PRINTER_MODEL:-}" in F008|F012) ;; *) return 1 ;; esac
+        ! has_cartographer_configuration || return 1
+    fi
     if [ "$1" = cartographer-preparation ]; then
         cartographer_core_ready || return 1
         # After a failed restart the files can exist without a live helper.
         [ -e "$MIGRATION_STATE_DIR/cartographer-preparation-pending" ] || ! is_cartographer_preparation
+        return
+    fi
+    if [ "$1" = menu-command ]; then
+        case "${K2_PRINTER_MODEL:-}" in F008|F012|F021) ;; *) return 1 ;; esac
+        [ "${INSTALLER_DIR:-}" = /mnt/UDISK/root/k2-improvements ] && ! is_menu_command
         return
     fi
     # Uninstall is an explicit Extras choice, never a recommended repair.
@@ -180,6 +193,9 @@ migration_component_present() {
         plate-aware-mesh)
             [ -e "$custom/plate_aware_mesh.cfg" ]
             ;;
+        prtouch-adaptive-mesh)
+            grep -Fxq '[include prtouch_adaptive_mesh.cfg]' "$custom/main.cfg" 2>/dev/null
+            ;;
         3do-camera)
             [ -e "$custom/nozzle_camera_3do.cfg" ] || [ -L "$custom/nozzle_camera_3do.cfg" ]
             ;;
@@ -208,7 +224,7 @@ migration_capture_installed_components() {
     : > "$temporary"
     for component in cartographer save-config-restart virtual-sdcard-guard abort_homing \
         screws_tilt_adjust macros r3men-bed kamp-adaptive-purge \
-        cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer fluidd better-init start-print-fast-stop; do
+        cartographer-plate-workflow global-touch-offsets global-prtouch-offsets material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-usb-cartographer fluidd better-init start-print-fast-stop prtouch-adaptive-mesh; do
         if migration_component_installed "$component" 2>/dev/null ||
            migration_component_present "$component" 2>/dev/null; then
             printf '%s\n' "$component" >> "$temporary"
@@ -295,8 +311,8 @@ migration_pending_components() {
             count = split("moonraker-source fluidd cartographer cartographer-preparation save-config-restart virtual-sdcard-guard abort_homing " \
                 "screws_tilt_adjust macros r3men-bed kamp-adaptive-purge " \
                 "cartographer-plate-workflow global-touch-offsets global-prtouch-offsets " \
-                "material-z-offsets plate-aware-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
-                "start-print-fast-stop", components, " ")
+                "material-z-offsets plate-aware-mesh prtouch-adaptive-mesh nozzle-camera 3do-camera nozzle-camera-mount-compatibility nozzle-usb-cartographer better-init " \
+                "start-print-fast-stop menu-command", components, " ")
             for (i = 1; i <= count; i++)
                 if (components[i] in pending)
                     print components[i]
@@ -324,12 +340,18 @@ migration_mark_component_current() {
     local component temporary
     component="$1"
     case "$component" in
+        prtouch-adaptive-mesh)
+            python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --prtouch-mesh || return 1
+            python3 "$INSTALLER_DIR/installer/migrations/verify_fluidd_layout.py" "$component" || return 1
+            ;;
         cartographer-preparation|cartographer-registration)
             is_cartographer_preparation &&
                 python3 "$INSTALLER_DIR/installer/migrations/verify_ota_runtime.py" --preparation || {
                     warn 'Cartographer preparation verification failed. Retry the repair before printing.'
                     return 1
                 }
+            # Full registration installs this same helper. Record the repair
+            # only after it has also passed the live check.
             component=cartographer-preparation
             ;;
     esac
@@ -462,6 +484,10 @@ migration_repair_component() {
 
     migration_model_compatible "$component" || return 1
     case "$component" in
+        menu-command)
+            [ "$INSTALLER_DIR" = /mnt/UDISK/root/k2-improvements ] &&
+                install_menu_command "${K2_PRINTER_MODEL:-}"
+            ;;
         cartographer-preparation|cartographer-registration)
             cartographer_core_ready || return 1
             mkdir -p "$MIGRATION_STATE_DIR" || return 1
@@ -491,7 +517,7 @@ migration_repair_component() {
                 sh "$INSTALLER_DIR/features/cartographer/install.sh"
             ;;
         macros)
-            HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
+            HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 K2_KEEP_M191_SETTINGS="${OTA_REVIEW_ACTIVE:-0}" \
                 sh "$INSTALLER_DIR/features/macros/install.sh"
             ;;
         save-config-restart)
@@ -554,6 +580,11 @@ migration_repair_component() {
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/installer/extras/plate-aware-mesh/install.sh" --no-restart
             ;;
+        prtouch-adaptive-mesh)
+            ! has_cartographer_configuration || return 1
+            HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 K2_ADAPTIVE_OTA="${OTA_REVIEW_ACTIVE:-0}" \
+                sh "$INSTALLER_DIR/installer/extras/prtouch-adaptive-mesh/install.sh"
+            ;;
         nozzle-camera|3do-camera)
             HOME="$pwd_home" K2_DEFER_FIRMWARE_RESTART=1 \
                 sh "$INSTALLER_DIR/installer/extras/$1/install.sh"
@@ -610,7 +641,8 @@ migration_repair_component() {
 
 migration_component_restart_kind() {
     case "$1" in
-        cartographer-preparation|cartographer-registration) echo code ;;
+        menu-command) echo none ;;
+        cartographer-preparation|cartographer-registration|prtouch-adaptive-mesh) echo code ;;
         cartographer|macros|save-config-restart|virtual-sdcard-guard|memory-diagnostics|abort_homing|screws_tilt_adjust|kamp-adaptive-purge|global-touch-offsets|global-prtouch-offsets|material-z-offsets|start-print-fast-stop|nozzle-camera|3do-camera|nozzle-usb-cartographer)
             echo code
             ;;
@@ -702,7 +734,7 @@ migration_reconcile_fluidd_layout() {
             layout="$INSTALLER_DIR/installer/extras/global-touch-offsets/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;
-        material-z-offsets|3do-camera)
+        material-z-offsets|3do-camera|prtouch-adaptive-mesh)
             layout="$INSTALLER_DIR/installer/extras/$component/configure_fluidd_layout.py"
             HOME="$pwd_home" python3 "$layout" || return 1
             ;;
@@ -837,7 +869,9 @@ migration_apply_components() {
         fi
     fi
 
-    if [ "$restart_kind" = moonraker ]; then
+    if [ "$restart_kind" = none ]; then
+        info 'The selected update does not require a restart.'
+    elif [ "$restart_kind" = moonraker ]; then
         printf '\n--- Restarting Moonraker ---\n'
         restart_script=
     else
@@ -849,12 +883,13 @@ migration_apply_components() {
         restart_script="$INSTALLER_DIR/scripts/firmware_restart.sh"
     fi
 
-    if { [ "$restart_kind" = moonraker ] && migration_restart_moonraker; } || \
+    if [ "$restart_kind" = none ] || \
+       { [ "$restart_kind" = moonraker ] && migration_restart_moonraker; } || \
        { [ "$restart_kind" != moonraker ] && K2_DEFER_FIRMWARE_RESTART=0 sh "$restart_script"; }; then
         if [ "${OTA_REVIEW_ACTIVE:-0}" = 1 ]; then
             rm -f "$MIGRATION_STATE_DIR/settings-restart-pending" || return 1
         fi
-        printf '\n--- Verifying post-restart component state ---\n'
+        printf '\n--- Verifying installed component state ---\n'
         position=0
         total=$(grep -c . "$succeeded") || total=0
         while IFS= read -r component; do

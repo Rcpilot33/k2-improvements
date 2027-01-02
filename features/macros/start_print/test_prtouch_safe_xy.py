@@ -4,6 +4,7 @@
 import importlib.util
 import pathlib
 import unittest
+from unittest.mock import patch
 
 
 HERE = pathlib.Path(__file__).parent
@@ -132,6 +133,25 @@ class FakeCommand:
 
 
 class PRTouchSafeXYTests(unittest.TestCase):
+    def test_pending_conversion_blocks_homing_until_verified(self):
+        events = []
+        gcode = FakeGcode(lambda cmd: events.append('z'), lambda cmd: events.append('safe'))
+        gcode.handlers['G28'] = lambda cmd: events.append('home')
+        printer = FakePrinter(FakeToolhead(), gcode)
+        guard = MODULE.PRTouchSafeXY(FakeConfig(printer))
+        with patch.object(MODULE.os.path, 'lexists', return_value=True) as pending:
+            guard._handle_ready()
+            self.assertTrue(guard.get_status(0)['conversion_guard'])
+            cmd = FakeCommand()
+            cmd.error = RuntimeError
+            for name in ('G28', '_HOME_Z', 'SAFE_MOVE_Z'):
+                with self.assertRaisesRegex(RuntimeError, 'conversion'):
+                    gcode.handlers[name](cmd)
+            self.assertEqual(events, [])
+            pending.return_value = False
+            gcode.handlers['G28'](cmd)
+            self.assertEqual(events, ['home'])
+
     def make_guard(self, z=360.0, recorded_z=348.62, homed="xyz",
                    prtouch=True):
         events = []

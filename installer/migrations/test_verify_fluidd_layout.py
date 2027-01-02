@@ -25,10 +25,45 @@ def configured_namespace():
             {"name": "MATERIAL_Z_OFFSETS", "categoryId": "offsets"},
         ]
     )
-    return verifier.camera_layout.merge_layout({"macros": {"categories": categories, "stored": stored}})
+    namespace = verifier.camera_layout.merge_layout({"macros": {"categories": categories, "stored": stored}})
+    return verifier.mesh_layout.merge_layout(namespace)
 
 
 class VerifyFluiddLayoutTests(unittest.TestCase):
+    def test_four_prtouch_buttons_fresh_and_upgrade(self):
+        layout = verifier.mesh_layout
+        for earlier in ({}, {"macros": {"categories": [{"id": "0", "name": "Uncategorized"}],
+                                       "stored": [{"name": "PR_TOUCH_MESH_MODE", "visible": True},
+                                                  {"name": "pr_touch_mesh_toggle", "categoryId": "0",
+                                                   "visible": True}]}}):
+            result = layout.merge_layout(earlier)
+            self.assertEqual(result, layout.merge_layout(result))
+            verifier.verify_layout(result, "prtouch-adaptive-mesh")
+            stored = result["macros"]["stored"]
+            self.assertEqual(len(stored), 5)
+            self.assertEqual({item["categoryId"] for item in stored}, {layout.CATEGORY_ID})
+            self.assertEqual({item["alias"] for item in stored if item["visible"]},
+                             {"Adaptive", "Saved", "Toggle", "Status"})
+            status = next(item for item in stored if item.get("alias") == "Status")
+            self.assertFalse(status["disabledWhilePrinting"])
+            status["disabledWhilePrinting"] = True
+            with self.assertRaisesRegex(verifier.VerificationError, "availability"):
+                verifier.verify_layout(result, "prtouch-adaptive-mesh")
+
+    def test_mesh_upgrade_preserves_custom_category_and_unrelated_buttons(self):
+        original = {"macros": {"categories": [{"id": "personal", "name": "My tools"}],
+                               "stored": [{"name": "PR_TOUCH_MESH_TOGGLE", "categoryId": "personal",
+                                           "alias": "My toggle", "visible": True, "color": "#123456"},
+                                          {"name": "BED_ASSIST", "categoryId": "personal"}]}}
+        before = copy.deepcopy(original)
+        updated = verifier.mesh_layout.merge_layout(original)
+        self.assertEqual(before, original)
+        self.assertEqual(updated["macros"]["stored"][0]["categoryId"], "personal")
+        self.assertEqual(updated["macros"]["stored"][0]["alias"], "My toggle")
+        self.assertEqual(updated["macros"]["stored"][0]["color"], "#123456")
+        self.assertEqual(updated["macros"]["stored"][1], original["macros"]["stored"][1])
+        verifier.verify_layout(updated, "prtouch-adaptive-mesh")
+
     def test_all_slicer_modes_match_installer_layout(self):
         for mode in ("creality", "orca", "both"):
             namespace = verifier.cartographer_layout.merge_layout({}, True, mode)

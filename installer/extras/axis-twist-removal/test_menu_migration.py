@@ -94,6 +94,7 @@ c_yellow() { printf '%s' "$1"; }
 state_not_installed() { printf 'STATE'; }
 is_cartographer() { [ "$CARTO" = yes ]; }
 is_nozzle_usb_cartographer() { return 1; }
+chamber_camera_supported_model() { return 1; }
 has_legacy_axis_twist() { [ "$LEGACY" = yes ]; }
 info() { printf 'INFO:%s\n' "$1"; }
 press_enter() { :; }
@@ -106,7 +107,7 @@ read_prompt() {
     reads=$((reads + 1))
     if [ "$STALE" = yes ] && [ "$reads" -eq 1 ]; then
         LEGACY=no
-        c=4
+        c=5
     else
         c=0
     fi
@@ -122,9 +123,9 @@ menu_extras
                     run = self.run_shell(self.menu_fixture(), CARTO=carto, LEGACY=legacy, STALE="no")
                     self.assertEqual(run.returncode, 0, run.stderr.decode())
                     output = run.stdout.decode()
-                    self.assertEqual("ITEM:4:Remove legacy Axis Twist" in output, legacy == "yes")
-                    self.assertIn("ITEM:3:KAMP adaptive purge", output)
-                    self.assertIn("ITEM:7:Material Z Offsets", output)
+                    self.assertEqual("ITEM:5:Remove legacy Axis Twist" in output, legacy == "yes")
+                    self.assertIn("ITEM:4:KAMP adaptive purge", output)
+                    self.assertIn("ITEM:%d:Material Z Offsets" % (8 if legacy == "yes" else 7), output)
                     self.assertNotIn("UNEXPECTED_", output)
 
     def test_stale_menu_selection_after_removal_does_not_run_uninstall(self):
@@ -133,7 +134,7 @@ menu_extras
                 run = self.run_shell(self.menu_fixture(), CARTO=carto, LEGACY="yes", STALE="yes")
                 self.assertEqual(run.returncode, 0, run.stderr.decode())
                 output = run.stdout.decode()
-                self.assertEqual(output.count("ITEM:4:Remove legacy Axis Twist"), 1)
+                self.assertEqual(output.count("ITEM:5:Remove legacy Axis Twist"), 1)
                 self.assertIn("nothing to remove", output)
                 self.assertNotIn("UNEXPECTED_", output)
 
@@ -180,8 +181,10 @@ menu_extras
             run = self.run_shell(script, CARTO=carto, LEGACY="yes", STALE="no")
             self.assertEqual(run.returncode, 0, run.stderr.decode())
             output = run.stdout.decode()
-            self.assertEqual(output.count("ITEM:4:Remove legacy Axis Twist"), 1)
-            self.assertEqual(output.count("ITEM:3:KAMP adaptive purge"), 2)
+            self.assertEqual(output.count("ITEM:5:Remove legacy Axis Twist"), 1)
+            self.assertEqual(output.count("ITEM:4:KAMP adaptive purge"), 2)
+            self.assertEqual(output.count("ITEM:8:Material Z Offsets"), 1)
+            self.assertEqual(output.count("ITEM:7:Material Z Offsets"), 1)
             self.assertEqual(output.count("UNINSTALL"), 1)
             self.assertIn("MARK:axis-twist-removal", output)
             self.assertNotIn("UNEXPECTED_", output)
@@ -227,6 +230,7 @@ migration_apply_components "$PLAN"
         script = r'''
 set -eu
 . "$INSTALLER_DIR/installer/menus/update.sh"
+chamber_camera_supported_model() { return 1; }
 has_legacy_axis_twist() { [ "$LEGACY" = yes ]; }
 is_axis_twist_removed() { [ "$RESTORED" = yes ]; }
 is_cartographer() { return 0; }
@@ -252,6 +256,7 @@ migration_pending_entries
         script = r'''
 set -eu
 . "$INSTALLER_DIR/installer/menus/update.sh"
+chamber_camera_supported_model() { return 1; }
 has_legacy_axis_twist() { [ "$LEGACY" = yes ]; }
 is_axis_twist_removed() { [ "$RESTORED" = yes ]; }
 warn() { printf 'WARN:%s\n' "$1"; }

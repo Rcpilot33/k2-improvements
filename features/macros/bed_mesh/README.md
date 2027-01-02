@@ -7,6 +7,10 @@ These macros create temperature-specific mesh profiles after heating and
 soaking the bed. On the stock probe path, an existing profile is reused when
 available. Cartographer uses its adaptive mesh flow from `START_PRINT`.
 
+The optional [PR Touch adaptive mesh](../../../installer/extras/prtouch-adaptive-mesh/README.md)
+can replace this lookup with a temporary mesh on every print. Switch back
+to saved mode between prints to resume temperature and plate profile selection.
+
 Profiles are named from the requested bed and chamber temperatures, such as
 `60.0c_0.0c`. The optional
 [plate-aware mesh feature](../../../installer/extras/plate-aware-mesh/README.md)

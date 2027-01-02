@@ -43,13 +43,13 @@ esac
 # Only route each printer to branches with its setup menu.
 if [ "$MODEL" = F021 ]; then
     case "$BRANCH" in
-        main|integration-testing|K2-standard-support) ;;
+        main|integration-testing|development|K2-standard-support) ;;
         *) echo "Unsupported K2 Standard installer branch: $BRANCH. Use main for installation." >&2; exit 1 ;;
     esac
 fi
 if [ "$MODEL" = F012 ]; then
     case "$BRANCH" in
-        main|integration-testing|k2-pro-support) ;;
+        main|integration-testing|development|k2-pro-support) ;;
         *) echo "Unsupported K2 Pro installer branch: $BRANCH. Use main for installation." >&2; exit 1 ;;
     esac
 fi
@@ -133,6 +133,12 @@ if ! bootstrap_home_ready; then
     K2_SKIP_BETTER_ROOT_LOGOUT=1 sh ./better-root/install.sh
     bootstrap_home_ready || { echo 'E: persistent root home verification failed'; exit 1; }
     if [ "$START_MENU" != yes ]; then echo 'I: reconnect to use the persistent root home.'; fi
+fi
+
+if install_menu_command "$MODEL"; then
+    echo 'I: Type k2 from any directory after SSH login to open K2 Improvements.'
+else
+    echo 'W: Could not install the k2 shortcut. The installer menu is still available by full path.' >&2
 fi
 
 if [ "$START_MENU" = "yes" ]; then

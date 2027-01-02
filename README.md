@@ -18,6 +18,9 @@ calibration, and maintenance workflows for all three printers.
 
 ## Start here
 
+After installation, type `k2` from any directory in an SSH login session to
+open the [installer menu](./INSTALL.md#open-the-menu-over-ssh).
+
 | What do you want to do? | Guide |
 |---|---|
 | Install K2 Improvements | [Prepare the printer](./INSTALL.md#before-installation), then [run the installer for your model](./INSTALL.md#bootstrap) |
@@ -147,6 +150,8 @@ the [complete installation guide](./INSTALL.md).
 | Keep stock PR Touch | **Install or change setup → Stock probe** |
 | Install Cartographer directly | **Install or change setup → Cartographer setup** |
 | Add Cartographer later | **Install or change setup → Convert stock setup to Cartographer** |
+| Return a managed K2 Plus to its original probe | [Install or change setup → Return to stock PR Touch](./INSTALL.md#return-to-stock-pr-touch) (experimental, stock or dual-slot custom kernel) |
+| Switch back to a saved probe setup | [Restore a Cartographer or PR Touch profile](./INSTALL.md#switch-back-to-a-saved-probe-setup) (experimental, K2 Plus stock or dual-slot custom kernel) |
 | Add one optional feature | **Optional extras** |
 | Repair one core component | **Maintenance and recovery → Core component installer** |
 | Update installed components after an installer update | **Update installer → Update and review required actions** |
@@ -154,9 +159,10 @@ the [complete installation guide](./INSTALL.md).
 | Apply already-installed Klippy feature code | **Maintenance and recovery → Apply Klipper feature-code updates** |
 
 The menu detects installed components, skips completed work, and reports what
-was installed, skipped, or failed. The stock-probe installer will stop if it
-detects Cartographer; it does not automatically convert a Cartographer printer
-back to stock PR Touch.
+was installed, skipped, or failed. The stock-probe installer stops if it
+detects Cartographer. Returning to PR Touch requires a separate confirmation
+and a full power cycle. Supported conversions automatically back up each
+setup separately, including the complete `SAVE_CONFIG` section of `printer.cfg`.
 
 Installer updates are tracked separately from installed printer components.
 After pulling newer installer files, the menu recommends only migrations that
@@ -230,12 +236,28 @@ replacement hardware is fitted. Run any required calibration after activation.
 | Global Carto Touch Z Offsets | [Live offset editor](./installer/extras/global-touch-offsets/README.md) |
 | Material Z Offsets | [Material offset editor](./installer/extras/material-z-offsets/README.md) |
 | KAMP adaptive purge | [KAMP guide and slicer templates](./installer/extras/kamp-adaptive-purge/README.md) |
+| Fresh mesh for every stock PR Touch print | [Adaptive mesh and saved mode](./installer/extras/prtouch-adaptive-mesh/README.md) |
 | Remove legacy Axis Twist (manual, existing installs only) | [Optional stock-probe restoration](./installer/extras/axis-twist-removal/README.md); never included in Apply all updates |
 | Plate-aware saved meshes | [Stock PR Touch plate-and-temperature mesh profiles](./installer/extras/plate-aware-mesh/README.md) |
 | R3MEN bed thermistor profile | [R3MEN guide](./features/r3men-bed/README.md) |
 | Stock nozzle camera stream | [Factory nozzle-camera guide](./installer/extras/nozzle-camera/README.md) |
 | Secure Auth | [Overview](./features/secure-auth/README.md) · [Key setup](./features/secure-auth/SETUP.md) |
 | PR Touch `SAVE_CONFIG` cleanup | [Cleanup guide](./installer/extras/prtouch-cleanup/README.md) |
+
+## Release workflow
+
+- `main` is the released installer and the default for printers.
+- `integration-testing` holds the release candidate for final testing on all
+  four test printers. Record the commit tested on each printer. Check both
+  fresh setup and upgrades through **Update installer / apply updates**.
+- `development` combines ongoing work. Promote ready changes to
+  `integration-testing` and release the tested candidate to `main`.
+
+Start feature branches from `development` for ongoing work or from
+`integration-testing` for isolated changes to the candidate. Merge candidate
+fixes back into `development`. For a production hotfix, merge `main` back
+into `integration-testing` and then merge that branch into `development`.
+Retest the updated candidate before release.
 
 ## Documentation
 

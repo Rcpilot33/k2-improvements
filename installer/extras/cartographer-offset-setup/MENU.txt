@@ -4,8 +4,8 @@ Select the offset profile matching the physical Cartographer mount:
   - JimmyV legacy (UNTESTED): y=36.
   - JimmyV final without 3DO camera: y=12.
   - JimmyV final with 3DO camera: y=17.
-    Each JimmyV profile applies its matching mesh limits and stock stepper_y
-    values. The final-profile values come from JimmyV's published model page.
+    JimmyV profiles set mesh_min and stock stepper_y values. Press Enter
+    to keep a compatible custom mesh_max when prompted, or y to reset it.
   - Custom: enter probe offsets, mesh limits, and the stepper_y source.
 
 Only custom/overrides.cfg is changed. cartographer.cfg and printer.cfg are

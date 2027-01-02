@@ -11,6 +11,7 @@ UPDATE_MENU = HERE.parent / "menus" / "update.sh"
 MAIN_MENU = HERE.parent / "menus" / "main.sh"
 
 KNOWN_COMPONENTS = {
+    "menu-command",
     "3do-camera",
     "moonraker-source",
     "fluidd",
@@ -29,6 +30,7 @@ KNOWN_COMPONENTS = {
     "global-prtouch-offsets",
     "material-z-offsets",
     "plate-aware-mesh",
+    "prtouch-adaptive-mesh",
     "memory-diagnostics",
     "better-init",
     "start-print-fast-stop",
@@ -38,6 +40,7 @@ KNOWN_COMPONENTS = {
 }
 
 EXPECTED_DETECTORS = {
+    "menu-command": "is_menu_command",
     "3do-camera": "is_3do_camera_controls",
     "moonraker-source": "is_managed_moonraker",
     "fluidd": "is_fluidd",
@@ -56,6 +59,7 @@ EXPECTED_DETECTORS = {
     "global-prtouch-offsets": "is_global_prtouch_offsets",
     "material-z-offsets": "is_material_z_offsets",
     "plate-aware-mesh": "is_plate_aware_mesh",
+    "prtouch-adaptive-mesh": "is_prtouch_adaptive_mesh",
     "memory-diagnostics": "is_memory_diagnostics",
     "better-init": "is_better_init",
     "start-print-fast-stop": "is_start_print_fast_stop",

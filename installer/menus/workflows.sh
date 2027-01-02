@@ -9,7 +9,9 @@ menu_install_paths() {
         printf '\n Current setup: %s\n\n' "$(c_cyan "$(detect_install_profile)")"
 
         if has_cartographer_configuration; then
-            ui_menu_item 1 'Return to stock PR Touch' "$(c_yellow 'RECOVERY - PLANNED')"
+            if [ "${K2_PRINTER_MODEL:-}" = F008 ]; then
+                ui_menu_item 1 'Return to stock PR Touch' "$(c_yellow 'EXPERIMENTAL - K2 PLUS')"
+            fi
             ui_menu_item 2 'Repair or complete Cartographer setup' "$(state_available)"
         else
             local profile
@@ -17,7 +19,11 @@ menu_install_paths() {
             case "$profile" in
                 'stock probe / no-Cartographer')
                     ui_menu_item 1 'Repair stock probe / no-Cartographer setup' "$(state_installed)"
-                    ui_menu_item 2 'Convert stock setup to Cartographer' "$(state_available)"
+                    if saved_cartographer_profile; then
+                        ui_menu_item 2 'Restore saved Cartographer setup' "$(state_available)"
+                    else
+                        ui_menu_item 2 'Convert stock setup to Cartographer' "$(state_available)"
+                    fi
                     ;;
                 *)
                     ui_menu_item 1 'Install stock probe / no-Cartographer setup' "$(state_available)"
@@ -31,29 +37,91 @@ menu_install_paths() {
         case "$c" in
             1)
                 if has_cartographer_configuration; then
-                    show_return_to_stock_planned
+                    run_logged_install return-to-stock menu_return_to_stock
+                    probe_change_result
                 else
                     run_logged_install stock-probe menu_install_no_carto
                 fi
                 ;;
-            2) run_logged_install cartographer menu_install_all ;;
+            2)
+                if ! has_cartographer_configuration && saved_cartographer_profile; then
+                    run_logged_install restore-cartographer probe_conversion restore-carto
+                    probe_change_result
+                else
+                    run_logged_install cartographer menu_install_all
+                fi ;;
             0|b|B|q|Q) return ;;
             *) ;;
         esac
     done
 }
 
-show_return_to_stock_planned() {
-    clear
-    ui_heading 'RETURN TO STOCK PR TOUCH'
-    printf '\n%s\n\n' "$(c_yellow 'RECOVERY WORKFLOW - NOT YET IMPLEMENTED')"
-    printf 'The existing no-Cartographer installer does not safely remove an active\n'
-    printf 'Cartographer setup. A future recovery workflow will restore PR Touch,\n'
-    printf 'remove Cartographer overrides and services, repair the stock setup, and\n'
-    printf 'require a full power cycle before homing.\n\n'
-    printf 'Until that workflow is implemented and tested, use a known-good backup\n'
-    printf 'or a factory reset instead of attempting a partial conversion here.\n'
+saved_cartographer_profile() {
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] &&
+        [ -f "$MIGRATION_STATE_DIR/../probe-profiles/cartographer.zip" ]
+}
+
+probe_change_result() {
+    if [ -e "$MIGRATION_STATE_DIR/../stock-probe-pending" ]; then
+        warn 'Probe change pending. Do not home or print. Reopen the installer to verify or roll back.'
+        exit 0
+    fi
     press_enter
+}
+
+probe_conversion() {
+    local action="$1"
+    shift
+    python3 -IBS -u "$INSTALLER_DIR/installer/stock_probe.py" "$action" "$(detect_installed_firmware)" "$@"
+}
+
+menu_return_to_stock() {
+    [ "${K2_PRINTER_MODEL:-}" = F008 ] || { warn 'Return to PR Touch requires a K2 Plus.'; return 1; }
+    ui_heading 'RETURN TO STOCK PR TOUCH - EXPERIMENTAL'
+    printf 'Stock or dual-slot custom kernel. Axes may stay homed during setup.\n'
+    printf 'Keep the printer idle with 3DO video and all heaters off. The hotend must be below 50 C.\n'
+    printf 'The bed and chamber may still be cooling during setup.\n'
+    local missing
+    missing=$(ota_scan cartographer "$(ota_setup_options cartographer)") || return 1
+    if [ -n "$missing" ]; then warn "Finish setup review first: $missing"; return 1; fi
+    probe_conversion prepare
+}
+
+menu_probe_recovery() {
+    local phase setup answer rollback=1 source=cartographer
+    ui_heading 'PROBE CHANGE PENDING - DO NOT HOME OR PRINT'
+    phase=$(cat "$MIGRATION_STATE_DIR/../stock-probe-pending/phase") || return 1
+    if [ -f "$MIGRATION_STATE_DIR/../stock-probe-pending/source" ]; then
+        source=$(cat "$MIGRATION_STATE_DIR/../stock-probe-pending/source") || return 1
+    fi
+    case "$phase" in
+        stock-probe|stock-probe\ *) setup=stock-probe
+            printf 'Power off fully and disconnect Cartographer while off. Check stock PR Touch, then power on.\n' ;;
+        cartographer\ *) setup=cartographer
+            printf 'Power off fully and reconnect Cartographer while off, then power on.\n' ;;
+        applying|restoring) setup=
+            warn 'Interrupted file changes. Restore the backup before continuing.' ;;
+        *) warn 'Unknown backup state. Inspect the installer log.'; return 1 ;;
+    esac
+    if [ -n "$setup" ]; then
+        if [ "$setup" = "$source" ] || grep -Fxq "setup=$setup" "$OTA_SNAPSHOT" 2>/dev/null; then rollback=0; fi
+        printf '1. Confirm full power cycle and verify %s\n' "$setup"
+    fi
+    [ "$rollback" = 0 ] || printf '2. Roll back to the %s backup\n' "$source"
+    printf '0. Exit and leave pending\nSelect > '
+    read_prompt answer
+    case "$answer" in
+        1) [ -n "$setup" ] || return 1
+           printf 'Checking the new boot, probe and printer state...\n'
+           probe_conversion verify "$setup" || return 1
+           printf 'Verifying installed components, Fluidd and OTA settings...\n'
+           PROBE_CONVERSION="$rollback" ota_setup_installed "$setup" || return 1
+           printf 'Rechecking the running setup and archiving the backup...\n'
+           probe_conversion finish "$setup" ;;
+        2) [ "$rollback" = 1 ] || return 1
+           probe_conversion rollback ;;
+        *) return 0 ;;
+    esac
 }
 
 menu_cartographer_tools() {

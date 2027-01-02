@@ -16,7 +16,21 @@ OPTION_COMMANDS = {
     "global-prtouch-offsets": "GLOBAL_Z_OFFSETS_NO_CARTO",
     "material-z-offsets": "MATERIAL_Z_OFFSETS",
     "kamp-adaptive-purge": "LINE_PURGE",
+    "prtouch-adaptive-mesh": "PR_TOUCH_MESH_TOGGLE",
 }
+
+
+def verify_prtouch_mesh(request=query):
+    status = request("/printer/objects/query?k2_prtouch_mesh&probe&prime_tower")["status"]
+    mode = status.get("k2_prtouch_mesh", {}).get("mode")
+    if mode not in ("ADAPTIVE", "SAVED") or "prime_tower" not in status or "probe" not in status:
+        raise ValueError("PR Touch mesh mode, probe or first-layer scanner unavailable")
+    if status["k2_prtouch_mesh"].get("grid_version") != 3:
+        raise ValueError("Updated PR Touch grid handler is not loaded")
+    commands = {key.upper() for key in request("/printer/gcode/help")}
+    missing = {"PR_TOUCH_MESH_" + suffix for suffix in ("ADAPTIVE", "SAVED", "TOGGLE", "STATUS", "MODE")} - commands
+    if missing:
+        raise ValueError("Missing PR Touch mesh commands: " + ", ".join(sorted(missing)))
 
 
 def verify_preparation(request=query):
@@ -42,6 +56,8 @@ def verify(setup, options=(), request=query):
     if missing:
         raise ValueError("missing Klipper macros: {}. Check the active includes and Klipper log."
                          .format(", ".join(sorted(missing))))
+    if "prtouch-adaptive-mesh" in options:
+        verify_prtouch_mesh(request)
     versions = request("/machine/update/status?refresh=false")["version_info"]
     missing = updaters.difference(versions)
     if missing:
@@ -59,6 +75,8 @@ if __name__ == "__main__":
     try:
         if sys.argv[1] == "--preparation":
             verify_preparation()
+        elif sys.argv[1] == "--prtouch-mesh":
+            verify_prtouch_mesh()
         else:
             verify(sys.argv[1], sys.argv[2:])
     except (OSError, KeyError, ValueError, TypeError) as error:

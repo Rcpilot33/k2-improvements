@@ -25,7 +25,14 @@ _camera_spec = importlib.util.spec_from_file_location(
 )
 camera_layout = importlib.util.module_from_spec(_camera_spec)
 _camera_spec.loader.exec_module(camera_layout)
+_mesh_spec = importlib.util.spec_from_file_location(
+    "mesh_layout", Path(__file__).resolve().parents[1]
+    / "extras/prtouch-adaptive-mesh/configure_fluidd_layout.py"
+)
+mesh_layout = importlib.util.module_from_spec(_mesh_spec)
+_mesh_spec.loader.exec_module(mesh_layout)
 COMPONENT_MACROS = {
+    "prtouch-adaptive-mesh": (*mesh_layout.BUTTONS, mesh_layout.MODE),
     "3do-camera": camera_layout.MACROS,
     "cartographer": CARTOGRAPHER_MACROS,
     "cartographer-plate-workflow": CARTOGRAPHER_MACROS,
@@ -78,6 +85,15 @@ def verify_layout(namespace, component, plate_slicers="creality"):
             errors.append("{} has no valid Fluidd category".format(name))
         elif category_name.casefold() == "uncategorized":
             errors.append("{} remains in Uncategorized".format(name))
+        if component == "prtouch-adaptive-mesh":
+            if name == mesh_layout.MODE:
+                if item.get("visible") is not False:
+                    errors.append("The console mode selector is still visible")
+            else:
+                if not isinstance(item.get("visible"), bool):
+                    errors.append("{} is missing button visibility".format(name))
+                if item.get("disabledWhilePrinting") is not (name != "PR_TOUCH_MESH_STATUS"):
+                    errors.append("{} has incorrect print availability".format(name))
         if (
             component == "cartographer-plate-workflow"
             and name in PLATE_SELECTORS

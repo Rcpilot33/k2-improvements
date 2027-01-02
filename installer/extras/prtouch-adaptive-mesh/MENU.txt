@@ -1,0 +1,8 @@
+Probe the print area before every print on K2 Plus or Pro with
+stock PR Touch. Installing enables adaptive mode. Keep the full default mesh.
+
+Without a usable footprint or object polygons, the printer warns and probes
+the full bed. Neither result queues SAVE_CONFIG. KAMP purge is optional.
+
+Refresh Fluidd and open PR Touch Mesh. Choose Adaptive, Saved or Toggle
+between prints. Status shows the selection, which survives restarts.

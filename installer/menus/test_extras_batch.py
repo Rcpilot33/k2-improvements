@@ -22,6 +22,7 @@ press_enter() { :; }
 confirm() { test "${DECLINE:-0}" = 0; }
 read_prompt() { read -r "$1"; }
 is_cartographer() { test "${CARTO:-0}" = 1; }
+has_cartographer_configuration() { is_cartographer; }
 is_stock_probe() { test "${CARTO:-0}" = 0; }
 is_macros() { return 0; }
 is_stock_nozzle_camera_available() { test "${K2_PRINTER_MODEL:-}" != F021; }
@@ -57,7 +58,15 @@ exit "$result"
         result = self.run_batch("7\n", CAMERA_3DO="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("INSTALL:3do-camera:defer=1", result.stdout)
-        self.assertNotIn("INSTALL:", self.run_batch("7\n").stdout)
+        self.assertNotIn("INSTALL:3do-camera:", self.run_batch("7\n").stdout)
+
+    def test_adaptive_extra_is_last_and_only_for_stock(self):
+        for choice, camera in (("7", "0"), ("8", "1")):
+            result = self.run_batch(choice + "\n", CAMERA_3DO=camera)
+            self.assertIn("INSTALL:prtouch-adaptive-mesh:defer=1", result.stdout)
+            self.assertIn("MARK:prtouch-adaptive-mesh", result.stdout)
+        self.assertNotIn("prtouch-adaptive-mesh", self.run_batch("7\n", CARTO="1").stdout)
+        self.assertNotIn("prtouch-adaptive-mesh", self.run_batch("7\n", K2_PRINTER_MODEL="F021").stdout)
 
     def test_camera_installer_only_skips_device_probe_for_managed_controls(self):
         installer = "installer/extras/3do-camera/install.sh"

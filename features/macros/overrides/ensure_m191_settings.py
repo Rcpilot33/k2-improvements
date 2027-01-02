@@ -36,7 +36,7 @@ DEFAULTS = (
 )
 
 
-def update(contents):
+def update(contents, *, restoring=False):
     """Return overrides text with every M191 setting present."""
     newline = "\r\n" if "\r\n" in contents else "\n"
     lines = contents.splitlines(keepends=True)
@@ -73,11 +73,11 @@ def update(contents):
             break
 
     existing = set()
+    legacy_index = None
     gcode_index = None
     for index in range(start + 1, end):
-        legacy_default = LEGACY_CIRCULATION_DEFAULT_RE.match(lines[index])
-        if legacy_default:
-            lines[index] = legacy_default.group(1) + "15.0" + legacy_default.group(2)
+        if LEGACY_CIRCULATION_DEFAULT_RE.match(lines[index]):
+            legacy_index = index
         body = lines[index].strip()
         match = VARIABLE_RE.match(lines[index])
         if match:
@@ -88,6 +88,14 @@ def update(contents):
 
     if gcode_index is None:
         raise ValueError("[%s] has no gcode: line" % SECTION_NAME)
+
+    # Only the original single-speed format had a 25% default. A saved
+    # OTA value or a low speed in a cycling profile is a user setting.
+    cycle_keys = {"circulation_fan_high_speed", "circulation_fan_low_seconds",
+                  "circulation_fan_high_seconds"}
+    if not restoring and legacy_index is not None and existing.isdisjoint(cycle_keys):
+        lines[legacy_index] = LEGACY_CIRCULATION_DEFAULT_RE.sub(
+            r"\g<1>15.0\g<2>", lines[legacy_index])
 
     missing = [item for item in DEFAULTS if item[0].casefold() not in existing]
     if not missing:
@@ -158,7 +166,8 @@ def main():
     with open(path, "r", encoding="utf-8", newline="") as source:
         original = source.read()
     try:
-        updated = original if "--stc-only" in sys.argv[2:] else update(original)
+        updated = original if "--stc-only" in sys.argv[2:] else update(
+            original, restoring=os.environ.get("K2_KEEP_M191_SETTINGS") == "1")
         if os.path.isfile(os.path.join(os.path.dirname(path), "screws_tilt_adjust.cfg")):
             updated = ensure_stc_bed_drop(updated)
     except ValueError as exc:
